@@ -15,7 +15,7 @@ object TransactionClassifier {
         if (listOf("interac e-transfer", "etransfer", "e-transfer", "funds transfer", "transfer to", "transfer from").any(s::contains))
             return Classification("REVIEW", "TRANSFER", "Transfers", true)
         if (listOf("refund", "reversal", "returned").any(s::contains))
-            return Classification("POSTED", "REFUND", "Refund", false)
+            return Classification("POSTED", "REFUND", "Other", false)
         if (listOf("interest", "annual fee", "service fee", "overlimit fee").any(s::contains))
             return Classification("POSTED", "FEE", "Bank fees / interest", false)
         if (listOf("shell", "esso", "petro-canada", "ultramar", "canadian tire gas").any(s::contains))
