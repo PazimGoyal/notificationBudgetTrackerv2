@@ -41,7 +41,6 @@ kotlin {
 tasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {
     sourceCompatibility = "17"
     targetCompatibility = "17"
-    options.release.set(17)
 }
 
 dependencies {
