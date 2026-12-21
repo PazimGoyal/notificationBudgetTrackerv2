@@ -19,7 +19,7 @@ class BudgetWidgetProvider : AppWidgetProvider() {
         val start = cal.timeInMillis
         cal.add(Calendar.MONTH, 1)
         val end = cal.timeInMillis
-        val total = runBlocking { db.transactions().postedPurchases(start, end).first() }
+        val total = runBlocking { db.transactions().monthlyBudgetSpent(start, end).first() }
         val money = NumberFormat.getCurrencyInstance(Locale.CANADA).apply { maximumFractionDigits = 2 }
         val spent = total / 100.0
         val remaining = 2500.0 - spent
