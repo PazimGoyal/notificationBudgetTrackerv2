@@ -5,18 +5,34 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ca.personalbudget.local.data.BudgetDatabase
+import ca.personalbudget.local.data.Category
+import ca.personalbudget.local.data.CategoryEngine
+import ca.personalbudget.local.data.CsvManager
+import ca.personalbudget.local.data.MerchantRule
 import ca.personalbudget.local.data.Transaction
+import ca.personalbudget.local.data.TransactionDao
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.security.MessageDigest
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -24,44 +40,377 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val dao = BudgetDatabase.get(this).transactions()
         setContent {
-            val scope = rememberCoroutineScope()
-            var rows by remember { mutableStateOf<List<Transaction>>(emptyList()) }
-            LaunchedEffect(Unit) { dao.observeAll().collectLatest { rows = it } }
-            val money = NumberFormat.getCurrencyInstance(Locale.CANADA)
-            val spent = rows.filter { it.status == "POSTED" && it.kind == "PURCHASE" }.sumOf { it.amountMinor } / 100.0
             MaterialTheme {
-                Scaffold { padding ->
-                    LazyColumn(Modifier.fillMaxSize().padding(padding).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        item {
-                            Text("My Budget", style = MaterialTheme.typography.headlineLarge)
-                            Text("Local-only expense tracker", style = MaterialTheme.typography.bodyMedium)
-                            Spacer(Modifier.height(12.dp))
-                            Card {
-                                Column(Modifier.padding(18.dp)) {
-                                    Text("Monthly card spending")
-                                    Text(money.format(spent), style = MaterialTheme.typography.headlineMedium)
-                                    Text("${money.format(2500.0 - spent)} remaining of $2,500")
-                                }
-                            }
-                        }
-                        item { Button(onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) { Text("Enable bank notification access") } }
-                        item { Text("Accounts to configure", style = MaterialTheme.typography.titleLarge) }
-                        items(listOf("Scotia Momentum Visa", "CIBC Credit Card", "TD Bank", "Scotia Chequing", "Wealthsimple")) { Text("• $it") }
-                        item { Text("Recent transactions", style = MaterialTheme.typography.titleLarge) }
-                        items(rows.take(50)) { tx ->
-                            Card(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(tx.merchant, style = MaterialTheme.typography.titleMedium)
-                                    Text("${tx.sourceAccount} • ${tx.category} • ${tx.status} / ${tx.kind}")
-                                    Text(money.format(tx.amountMinor / 100.0), style = MaterialTheme.typography.titleLarge)
-                                    if (tx.status == "REVIEW" || tx.kind == "HOLD" || tx.kind == "TRANSFER") Text("Review before including in budget", color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-                        item { Text("Important: notification parsing is a starter implementation. Confirm every transaction against your bank statement; pending holds and transfers are deliberately excluded or flagged for review until matched.", style = MaterialTheme.typography.bodySmall) }
+                BudgetScreen(
+                    dao = dao,
+                    onNotificationAccess = {
+                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     }
-                }
+                )
             }
         }
     }
+}
+
+@Composable
+private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var transactions by remember { mutableStateOf<List<Transaction>>(emptyList()) }
+    var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
+    var monthOffset by remember { mutableIntStateOf(0) }
+    var dialogMessage by remember { mutableStateOf<String?>(null) }
+    var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
+    var showTransactionDialog by remember { mutableStateOf(false) }
+    var showCategoryDialog by remember { mutableStateOf(false) }
+    var budgetCategory by remember { mutableStateOf<Category?>(null) }
+
+    LaunchedEffect(dao) {
+        dao.insertCategories(CategoryEngine.defaults.map { Category(it) })
+        launch { dao.observeAll().collectLatest { transactions = it } }
+        launch { dao.observeCategories().collectLatest { categories = it } }
+    }
+
+    val month = remember(monthOffset) {
+        Calendar.getInstance().apply {
+            add(Calendar.MONTH, monthOffset)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+    }
+    val start = month.timeInMillis
+    val end = Calendar.getInstance().apply {
+        timeInMillis = start
+        add(Calendar.MONTH, 1)
+    }.timeInMillis
+    val monthRows = transactions.filter { it.occurredAt >= start && it.occurredAt < end }
+    val postedExpenses = monthRows.filter {
+        it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE")
+    }.sumOf { it.amountMinor }
+    val refunds = monthRows.filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { it.amountMinor }
+    val netSpentMinor = postedExpenses - refunds
+    val money = remember { NumberFormat.getCurrencyInstance(Locale.CANADA) }
+    val monthName = remember(monthOffset) { SimpleDateFormat("MMMM yyyy", Locale.CANADA).format(month.time) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { CsvManager.importTransactions(context, uri, dao) }
+                .onSuccess { dialogMessage = "CSV import complete\n\n" + it.summary() }
+                .onFailure { dialogMessage = "CSV import failed: " + (it.message ?: "Unknown error") }
+        }
+    }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) scope.launch {
+            runCatching { CsvManager.exportTransactions(context, uri, dao) }
+                .onSuccess { dialogMessage = "CSV export completed." }
+                .onFailure { dialogMessage = "CSV export failed: " + (it.message ?: "Unknown error") }
+        }
+    }
+
+    Scaffold { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(top = 18.dp, bottom = 32.dp)
+        ) {
+            item {
+                Text("My Budget", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                Text("Private household spending tracker", style = MaterialTheme.typography.bodyMedium)
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    OutlinedButton(onClick = { monthOffset-- }) { Text("‹ Previous") }
+                    Text(monthName, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp))
+                    OutlinedButton(onClick = { if (monthOffset < 0) monthOffset++ }) {
+                        Text("Next ›")
+                    }
+                }
+            }
+            item {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("Monthly card spending", style = MaterialTheme.typography.titleMedium)
+                        Text(money.format(netSpentMinor / 100.0), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        Text(money.format(250000L - netSpentMinor) + " remaining of " + money.format(2500), style = MaterialTheme.typography.bodyMedium)
+                        if (refunds > 0) Text("Includes " + money.format(refunds / 100.0) + " in refunds", style = MaterialTheme.typography.bodySmall)
+                        LinearProgressIndicator(
+                            progress = (netSpentMinor.toDouble() / 250000.0).coerceIn(0.0, 1.0).toFloat(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+            item {
+                Text("Quick actions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { importLauncher.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel")) }, modifier = Modifier.weight(1f)) { Text("Import CSV") }
+                    OutlinedButton(onClick = { exportLauncher.launch("MyBudget-transactions.csv") }, modifier = Modifier.weight(1f)) { Text("Export CSV") }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { editingTransaction = null; showTransactionDialog = true }, modifier = Modifier.weight(1f)) { Text("Add transaction") }
+                    OutlinedButton(onClick = { showCategoryDialog = true }, modifier = Modifier.weight(1f)) { Text("Add category") }
+                }
+                OutlinedButton(onClick = onNotificationAccess, modifier = Modifier.fillMaxWidth()) {
+                    Text("Notification access settings")
+                }
+            }
+            item {
+                Text("Category budgets", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text("Tap a category to set or change its monthly limit.", style = MaterialTheme.typography.bodySmall)
+            }
+            items(categories, key = { "category-" + it.name }) { category ->
+                val categoryRows = monthRows.filter { it.category.equals(category.name, ignoreCase = true) && it.status == "POSTED" }
+                val spent = categoryRows.filter { it.kind == "PURCHASE" || it.kind == "FEE" }.sumOf { it.amountMinor } -
+                    categoryRows.filter { it.kind == "REFUND" }.sumOf { it.amountMinor }
+                Card(
+                    Modifier.fillMaxWidth().clickable { budgetCategory = category },
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(category.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(if (category.monthlyBudgetMinor > 0) money.format(category.monthlyBudgetMinor / 100.0) else "Set budget", style = MaterialTheme.typography.labelLarge)
+                        }
+                        Text(
+                            if (category.monthlyBudgetMinor > 0)
+                                money.format(spent / 100.0) + " of " + money.format(category.monthlyBudgetMinor / 100.0)
+                            else money.format(spent / 100.0) + " spent",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (category.monthlyBudgetMinor > 0) {
+                            LinearProgressIndicator(
+                                progress = (spent.toDouble() / category.monthlyBudgetMinor.toDouble()).coerceIn(0.0, 1.0).toFloat(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            val remaining = category.monthlyBudgetMinor - spent
+                            Text(
+                                if (remaining >= 0) money.format(remaining / 100.0) + " remaining"
+                                else money.format(kotlin.math.abs(remaining) / 100.0) + " over budget",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                Text("Transactions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(monthRows.size.toString() + " records for " + monthName, style = MaterialTheme.typography.bodySmall)
+            }
+            if (monthRows.isEmpty()) {
+                item { Text("No transactions for this month yet. Import a bank CSV or add one manually.", style = MaterialTheme.typography.bodyMedium) }
+            } else {
+                items(monthRows, key = { "transaction-" + it.id }) { tx ->
+                    Card(
+                        Modifier.fillMaxWidth().clickable {
+                            editingTransaction = tx
+                            showTransactionDialog = true
+                        },
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(tx.merchant, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text(
+                                    (if (tx.kind == "INCOME" || tx.kind == "REFUND") "+" else if (tx.kind == "PURCHASE" || tx.kind == "FEE") "−" else "") +
+                                        money.format(tx.amountMinor / 100.0),
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                            Text(tx.category + " • " + tx.sourceAccount, style = MaterialTheme.typography.bodySmall)
+                            Text(SimpleDateFormat("MMM d, yyyy", Locale.CANADA).format(Date(tx.occurredAt)), style = MaterialTheme.typography.bodySmall)
+                            if (tx.status != "POSTED" || tx.kind == "TRANSFER" || tx.kind == "HOLD") {
+                                Text("Needs review • " + tx.status + " / " + tx.kind, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text("Tap to edit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    "Bank notification capture remains opt-in. Verify imported or captured records against statements; pending holds, transfers and card payments are not counted as purchases.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+
+    if (dialogMessage != null) {
+        AlertDialog(
+            onDismissRequest = { dialogMessage = null },
+            title = { Text("Import / export") },
+            text = { Text(dialogMessage.orEmpty()) },
+            confirmButton = { TextButton(onClick = { dialogMessage = null }) { Text("OK") } }
+        )
+    }
+
+    if (showTransactionDialog) {
+        TransactionEditor(
+            existing = editingTransaction,
+            categories = categories.map { it.name },
+            onDismiss = { showTransactionDialog = false },
+            onSave = { merchant, amountMinor, category, kind, remember ->
+                scope.launch {
+                    dao.insertCategory(Category(category))
+                    val status = if (kind == "TRANSFER") "REVIEW" else "POSTED"
+                    val normalizedMerchant = merchant.trim()
+                    val current = editingTransaction
+                    if (current == null) {
+                        val timestamp = System.currentTimeMillis()
+                        val fingerprint = MessageDigest.getInstance("SHA-256")
+                            .digest(("manual|" + timestamp + "|" + normalizedMerchant + "|" + amountMinor).toByteArray())
+                            .joinToString("") { "%02x".format(it) }
+                        dao.insert(
+                            Transaction(
+                                sourceAccount = "Manual",
+                                merchant = normalizedMerchant,
+                                amountMinor = amountMinor,
+                                occurredAt = timestamp,
+                                rawText = "Manually added",
+                                status = status,
+                                kind = kind,
+                                category = category,
+                                externalFingerprint = fingerprint,
+                                userConfirmed = true
+                            )
+                        )
+                    } else {
+                        dao.updateTransaction(current.id, normalizedMerchant, amountMinor, kind, status, category)
+                    }
+                    if (remember) {
+                        dao.saveMerchantRule(MerchantRule(CategoryEngine.normalize(normalizedMerchant), category))
+                    }
+                }
+                showTransactionDialog = false
+            },
+            onDelete = editingTransaction?.let { tx ->
+                {
+                    scope.launch { dao.deleteTransaction(tx.id) }
+                    showTransactionDialog = false
+                }
+            }
+        )
+    }
+
+    if (showCategoryDialog) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCategoryDialog = false },
+            title = { Text("Add category") },
+            text = {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Category name") }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val cleaned = name.trim()
+                    if (cleaned.isNotEmpty()) scope.launch { dao.insertCategory(Category(cleaned)) }
+                    showCategoryDialog = false
+                }) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { showCategoryDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    budgetCategory?.let { selected ->
+        var budgetText by remember(selected.name) {
+            mutableStateOf(if (selected.monthlyBudgetMinor > 0) (selected.monthlyBudgetMinor / 100.0).toString() else "")
+        }
+        AlertDialog(
+            onDismissRequest = { budgetCategory = null },
+            title = { Text(selected.name + " budget") },
+            text = {
+                OutlinedTextField(
+                    value = budgetText,
+                    onValueChange = { budgetText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Monthly budget (CAD)") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val amount = budgetText.toDoubleOrNull() ?: 0.0
+                    scope.launch { dao.updateCategoryBudget(selected.name, (amount.coerceAtLeast(0.0) * 100).toLong()) }
+                    budgetCategory = null
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { budgetCategory = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun TransactionEditor(
+    existing: Transaction?,
+    categories: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (String, Long, String, String, Boolean) -> Unit,
+    onDelete: (() -> Unit)?
+) {
+    var merchant by remember(existing?.id) { mutableStateOf(existing?.merchant.orEmpty()) }
+    var amount by remember(existing?.id) { mutableStateOf(existing?.let { "%.2f".format(Locale.CANADA, it.amountMinor / 100.0) } ?: "") }
+    var category by remember(existing?.id) { mutableStateOf(existing?.category ?: "Other") }
+    var kind by remember(existing?.id) { mutableStateOf(existing?.kind ?: "PURCHASE") }
+    var rememberRule by remember(existing?.id) { mutableStateOf(false) }
+    var categoryMenu by remember { mutableStateOf(false) }
+    val kinds = listOf("PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) "Add transaction" else "Edit transaction") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Merchant / description") }, singleLine = true)
+                OutlinedTextField(value = amount, onValueChange = { amount = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Amount (CAD)") }, singleLine = true)
+                Box {
+                    OutlinedButton(onClick = { categoryMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Category: " + category)
+                    }
+                    DropdownMenu(expanded = categoryMenu, onDismissRequest = { categoryMenu = false }) {
+                        (categories + category).distinct().forEach { option ->
+                            DropdownMenuItem(text = { Text(option) }, onClick = { category = option; categoryMenu = false })
+                        }
+                    }
+                }
+                Text("Transaction type", style = MaterialTheme.typography.labelLarge)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    kinds.chunked(2).forEach { group ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            group.forEach { option ->
+                                FilterChip(
+                                    selected = kind == option,
+                                    onClick = { kind = option },
+                                    label = { Text(option.replace("_", " ")) }
+                                )
+                            }
+                        }
+                    }
+                }
+                Row {
+                    Checkbox(checked = rememberRule, onCheckedChange = { rememberRule = it })
+                    Text("Remember this merchant's category", modifier = Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val parsed = amount.toDoubleOrNull()
+                if (merchant.isNotBlank() && parsed != null && parsed > 0.0 && category.isNotBlank()) {
+                    onSave(merchant, (parsed * 100.0).toLong(), category, kind, rememberRule)
+                }
+            }) { Text("Save") }
+        },
+        dismissButton = {
+            Row {
+                if (onDelete != null) TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
 }
