@@ -138,7 +138,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text("Monthly card spending", style = MaterialTheme.typography.titleMedium)
                         Text(money.format(netSpentMinor / 100.0), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        Text(money.format(250000L - netSpentMinor) + " remaining of " + money.format(2500), style = MaterialTheme.typography.bodyMedium)
+                        Text(money.format((250000L - netSpentMinor) / 100.0) + " remaining of " + money.format(2500), style = MaterialTheme.typography.bodyMedium)
                         if (refunds > 0) Text("Includes " + money.format(refunds / 100.0) + " in refunds", style = MaterialTheme.typography.bodySmall)
                         LinearProgressIndicator(
                             progress = (netSpentMinor.toDouble() / 250000.0).coerceIn(0.0, 1.0).toFloat(),
@@ -259,7 +259,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             onSave = { merchant, amountMinor, category, kind, remember ->
                 scope.launch {
                     dao.insertCategory(Category(category))
-                    val status = if (kind == "TRANSFER") "REVIEW" else "POSTED"
+                    val status = when (kind) { "TRANSFER", "UNKNOWN" -> "REVIEW"; "HOLD" -> "PENDING"; else -> "POSTED" }
                     val normalizedMerchant = merchant.trim()
                     val current = editingTransaction
                     if (current == null) {
@@ -359,7 +359,7 @@ private fun TransactionEditor(
     var kind by remember(existing?.id) { mutableStateOf(existing?.kind ?: "PURCHASE") }
     var rememberRule by remember(existing?.id) { mutableStateOf(false) }
     var categoryMenu by remember { mutableStateOf(false) }
-    val kinds = listOf("PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT")
+    val kinds = listOf("PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN")
 
     AlertDialog(
         onDismissRequest = onDismiss,
