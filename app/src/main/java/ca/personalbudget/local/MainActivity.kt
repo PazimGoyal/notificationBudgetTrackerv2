@@ -92,6 +92,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     }.sumOf { it.amountMinor }
     val refunds = monthRows.filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { it.amountMinor }
     val netSpentMinor = postedExpenses - refunds
+    val incomeMinor = monthRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { it.amountMinor }
+    val netIncomeMinor = incomeMinor - netSpentMinor
+    val budgetCategories = categories.filterNot { it.name == "Income" || it.name == "Transfers" }
     val money = remember { NumberFormat.getCurrencyInstance(Locale.CANADA) }
     val monthName = remember(monthOffset) { SimpleDateFormat("MMMM yyyy", Locale.CANADA).format(month.time) }
 
@@ -136,10 +139,14 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             item {
                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text("Monthly card spending", style = MaterialTheme.typography.titleMedium)
+                        Text("Monthly spending", style = MaterialTheme.typography.titleMedium)
                         Text(money.format(netSpentMinor / 100.0), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         Text(money.format((250000L - netSpentMinor) / 100.0) + " remaining of " + money.format(2500), style = MaterialTheme.typography.bodyMedium)
                         if (refunds > 0) Text("Includes " + money.format(refunds / 100.0) + " in refunds", style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column { Text("Income", style = MaterialTheme.typography.labelSmall); Text(money.format(incomeMinor / 100.0), style = MaterialTheme.typography.titleSmall) }
+                            Column { Text("Net", style = MaterialTheme.typography.labelSmall); Text(money.format(netIncomeMinor / 100.0), style = MaterialTheme.typography.titleSmall) }
+                        }
                         LinearProgressIndicator(
                             progress = (netSpentMinor.toDouble() / 250000.0).coerceIn(0.0, 1.0).toFloat(),
                             modifier = Modifier.fillMaxWidth()
@@ -165,7 +172,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 Text("Category budgets", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Text("Tap a category to set or change its monthly limit.", style = MaterialTheme.typography.bodySmall)
             }
-            items(categories, key = { "category-" + it.name }) { category ->
+            items(budgetCategories, key = { "category-" + it.name }) { category ->
                 val categoryRows = monthRows.filter { it.category.equals(category.name, ignoreCase = true) && it.status == "POSTED" }
                 val spent = categoryRows.filter { it.kind == "PURCHASE" || it.kind == "FEE" }.sumOf { it.amountMinor } -
                     categoryRows.filter { it.kind == "REFUND" }.sumOf { it.amountMinor }
