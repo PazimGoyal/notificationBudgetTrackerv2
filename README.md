@@ -1,40 +1,39 @@
-# My Budget — Android local prototype (v0.1.0)
+# My Budget — local-first Android budget tracker
 
-A starter Android Studio project for a local-first household expense tracker. No Firebase, cloud sync, bank login, passwords, or PINs are used.
+A private, local-first household spending tracker built with Kotlin, Jetpack Compose and Room. No bank login, passwords, PINs, Firebase or cloud sync are used.
 
-## Included
-- Kotlin + Jetpack Compose dashboard
-- Room local database
-- NotificationListenerService starter for opted-in banking app notifications
-- Conservative transaction classifier (holds, transfers, card payments, refunds, purchases, review queue)
-- Android home-screen widget showing posted purchase total and remaining $2,500 monthly card budget
-- Initial account register: Scotia Momentum Visa, CIBC Credit Card, TD Bank, Scotia Chequing, Wealthsimple
+## Features
+- Monthly dashboard with previous/next month navigation and CAD spending totals.
+- CSV import and export using Android's document picker.
+- CSV import supports common statement columns for date, description/merchant, debit, credit, amount, currency, account/source, category and transaction type.
+- Duplicate detection for repeat imports.
+- Built-in and custom categories.
+- Automatic merchant categorization and saved merchant rules learned when a category is selected during manual transaction editing.
+- Monthly budget per category, with progress and remaining/over-budget amounts.
+- Manual transaction entry, editing and deletion.
+- Purchase, income, refund, fee, transfer, card-payment, hold and review classifications.
+- Room database migration preserves the existing transaction table while adding category and merchant-rule tables.
+- Android home-screen widget for monthly net card spending and remaining $2,500 budget.
+- Notification-listener starter for opted-in banking app notifications.
 
-## Important limitations of this prototype
-1. It is source code, not an installed APK. Open in Android Studio, sync Gradle, build and install on an Android device.
-2. Notification formats vary by bank, app version, and language. The parser is intentionally conservative and must be tested with redacted sample notifications from each bank.
-3. Android notification access is sensitive. The app only stores notification text locally, but this starter does not yet include encryption-at-rest, biometric app lock, CSV import, editable account/package mapping, or a polished review/merge screen. Do not use it with real financial notifications until those safeguards and parsing tests are added.
-4. The sample classifier flags transfers and petrol merchants for review. It does not yet automatically pair a petrol authorization with its settled charge or match both sides of an e-Transfer. Those need an explicit reconciliation UI and robust matching rules before automatic exclusion.
-5. The widget queries posted PURCHASE records across all sources. Before production use, add a setting to restrict the $2,500 limit to selected credit cards and prevent debit purchases or investment transfers from being mixed into that cap.
-6. Notification capture is disabled by default until an explicit package allow-list is configured in the app shared preferences (`capture` / `allowed_packages`). The package/account mapping UI is a follow-on task. This fail-closed behavior prevents unrelated notifications from being collected.
+## CSV notes
+The importer accepts common header names such as Date / Transaction Date, Description / Merchant, Debit / Withdrawal, Credit / Deposit, Amount, Currency, Account / Source, Category and Type. CSV files vary by bank and export option; verify imported totals and categories against the original statement. Unrecognized rows are skipped and reported. Re-importing the same source rows is deduplicated using a stable fingerprint.
+
+## Important safety and accuracy limitations
+1. Notification formats vary by bank, app version and language. The parser is intentionally conservative and needs testing with redacted samples from each institution.
+2. Android notification access is sensitive. This prototype does not yet include encryption-at-rest, biometric app lock, editable package/account mapping, or a full review/merge workflow. Do not enable real bank notification capture until those safeguards and parsing tests are completed.
+3. Transfers are sent to review rather than silently treated as spending. Petrol authorization holds remain pending/review until reconciled with the final settled charge. Automatic hold pairing and e-Transfer matching are not implemented yet.
+4. The $2,500 widget limit is currently a general monthly spending cap across captured/imported posted expenses. A future setting should restrict it to selected credit-card accounts only.
+5. Notification capture remains disabled by default until an explicit package allow-list is configured in app shared preferences (capture / allowed_packages). This fail-closed behavior prevents unrelated notifications from being collected.
+6. CSV import is a generic header-based importer, not a bank-certified parser. Always compare it with your bank's statement before relying on the result.
 
 ## Build
-- Android Studio Ladybug or newer
 - JDK 17
 - Android SDK 35
-- Gradle sync, then Build > Make Project
+- Gradle wrapper generated in GitHub Actions
+- Package: ca.personalbudget.local
 
-Package: `ca.personalbudget.local`
-
-## Recommended next development milestones
-1. Add notification source allow-list and per-package account mapping UI.
-2. Add CSV import for Scotia, CIBC, TD and Wealthsimple exports.
-3. Add a review screen to match pending fuel holds to final pump charges and pair internal transfers.
-4. Add encrypted local storage (SQLCipher or encrypted database key management) and app lock.
-5. Add account-specific budgets, payday allocation, and a widget refresh mechanism.
-6. Add automated tests using redacted example notifications and statement exports.
-
-## Household budget defaults to configure
+## Household budget starting assumptions
 - Monthly credit-card budget: CAD $2,500
 - Car insurance: $600/month
 - Phone: $165/month
@@ -43,6 +42,5 @@ Package: `ca.personalbudget.local`
 - Fuel: $225/month (usual range $200–$250)
 - Groceries: $800/month
 - Other/discretionary: $620/month
-- Payday allocation draft (based on $2,400 net pay): card reserve $1,155; TD bills $450; emergency savings $400; home/travel $150; Scotia buffer $245.
 
 These are starting assumptions from the household budget discussion, not verified bank balances or live account connections.
