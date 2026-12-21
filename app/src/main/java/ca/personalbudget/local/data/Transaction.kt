@@ -1,0 +1,23 @@
+package ca.personalbudget.local.data
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+/** Amounts are stored in minor currency units (cents). */
+@Entity(tableName = "transactions")
+data class Transaction(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sourceAccount: String,
+    val merchant: String,
+    val amountMinor: Long,
+    val currency: String = "CAD",
+    val occurredAt: Long,
+    val capturedAt: Long = System.currentTimeMillis(),
+    val rawText: String,
+    val status: String, // PENDING, POSTED, REVIEW
+    val kind: String, // PURCHASE, HOLD, TRANSFER, CARD_PAYMENT, REFUND, INCOME, FEE, UNKNOWN
+    val category: String,
+    val externalFingerprint: String,
+    val matchedTransactionId: Long? = null,
+    val userConfirmed: Boolean = false
+)
