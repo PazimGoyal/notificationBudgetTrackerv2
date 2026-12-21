@@ -35,6 +35,9 @@ interface TransactionDao {
     @Query("SELECT COALESCE(SUM(amountMinor),0) FROM transactions WHERE status='POSTED' AND kind='PURCHASE' AND occurredAt >= :start AND occurredAt < :end")
     fun postedPurchases(start: Long, end: Long): Flow<Long>
 
+    @Query("SELECT COALESCE(SUM(CASE WHEN kind IN ('PURCHASE','FEE') THEN amountMinor WHEN kind='REFUND' THEN -amountMinor ELSE 0 END),0) FROM transactions WHERE status='POSTED' AND occurredAt >= :start AND occurredAt < :end")
+    fun monthlyBudgetSpent(start: Long, end: Long): Flow<Long>
+
     @Query("SELECT * FROM transactions WHERE externalFingerprint = :fingerprint LIMIT 1")
     suspend fun findFingerprint(fingerprint: String): Transaction?
 
