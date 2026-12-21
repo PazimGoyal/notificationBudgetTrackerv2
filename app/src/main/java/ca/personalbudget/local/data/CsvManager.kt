@@ -61,9 +61,9 @@ object CsvManager {
                         ?: throw IllegalArgumentException("Missing date")
                     val timestamp = parseDate(dateText)
                         ?: throw IllegalArgumentException("Unrecognized date: " + dateText)
-                    val debit = parseAmount(value("debit", "withdrawal", "money out"))
-                    val credit = parseAmount(value("credit", "deposit", "money in"))
-                    val generic = parseAmount(value("amount", "transaction amount"))
+                    val debit = parseAmount(value("debit", "debit amount", "withdrawal", "withdrawal amount", "money out"))
+                    val credit = parseAmount(value("credit", "credit amount", "deposit", "deposit amount", "money in"))
+                    val generic = parseAmount(value("amount", "transaction amount", "amount cad"))
                     val amount = when {
                         debit != null && debit != 0.0 -> kotlin.math.abs(debit)
                         credit != null && credit != 0.0 -> kotlin.math.abs(credit)
@@ -74,8 +74,8 @@ object CsvManager {
                     val raw = listOfNotNull(merchant, value("notes", "memo", "raw text")).joinToString(" | ")
                     val combined = (merchant + " " + raw + " " + explicitType).uppercase(Locale.CANADA)
                     val isCredit = (credit != null && credit != 0.0) ||
-                        (debit == null && generic != null && generic < 0.0) ||
-                        explicitType.contains("INCOME") || explicitType.contains("DEPOSIT")
+                        (explicitType.contains("INCOME") || explicitType.contains("DEPOSIT") || explicitType == "CREDIT" ||
+                        listOf("PAYROLL", "SALARY", "CREDIT RECEIVED").any(combined::contains))
 
                     val kind: String
                     val status: String
