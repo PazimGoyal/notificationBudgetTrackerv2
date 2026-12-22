@@ -1,6 +1,7 @@
 package ca.personalbudget.local
 
 import android.content.Intent
+import android.content.ComponentName
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -18,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import ca.personalbudget.local.capture.BankNotificationListener
 import ca.personalbudget.local.data.BudgetDatabase
 import ca.personalbudget.local.data.Category
 import ca.personalbudget.local.data.CategoryEngine
@@ -67,6 +69,17 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var searchText by remember { mutableStateOf("") }
     var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
+    var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
+    var captureDiagnosticsVersion by remember { mutableIntStateOf(0) }
+    val bankingApps = listOf("Scotiabank" to "com.scotiabank.banking", "CIBC" to "com.cibc.android.mobi", "TD Canada" to "com.td", "Wealthsimple" to "com.wealthsimple.trade")
+    val listenerAccessGranted = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
+        ?.split(":")
+        ?.any { it == ComponentName(context, BankNotificationListener::class.java).flattenToString() } == true
+    val lastCaptureEvent = remember(captureDiagnosticsVersion) { capturePrefs.getString("last_event", "No notification activity recorded yet") ?: "No notification activity recorded yet" }
+    val lastCapturePackage = remember(captureDiagnosticsVersion) { capturePrefs.getString("last_package", "").orEmpty() }
+    val lastCaptureAt = remember(captureDiagnosticsVersion) { capturePrefs.getLong("last_event_at", 0L) }
+    val listenerConnected = remember(captureDiagnosticsVersion) { capturePrefs.getBoolean("listener_connected", false) }
 
     LaunchedEffect(dao) {
         dao.insertCategories(CategoryEngine.defaults.map { Category(it) })
@@ -175,6 +188,33 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 OutlinedButton(onClick = onNotificationAccess, modifier = Modifier.fillMaxWidth()) {
                     Text("Notification access settings")
                 }
+                Text("Bank notification capture", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Select only the banking apps you want this app to read. Android access alone does not select them.", style = MaterialTheme.typography.bodySmall)
+                bankingApps.forEach { (appName, packageName) ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Checkbox(
+                            checked = packageName in selectedCapturePackages,
+                            onCheckedChange = { checked ->
+                                val updated = selectedCapturePackages.toMutableSet().apply {
+                                    if (checked) add(packageName) else remove(packageName)
+                                }
+                                selectedCapturePackages = updated
+                                capturePrefs.edit().putStringSet("allowed_packages", updated).apply()
+                                captureDiagnosticsVersion++
+                            }
+                        )
+                        Text(appName, modifier = Modifier.padding(top = 12.dp))
+                    }
+                }
+                Text(
+                    "Android access: " + (if (listenerAccessGranted) "Granted" else "Not granted") +
+                        " • Listener: " + (if (listenerConnected) "Connected" else "Not connected"),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text("Latest capture event: " + lastCaptureEvent, style = MaterialTheme.typography.bodySmall)
+                if (lastCapturePackage.isNotBlank()) Text("Source package: " + lastCapturePackage, style = MaterialTheme.typography.bodySmall)
+                if (lastCaptureAt > 0L) Text("At: " + SimpleDateFormat("MMM d, h:mm a", Locale.CANADA).format(Date(lastCaptureAt)), style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { captureDiagnosticsVersion++ }, modifier = Modifier.fillMaxWidth()) { Text("Refresh capture status") }
             }
             item {
                 Text("Category budgets", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -336,17 +376,27 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
 
     if (showBulkCategoryDialog) {
         var bulkCategory by remember { mutableStateOf(categories.firstOrNull()?.name ?: "Other") }
+        var bulkKind by remember { mutableStateOf("PURCHASE") }
         var bulkMenu by remember { mutableStateOf(false) }
+        var bulkKindMenu by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showBulkCategoryDialog = false },
             title = { Text("Update matching transactions") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("This changes all " + matchingTransactions.size + " matching records, including older transactions.")
+                    Text("This changes the category and transaction type for all " + matchingTransactions.size + " matching records, including older transactions.")
                     Box {
                         OutlinedButton(onClick = { bulkMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("New category: " + bulkCategory) }
                         DropdownMenu(expanded = bulkMenu, onDismissRequest = { bulkMenu = false }) {
                             categories.forEach { option -> DropdownMenuItem(text = { Text(option.name) }, onClick = { bulkCategory = option.name; bulkMenu = false }) }
+                        }
+                    }
+                    Box {
+                        OutlinedButton(onClick = { bulkKindMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Transaction type: " + bulkKind.replace("_", " ")) }
+                        DropdownMenu(expanded = bulkKindMenu, onDismissRequest = { bulkKindMenu = false }) {
+                            listOf("PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN").forEach { option ->
+                                DropdownMenuItem(text = { Text(option.replace("_", " ")) }, onClick = { bulkKind = option; bulkKindMenu = false })
+                            }
                         }
                     }
                 }
@@ -356,7 +406,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     val ids = matchingTransactions.map { it.id }
                     scope.launch {
                         dao.insertCategory(Category(bulkCategory))
-                        if (ids.isNotEmpty()) dao.updateCategoriesForIds(ids, bulkCategory)
+                        val newStatus = when (bulkKind) { "TRANSFER", "UNKNOWN" -> "REVIEW"; "HOLD" -> "PENDING"; else -> "POSTED" }
+                        if (ids.isNotEmpty()) dao.updateCategoryAndKindForIds(ids, bulkCategory, bulkKind, newStatus)
                     }
                     showBulkCategoryDialog = false
                 }) { Text("Update all") }
