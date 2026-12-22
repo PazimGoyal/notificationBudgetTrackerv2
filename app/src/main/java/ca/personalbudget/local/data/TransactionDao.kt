@@ -6,6 +6,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+data class CategorySpend(val category: String, val amountMinor: Long)
+
 @Dao
 interface TransactionDao {
     @Insert
@@ -49,6 +51,21 @@ interface TransactionDao {
 
     @Query("UPDATE transactions SET merchant=:merchant, amountMinor=:amountMinor, kind=:kind, status=:status, category=:category, userConfirmed=1 WHERE id=:id")
     suspend fun updateTransaction(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String)
+
+    @Query("UPDATE transactions SET category=:category, userConfirmed=1 WHERE id IN (:ids)")
+    suspend fun updateCategoriesForIds(ids: List<Long>, category: String): Int
+
+    @Query("SELECT COALESCE(SUM(CASE WHEN kind IN ('PURCHASE','FEE') THEN amountMinor WHEN kind='REFUND' THEN -amountMinor ELSE 0 END),0) FROM transactions WHERE status='POSTED' AND occurredAt >= :start AND occurredAt < :end")
+    suspend fun widgetSpent(start: Long, end: Long): Long
+
+    @Query("SELECT COALESCE(SUM(amountMinor),0) FROM transactions WHERE status='POSTED' AND kind='INCOME' AND occurredAt >= :start AND occurredAt < :end")
+    suspend fun widgetIncome(start: Long, end: Long): Long
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE status='POSTED' AND occurredAt >= :start AND occurredAt < :end")
+    suspend fun widgetTransactionCount(start: Long, end: Long): Int
+
+    @Query("SELECT category, SUM(CASE WHEN kind IN ('PURCHASE','FEE') THEN amountMinor WHEN kind='REFUND' THEN -amountMinor ELSE 0 END) AS amountMinor FROM transactions WHERE status='POSTED' AND occurredAt >= :start AND occurredAt < :end AND kind IN ('PURCHASE','FEE','REFUND') GROUP BY category ORDER BY amountMinor DESC LIMIT 3")
+    suspend fun widgetTopCategories(start: Long, end: Long): List<CategorySpend>
 
     @Query("DELETE FROM transactions WHERE id=:id")
     suspend fun deleteTransaction(id: Long)
