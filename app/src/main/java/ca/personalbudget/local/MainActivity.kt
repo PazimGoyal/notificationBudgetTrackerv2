@@ -64,6 +64,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var showTransactionDialog by remember { mutableStateOf(false) }
     var showCategoryDialog by remember { mutableStateOf(false) }
     var budgetCategory by remember { mutableStateOf<Category?>(null) }
+    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var searchText by remember { mutableStateOf("") }
+    var showBulkCategoryDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(dao) {
         dao.insertCategories(CategoryEngine.defaults.map { Category(it) })
@@ -95,6 +98,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val incomeMinor = monthRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { it.amountMinor }
     val netIncomeMinor = incomeMinor - netSpentMinor
     val budgetCategories = categories.filterNot { it.name == "Income" || it.name == "Transfers" }
+    val matchingTransactions = transactions.filter { tx ->
+        (searchText.isBlank() || tx.merchant.contains(searchText.trim(), ignoreCase = true) || tx.rawText.contains(searchText.trim(), ignoreCase = true)) &&
+            (selectedCategory == null || tx.category.equals(selectedCategory, ignoreCase = true))
+    }
+    val displayedTransactions = if (searchText.isNotBlank() || selectedCategory != null) matchingTransactions else monthRows
     val money = remember { NumberFormat.getCurrencyInstance(Locale.CANADA) }
     val monthName = remember(monthOffset) { SimpleDateFormat("MMMM yyyy", Locale.CANADA).format(month.time) }
 
@@ -177,13 +185,13 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 val spent = categoryRows.filter { it.kind == "PURCHASE" || it.kind == "FEE" }.sumOf { it.amountMinor } -
                     categoryRows.filter { it.kind == "REFUND" }.sumOf { it.amountMinor }
                 Card(
-                    Modifier.fillMaxWidth().clickable { budgetCategory = category },
+                    Modifier.fillMaxWidth().clickable { selectedCategory = if (selectedCategory == category.name) null else category.name },
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(category.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(if (category.monthlyBudgetMinor > 0) money.format(category.monthlyBudgetMinor / 100.0) else "Set budget", style = MaterialTheme.typography.labelLarge)
+                            Text(category.name + if (selectedCategory == category.name) "  ✓" else "", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            TextButton(onClick = { budgetCategory = category }) { Text(if (category.monthlyBudgetMinor > 0) money.format(category.monthlyBudgetMinor / 100.0) else "Set budget") }
                         }
                         Text(
                             if (category.monthlyBudgetMinor > 0)
@@ -208,12 +216,32 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             item {
                 Text("Transactions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(monthRows.size.toString() + " records for " + monthName, style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(
+                    value = searchText,
+                    onValueChange = { searchText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Search merchant or description") },
+                    singleLine = true,
+                    trailingIcon = { if (searchText.isNotEmpty()) TextButton(onClick = { searchText = "" }) { Text("Clear") } }
+                )
+                if (selectedCategory != null || searchText.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text((selectedCategory ?: "All categories") + " • " + matchingTransactions.size + " matches", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { selectedCategory = null; searchText = "" }) { Text("Clear filters") }
+                    }
+                    if (matchingTransactions.isNotEmpty()) {
+                        OutlinedButton(onClick = { showBulkCategoryDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Change category for all " + matchingTransactions.size + " results")
+                        }
+                    }
+                } else {
+                    Text(monthRows.size.toString() + " records for " + monthName, style = MaterialTheme.typography.bodySmall)
+                }
             }
-            if (monthRows.isEmpty()) {
-                item { Text("No transactions for this month yet. Import a bank CSV or add one manually.", style = MaterialTheme.typography.bodyMedium) }
+            if (displayedTransactions.isEmpty()) {
+                item { Text("No matching transactions. Clear filters or import a bank CSV.", style = MaterialTheme.typography.bodyMedium) }
             } else {
-                items(monthRows, key = { "transaction-" + it.id }) { tx ->
+                items(displayedTransactions, key = { "transaction-" + it.id }) { tx ->
                     Card(
                         Modifier.fillMaxWidth().clickable {
                             editingTransaction = tx
