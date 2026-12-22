@@ -52,8 +52,8 @@ interface TransactionDao {
     @Query("UPDATE transactions SET merchant=:merchant, amountMinor=:amountMinor, kind=:kind, status=:status, category=:category, userConfirmed=1 WHERE id=:id")
     suspend fun updateTransaction(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String)
 
-    @Query("UPDATE transactions SET category=:category, userConfirmed=1 WHERE id IN (:ids)")
-    suspend fun updateCategoriesForIds(ids: List<Long>, category: String): Int
+    @Query("UPDATE transactions SET category=:category, kind=:kind, status=:status, userConfirmed=1 WHERE id IN (:ids)")
+    suspend fun updateCategoryAndKindForIds(ids: List<Long>, category: String, kind: String, status: String): Int
 
     @Query("SELECT COALESCE(SUM(CASE WHEN kind IN ('PURCHASE','FEE') THEN amountMinor WHEN kind='REFUND' THEN -amountMinor ELSE 0 END),0) FROM transactions WHERE status='POSTED' AND occurredAt >= :start AND occurredAt < :end")
     suspend fun widgetSpent(start: Long, end: Long): Long
