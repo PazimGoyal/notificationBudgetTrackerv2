@@ -271,7 +271,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     }
                     if (matchingTransactions.isNotEmpty()) {
                         OutlinedButton(onClick = { showBulkCategoryDialog = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Change category for all " + matchingTransactions.size + " results")
+                            Text("Bulk edit category and type for " + matchingTransactions.size + " results")
                         }
                     }
                 } else {
