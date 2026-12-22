@@ -1,5 +1,9 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:padding="14dp" android:background="#172B35">
-    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="MONTHLY CARD SPENDING" android:textColor="#C4D4DA" android:textSize="11sp" />
-    <TextView android:id="@+id/widget_spent" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="$0.00" android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="MONTHLY HOUSEHOLD SPENDING" android:textColor="#C4D4DA" android:textSize="11sp" />
+    <TextView android:id="@+id/widget_spent" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="$0.00 spent" android:textColor="#FFFFFF" android:textSize="24sp" android:textStyle="bold" />
     <TextView android:id="@+id/widget_remaining" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="$2,500 remaining" android:textColor="#50D6A0" android:textSize="14sp" />
+    <TextView android:id="@+id/widget_income" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Income: $0.00" android:textColor="#FFFFFF" android:textSize="13sp" android:layout_marginTop="8dp" />
+    <TextView android:id="@+id/widget_count" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 posted transactions" android:textColor="#C4D4DA" android:textSize="12sp" />
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="TOP SPENDING CATEGORIES" android:textColor="#C4D4DA" android:textSize="10sp" android:layout_marginTop="8dp" />
+    <TextView android:id="@+id/widget_categories" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="No spending yet" android:textColor="#FFFFFF" android:textSize="12sp" />
 </LinearLayout>
