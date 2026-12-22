@@ -334,6 +334,37 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         )
     }
 
+    if (showBulkCategoryDialog) {
+        var bulkCategory by remember { mutableStateOf(categories.firstOrNull()?.name ?: "Other") }
+        var bulkMenu by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showBulkCategoryDialog = false },
+            title = { Text("Update matching transactions") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("This changes all " + matchingTransactions.size + " matching records, including older transactions.")
+                    Box {
+                        OutlinedButton(onClick = { bulkMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("New category: " + bulkCategory) }
+                        DropdownMenu(expanded = bulkMenu, onDismissRequest = { bulkMenu = false }) {
+                            categories.forEach { option -> DropdownMenuItem(text = { Text(option.name) }, onClick = { bulkCategory = option.name; bulkMenu = false }) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ids = matchingTransactions.map { it.id }
+                    scope.launch {
+                        dao.insertCategory(Category(bulkCategory))
+                        if (ids.isNotEmpty()) dao.updateCategoriesForIds(ids, bulkCategory)
+                    }
+                    showBulkCategoryDialog = false
+                }) { Text("Update all") }
+            },
+            dismissButton = { TextButton(onClick = { showBulkCategoryDialog = false }) { Text("Cancel") } }
+        )
+    }
+
     if (showCategoryDialog) {
         var name by remember { mutableStateOf("") }
         AlertDialog(
