@@ -131,7 +131,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         minAmountText.isNotBlank() || maxAmountText.isNotBlank() ||
         dateFromText.isNotBlank() || dateToText.isNotBlank() ||
         filterKind != "All types" || filterStatus != "All statuses" ||
-        filterAccount != "All accounts"
+        filterAccount != "All accounts" || sortOrder != "Newest first"
     val matchingTransactions = transactions.filter { tx ->
         (searchText.isBlank() || tx.merchant.contains(searchText.trim(), ignoreCase = true) ||
             tx.rawText.contains(searchText.trim(), ignoreCase = true) ||
@@ -338,6 +338,12 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         if ((dateFromText.isNotBlank() && fromMillis == null) || (dateToText.isNotBlank() && toMillis == null)) {
                             Text("Enter dates as YYYY-MM-DD.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
+                        if ((minAmountText.isNotBlank() && minAmountMinor == null) || (maxAmountText.isNotBlank() && maxAmountMinor == null)) {
+                            Text("Enter valid amounts, for example 25.50.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (minAmountMinor != null && maxAmountMinor != null && minAmountMinor > maxAmountMinor) {
+                            Text("Minimum amount cannot exceed maximum amount.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
                         FilterDropdown("Category", selectedCategory ?: "All categories", listOf("All categories") + categories.map { it.name }) {
                             selectedCategory = if (it == "All categories") null else it
                         }
@@ -350,7 +356,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 if (hasSearchFilters) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(matchingTransactions.size.toString() + " matching transactions", style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { selectedCategory = null; searchText = ""; minAmountText = ""; maxAmountText = ""; dateFromText = ""; dateToText = ""; filterKind = "All types"; filterStatus = "All statuses"; filterAccount = "All accounts" }) { Text("Clear filters") }
+                        TextButton(onClick = { selectedCategory = null; searchText = ""; minAmountText = ""; maxAmountText = ""; dateFromText = ""; dateToText = ""; filterKind = "All types"; filterStatus = "All statuses"; filterAccount = "All accounts"; sortOrder = "Newest first" }) { Text("Clear filters") }
                     }
                     if (matchingTransactions.isNotEmpty()) {
                         OutlinedButton(onClick = { showBulkCategoryDialog = true }, modifier = Modifier.fillMaxWidth()) {
