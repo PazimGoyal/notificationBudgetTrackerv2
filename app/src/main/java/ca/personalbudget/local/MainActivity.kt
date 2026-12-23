@@ -137,10 +137,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             tx.rawText.contains(searchText.trim(), ignoreCase = true) ||
             tx.sourceAccount.contains(searchText.trim(), ignoreCase = true)) &&
             (selectedCategory == null || tx.category.equals(selectedCategory, ignoreCase = true)) &&
-            (minAmountMinor == null || tx.amountMinor >= minAmountMinor) &&
-            (maxAmountMinor == null || tx.amountMinor <= maxAmountMinor) &&
-            (fromMillis == null || tx.occurredAt >= fromMillis) &&
-            (toMillis == null || tx.occurredAt <= toMillis) &&
+            (minAmountText.isBlank() || (minAmountMinor != null && tx.amountMinor >= minAmountMinor)) &&
+            (maxAmountText.isBlank() || (maxAmountMinor != null && tx.amountMinor <= maxAmountMinor)) &&
+            (dateFromText.isBlank() || (fromMillis != null && tx.occurredAt >= fromMillis)) &&
+            (dateToText.isBlank() || (toMillis != null && tx.occurredAt <= toMillis)) &&
+            (minAmountMinor == null || maxAmountMinor == null || minAmountMinor <= maxAmountMinor) &&
             (filterKind == "All types" || tx.kind == filterKind) &&
             (filterStatus == "All statuses" || tx.status == filterStatus) &&
             (filterAccount == "All accounts" || tx.sourceAccount.equals(filterAccount, ignoreCase = true))
