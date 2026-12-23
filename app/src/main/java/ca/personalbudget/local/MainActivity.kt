@@ -36,6 +36,9 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeParseException
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,6 +71,15 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var budgetCategory by remember { mutableStateOf<Category?>(null) }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var searchText by remember { mutableStateOf("") }
+    var showAdvancedFilters by remember { mutableStateOf(false) }
+    var minAmountText by remember { mutableStateOf("") }
+    var maxAmountText by remember { mutableStateOf("") }
+    var dateFromText by remember { mutableStateOf("") }
+    var dateToText by remember { mutableStateOf("") }
+    var filterKind by remember { mutableStateOf("All types") }
+    var filterStatus by remember { mutableStateOf("All statuses") }
+    var filterAccount by remember { mutableStateOf("All accounts") }
+    var sortOrder by remember { mutableStateOf("Newest first") }
     var showBulkCategoryDialog by remember { mutableStateOf(false) }
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
     var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
@@ -111,11 +123,36 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val incomeMinor = monthRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { it.amountMinor }
     val netIncomeMinor = incomeMinor - netSpentMinor
     val budgetCategories = categories.filterNot { it.name == "Income" || it.name == "Transfers" }
+    val minAmountMinor = minAmountText.trim().replace(",", "").toDoubleOrNull()?.let { (it * 100.0).toLong() }
+    val maxAmountMinor = maxAmountText.trim().replace(",", "").toDoubleOrNull()?.let { (it * 100.0).toLong() }
+    val fromMillis = parseFilterDate(dateFromText, false)
+    val toMillis = parseFilterDate(dateToText, true)
+    val hasSearchFilters = searchText.isNotBlank() || selectedCategory != null ||
+        minAmountText.isNotBlank() || maxAmountText.isNotBlank() ||
+        dateFromText.isNotBlank() || dateToText.isNotBlank() ||
+        filterKind != "All types" || filterStatus != "All statuses" ||
+        filterAccount != "All accounts"
     val matchingTransactions = transactions.filter { tx ->
-        (searchText.isBlank() || tx.merchant.contains(searchText.trim(), ignoreCase = true) || tx.rawText.contains(searchText.trim(), ignoreCase = true)) &&
-            (selectedCategory == null || tx.category.equals(selectedCategory, ignoreCase = true))
+        (searchText.isBlank() || tx.merchant.contains(searchText.trim(), ignoreCase = true) ||
+            tx.rawText.contains(searchText.trim(), ignoreCase = true) ||
+            tx.sourceAccount.contains(searchText.trim(), ignoreCase = true)) &&
+            (selectedCategory == null || tx.category.equals(selectedCategory, ignoreCase = true)) &&
+            (minAmountMinor == null || tx.amountMinor >= minAmountMinor) &&
+            (maxAmountMinor == null || tx.amountMinor <= maxAmountMinor) &&
+            (fromMillis == null || tx.occurredAt >= fromMillis) &&
+            (toMillis == null || tx.occurredAt <= toMillis) &&
+            (filterKind == "All types" || tx.kind == filterKind) &&
+            (filterStatus == "All statuses" || tx.status == filterStatus) &&
+            (filterAccount == "All accounts" || tx.sourceAccount.equals(filterAccount, ignoreCase = true))
+    }.let { rows ->
+        when (sortOrder) {
+            "Oldest first" -> rows.sortedBy { it.occurredAt }
+            "Highest amount" -> rows.sortedByDescending { it.amountMinor }
+            "Lowest amount" -> rows.sortedBy { it.amountMinor }
+            else -> rows.sortedByDescending { it.occurredAt }
+        }
     }
-    val displayedTransactions = if (searchText.isNotBlank() || selectedCategory != null) matchingTransactions else monthRows
+    val displayedTransactions = if (hasSearchFilters) matchingTransactions else monthRows
     val money = remember { NumberFormat.getCurrencyInstance(Locale.CANADA) }
     val monthName = remember(monthOffset) { SimpleDateFormat("MMMM yyyy", Locale.CANADA).format(month.time) }
 
@@ -260,14 +297,60 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     value = searchText,
                     onValueChange = { searchText = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Search merchant or description") },
+                    label = { Text("Search name, merchant, description or account") },
                     singleLine = true,
                     trailingIcon = { if (searchText.isNotEmpty()) TextButton(onClick = { searchText = "" }) { Text("Clear") } }
                 )
-                if (selectedCategory != null || searchText.isNotBlank()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { showAdvancedFilters = !showAdvancedFilters }) {
+                        Text(if (showAdvancedFilters) "Hide advanced filters ▲" else "Advanced filters ▼")
+                    }
+                    TextButton(onClick = {
+                        searchText = ""; selectedCategory = null
+                        minAmountText = ""; maxAmountText = ""
+                        dateFromText = ""; dateToText = ""
+                        filterKind = "All types"; filterStatus = "All statuses"
+                        filterAccount = "All accounts"; sortOrder = "Newest first"
+                    }) { Text("Reset all") }
+                }
+                if (showAdvancedFilters) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = minAmountText, onValueChange = { minAmountText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                                modifier = Modifier.weight(1f), label = { Text("Min amount ($)") }, singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = maxAmountText, onValueChange = { maxAmountText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                                modifier = Modifier.weight(1f), label = { Text("Max amount ($)") }, singleLine = true
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = dateFromText, onValueChange = { dateFromText = it },
+                                modifier = Modifier.weight(1f), label = { Text("From (YYYY-MM-DD)") }, singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = dateToText, onValueChange = { dateToText = it },
+                                modifier = Modifier.weight(1f), label = { Text("To (YYYY-MM-DD)") }, singleLine = true
+                            )
+                        }
+                        if ((dateFromText.isNotBlank() && fromMillis == null) || (dateToText.isNotBlank() && toMillis == null)) {
+                            Text("Enter dates as YYYY-MM-DD.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        FilterDropdown("Category", selectedCategory ?: "All categories", listOf("All categories") + categories.map { it.name }) {
+                            selectedCategory = if (it == "All categories") null else it
+                        }
+                        FilterDropdown("Transaction type", filterKind, listOf("All types", "PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN")) { filterKind = it }
+                        FilterDropdown("Status", filterStatus, listOf("All statuses", "POSTED", "PENDING", "REVIEW")) { filterStatus = it }
+                        FilterDropdown("Account / source", filterAccount, listOf("All accounts") + transactions.map { it.sourceAccount }.distinct().sorted()) { filterAccount = it }
+                        FilterDropdown("Sort results", sortOrder, listOf("Newest first", "Oldest first", "Highest amount", "Lowest amount")) { sortOrder = it }
+                    }
+                }
+                if (hasSearchFilters) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text((selectedCategory ?: "All categories") + " • " + matchingTransactions.size + " matches", style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { selectedCategory = null; searchText = "" }) { Text("Clear filters") }
+                        Text(matchingTransactions.size.toString() + " matching transactions", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { selectedCategory = null; searchText = ""; minAmountText = ""; maxAmountText = ""; dateFromText = ""; dateToText = ""; filterKind = "All types"; filterStatus = "All statuses"; filterAccount = "All accounts" }) { Text("Clear filters") }
                     }
                     if (matchingTransactions.isNotEmpty()) {
                         OutlinedButton(onClick = { showBulkCategoryDialog = true }, modifier = Modifier.fillMaxWidth()) {
@@ -530,4 +613,35 @@ private fun TransactionEditor(
             }
         }
     )
+}
+
+ 
+@Composable
+private fun FilterDropdown(label: String, selected: String, options: List<String>, onSelected: (String) -> Unit) {
+    var expanded by remember(label) { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("$label: $selected")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.replace("_", " ")) },
+                    onClick = { onSelected(option); expanded = false }
+                )
+            }
+        }
+    }
+}
+
+private fun parseFilterDate(value: String, endOfDay: Boolean): Long? {
+    if (value.isBlank()) return null
+    return try {
+        val date = LocalDate.parse(value.trim())
+        val zoned = if (endOfDay) date.plusDays(1).atStartOfDay(ZoneId.systemDefault()).minusNanos(1)
+            else date.atStartOfDay(ZoneId.systemDefault())
+        zoned.toInstant().toEpochMilli()
+    } catch (_: DateTimeParseException) {
+        null
+    }
 }
