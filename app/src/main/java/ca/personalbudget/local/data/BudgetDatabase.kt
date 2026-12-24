@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class BudgetDatabase : RoomDatabase() {
@@ -40,12 +40,18 @@ abstract class BudgetDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transactions ADD COLUMN direction TEXT NOT NULL DEFAULT 'OUTFLOW'")
+            }
+        }
+
         fun get(context: Context): BudgetDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(
                 context.applicationContext,
                 BudgetDatabase::class.java,
                 "personal-budget.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
         }
     }
 }

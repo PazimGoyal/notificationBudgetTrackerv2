@@ -19,5 +19,7 @@ data class Transaction(
     val category: String,
     val externalFingerprint: String,
     val matchedTransactionId: Long? = null,
-    val userConfirmed: Boolean = false
+    val userConfirmed: Boolean = false,
+    /** OUTFLOW for money leaving this account; INFLOW for money arriving. */
+    val direction: String = "OUTFLOW"
 )

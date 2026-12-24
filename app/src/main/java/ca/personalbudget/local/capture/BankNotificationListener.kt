@@ -75,9 +75,13 @@ class BankNotificationListener : NotificationListenerService() {
                         status = classification.status,
                         kind = classification.kind,
                         category = category,
-                        externalFingerprint = fingerprint
+                        externalFingerprint = fingerprint,
+                        direction = if (classification.kind in setOf("CARD_PAYMENT", "TRANSFER") &&
+                            listOf("payment received", "thank you for your payment", "payment credited", "credit to your account").any(raw.lowercase(Locale.CANADA)::contains)
+                        ) "INFLOW" else "OUTFLOW"
                     )
                 )
+                ca.personalbudget.local.reconcile.TransactionMatcher.linkUnambiguous(dao)
                 recordEvent("Captured transaction: " + String.format(Locale.CANADA, "$%.2f", amount), sbn.packageName)
             }.onFailure {
                 recordEvent("Capture error: " + (it.message ?: it.javaClass.simpleName).take(100), sbn.packageName)

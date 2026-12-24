@@ -459,13 +459,21 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(tx.merchant, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 Text(
-                                    (if (tx.kind == "INCOME" || tx.kind == "REFUND") "+" else if (tx.kind == "PURCHASE" || tx.kind == "FEE") "−" else "") +
-                                        money.format(tx.amountMinor / 100.0),
+                                    (if (tx.direction == "INFLOW") "+" else "−") + money.format(tx.amountMinor / 100.0),
                                     style = MaterialTheme.typography.titleMedium
                                 )
                             }
                             Text(tx.category + " • " + tx.sourceAccount, style = MaterialTheme.typography.bodySmall)
                             Text(SimpleDateFormat("MMM d, yyyy", Locale.CANADA).format(Date(tx.occurredAt)), style = MaterialTheme.typography.bodySmall)
+                            tx.matchedTransactionId?.let { linkedId ->
+                                val counterpart = transactions.firstOrNull { it.id == linkedId }
+                                Text(
+                                    "Linked payment • " + (counterpart?.sourceAccount ?: "paired transaction") +
+                                        (counterpart?.let { " • " + it.merchant } ?: ""),
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
                             if (tx.status != "POSTED" || tx.kind == "TRANSFER" || tx.kind == "HOLD") {
                                 Text("Needs review • " + tx.status + " / " + tx.kind, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                             }

@@ -64,6 +64,9 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions WHERE externalFingerprint = :fingerprint LIMIT 1")
     suspend fun findFingerprint(fingerprint: String): Transaction?
 
+    @Query("UPDATE transactions SET matchedTransactionId=:counterpartId WHERE id=:id")
+    suspend fun setMatchedTransaction(id: Long, counterpartId: Long?)
+
     @Query("SELECT * FROM transactions WHERE status='PENDING' AND kind='HOLD' ORDER BY occurredAt DESC")
     suspend fun pendingHolds(): List<Transaction>
 

@@ -17,10 +17,11 @@ object CsvManager {
         val imported: Int,
         val duplicates: Int,
         val skipped: Int,
+        val linked: Int,
         val errors: List<String>
     ) {
         fun summary(): String =
-            "Imported: " + imported + "\nDuplicates skipped: " + duplicates + "\nRows skipped: " + skipped +
+            "Imported: " + imported + "\nDuplicates skipped: " + duplicates + "\nRows skipped: " + skipped + "\nCross-account pairs linked: " + linked +
                 if (errors.isEmpty()) "" else "\n\n" + errors.take(5).joinToString("\n")
     }
 
@@ -32,7 +33,7 @@ object CsvManager {
             val errors = mutableListOf<String>()
             val text = context.contentResolver.openInputStream(uri)?.use { input ->
                 BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
-            } ?: return@withContext ImportResult(0, 0, 0, listOf("Could not open the selected file."))
+            } ?: return@withContext ImportResult(0, 0, 0, 0, listOf("Could not open the selected file."))
 
             val records = parseCsv(text.removePrefix("\uFEFF"))
             if (records.size < 2) return@withContext ImportResult(0, 0, 0, listOf("CSV has no transaction rows."))
@@ -70,6 +71,12 @@ object CsvManager {
                         generic != null && generic != 0.0 -> kotlin.math.abs(generic)
                         else -> throw IllegalArgumentException("Missing or invalid amount")
                     }
+                    val direction = when {
+                        debit != null && debit != 0.0 -> "OUTFLOW"
+                        credit != null && credit != 0.0 -> "INFLOW"
+                        generic != null && generic < 0.0 -> "INFLOW"
+                        else -> "OUTFLOW"
+                    }
                     val explicitType = (value("kind", "type", "transaction type") ?: "").uppercase(Locale.CANADA)
                     val raw = listOfNotNull(merchant, value("notes", "memo", "raw text")).joinToString(" | ")
                     val combined = (merchant + " " + raw + " " + explicitType).uppercase(Locale.CANADA)
@@ -80,7 +87,7 @@ object CsvManager {
                     val kind: String
                     val status: String
                     when {
-                        listOf("CREDIT CARD PAYMENT", "CARD PAYMENT", "PAYMENT RECEIVED", "THANK YOU FOR YOUR PAYMENT").any(combined::contains) -> {
+                        listOf("CREDIT CARD PAYMENT", "CARD PAYMENT", "PAYMENT RECEIVED", "THANK YOU FOR YOUR PAYMENT", "BILL PAYMENT", "PAYMENT TO CREDIT CARD").any(combined::contains) -> {
                             kind = "CARD_PAYMENT"; status = "POSTED"
                         }
                         listOf("E-TRANSFER", "ETRANSFER", "INTERAC TRANSFER", "ACCOUNT TRANSFER", "TRANSFER TO", "TRANSFER FROM").any(combined::contains) || explicitType.contains("TRANSFER") -> {
@@ -106,19 +113,31 @@ object CsvManager {
                     if (categoryNames.add(category)) dao.insertCategory(Category(category))
                     val source = value("account", "source", "bank", "account name") ?: "CSV Import"
                     val currency = (value("currency") ?: "CAD").uppercase(Locale.CANADA)
+                    val normalizedMerchant = CategoryEngine.normalize(merchant)
+                    val amountMinor = (amount * 100.0).toLong()
                     val fingerprint = sha256(
-                        listOf(source, timestamp.toString(), amount.toString(),
-                            CategoryEngine.normalize(merchant), kind).joinToString("|")
+                        listOf(source.trim().lowercase(Locale.CANADA), timestamp.toString(),
+                            amountMinor.toString(), currency, normalizedMerchant, kind, direction).joinToString("|")
                     )
 
-                    if (dao.findFingerprint(fingerprint) != null) {
+                    val existingRows = dao.observeAll().first()
+                    val sameBankDuplicate = existingRows.any { existing ->
+                        existing.sourceAccount.equals(source, ignoreCase = true) &&
+                            existing.currency.equals(currency, ignoreCase = true) &&
+                            existing.amountMinor == amountMinor &&
+                            existing.direction == direction &&
+                            existing.kind == kind &&
+                            sameCalendarDay(existing.occurredAt, timestamp) &&
+                            CategoryEngine.normalize(existing.merchant) == normalizedMerchant
+                    }
+                    if (dao.findFingerprint(fingerprint) != null || sameBankDuplicate) {
                         duplicates++
                     } else {
                         dao.insert(
                             Transaction(
                                 sourceAccount = source,
                                 merchant = merchant,
-                                amountMinor = (amount * 100.0).toLong(),
+                                amountMinor = amountMinor,
                                 currency = currency,
                                 occurredAt = timestamp,
                                 rawText = raw,
@@ -126,7 +145,8 @@ object CsvManager {
                                 kind = kind,
                                 category = category,
                                 externalFingerprint = fingerprint,
-                                userConfirmed = false
+                                userConfirmed = false,
+                                direction = direction
                             )
                         )
                         imported++
@@ -136,26 +156,32 @@ object CsvManager {
                     if (errors.size < 10) errors.add("Row " + (index + 2) + ": " + (e.message ?: "Invalid row"))
                 }
             }
-            ImportResult(imported, duplicates, skipped, errors)
+            val linked = ca.personalbudget.local.reconcile.TransactionMatcher.linkUnambiguous(dao)
+            ImportResult(imported, duplicates, skipped, linked, errors)
         }
 
     suspend fun exportTransactions(context: Context, uri: Uri, dao: TransactionDao) =
         withContext(Dispatchers.IO) {
             val rows = dao.observeAll().first()
             context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
-                writer.appendLine("Date,Amount,Currency,Merchant,Category,Account,Status,Kind,Notes")
+                writer.appendLine("Date,Amount,Currency,Merchant,Category,Account,Status,Kind,Direction,Notes")
                 val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CANADA)
                 rows.forEach { tx ->
                     val values = listOf(
                         dateFormat.format(Date(tx.occurredAt)),
                         "%.2f".format(Locale.CANADA, tx.amountMinor / 100.0),
                         tx.currency, tx.merchant, tx.category, tx.sourceAccount,
-                        tx.status, tx.kind, tx.rawText
+                        tx.status, tx.kind, tx.direction, tx.rawText
                     )
                     writer.appendLine(values.joinToString(",") { quote(it) })
                 }
             } ?: throw IllegalStateException("Could not create the CSV file.")
         }
+
+    private fun sameCalendarDay(a: Long, b: Long): Boolean {
+        val day = 24L * 60L * 60L * 1000L
+        return a / day == b / day
+    }
 
     private fun parseCsv(text: String): List<List<String>> {
         val rows = mutableListOf<List<String>>()
