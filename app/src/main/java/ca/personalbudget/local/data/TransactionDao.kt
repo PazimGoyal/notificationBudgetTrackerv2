@@ -10,6 +10,24 @@ data class CategorySpend(val category: String, val amountMinor: Long)
 
 @Dao
 interface TransactionDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveAccount(account: FinancialAccount)
+
+    @Query("SELECT * FROM accounts ORDER BY type, name COLLATE NOCASE")
+    fun observeAccounts(): Flow<List<FinancialAccount>>
+
+    @Query("DELETE FROM accounts WHERE id=:id")
+    suspend fun deleteAccount(id: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveHolding(holding: AssetHolding)
+
+    @Query("SELECT * FROM asset_holdings ORDER BY assetType, name COLLATE NOCASE")
+    fun observeHoldings(): Flow<List<AssetHolding>>
+
+    @Query("DELETE FROM asset_holdings WHERE id=:id")
+    suspend fun deleteHolding(id: String)
+
     @Insert
     suspend fun insert(transaction: Transaction): Long
 
