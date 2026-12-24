@@ -27,6 +27,8 @@ import ca.personalbudget.local.data.CsvManager
 import ca.personalbudget.local.data.MerchantRule
 import ca.personalbudget.local.data.Transaction
 import ca.personalbudget.local.data.TransactionDao
+import ca.personalbudget.local.data.FinancialAccount
+import ca.personalbudget.local.data.AssetHolding
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -63,6 +65,12 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val scope = rememberCoroutineScope()
     var transactions by remember { mutableStateOf<List<Transaction>>(emptyList()) }
     var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
+    var accounts by remember { mutableStateOf<List<FinancialAccount>>(emptyList()) }
+    var holdings by remember { mutableStateOf<List<AssetHolding>>(emptyList()) }
+    var showAccountDialog by remember { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<FinancialAccount?>(null) }
+    var showHoldingDialog by remember { mutableStateOf(false) }
+    var editingHolding by remember { mutableStateOf<AssetHolding?>(null) }
     var monthOffset by remember { mutableIntStateOf(0) }
     var dialogMessage by remember { mutableStateOf<String?>(null) }
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
@@ -97,6 +105,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         dao.insertCategories(CategoryEngine.defaults.map { Category(it) })
         launch { dao.observeAll().collectLatest { transactions = it } }
         launch { dao.observeCategories().collectLatest { categories = it } }
+        launch { dao.observeAccounts().collectLatest { accounts = it } }
+        launch { dao.observeHoldings().collectLatest { holdings = it } }
     }
 
     val month = remember(monthOffset) {
@@ -210,6 +220,72 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             progress = (netSpentMinor.toDouble() / 250000.0).coerceIn(0.0, 1.0).toFloat(),
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                }
+            }
+            item {
+                val cadAssets = accounts.filter { !it.isLiability && it.currency == "CAD" }.sumOf { it.balanceMinor } +
+                    holdings.filter { it.currency == "CAD" }.sumOf { it.currentValueMinor }
+                val cadLiabilities = accounts.filter { it.isLiability && it.currency == "CAD" }.sumOf { it.balanceMinor }
+                val cadNetWorth = cadAssets - cadLiabilities
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Net worth", style = MaterialTheme.typography.titleMedium)
+                        Text(money.format(cadNetWorth / 100.0), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column { Text("Assets", style = MaterialTheme.typography.labelSmall); Text(money.format(cadAssets / 100.0), style = MaterialTheme.typography.titleSmall) }
+                            Column { Text("Liabilities", style = MaterialTheme.typography.labelSmall); Text(money.format(cadLiabilities / 100.0), style = MaterialTheme.typography.titleSmall) }
+                        }
+                        Text("CAD accounts and holdings only. Add balances manually; investment account balances represent cash, with holdings tracked separately.", style = MaterialTheme.typography.bodySmall)
+                        if (accounts.any { it.currency != "CAD" } || holdings.any { it.currency != "CAD" }) {
+                            Text("Non-CAD balances are excluded until exchange-rate conversion is added.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Accounts & liabilities", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("Add account") }
+                }
+                if (accounts.isEmpty()) Text("Add chequing, savings, cash, investment, credit-card or loan accounts to calculate net worth.", style = MaterialTheme.typography.bodySmall)
+            }
+            items(accounts, key = { "financial-account-" + it.id }) { account ->
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text(account.name, fontWeight = FontWeight.SemiBold)
+                            Text(listOf(account.institution, account.type.replace("_", " "), account.currency).filter { it.isNotBlank() }.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
+                            Text(moneyForCurrency(account.balanceMinor, account.currency), style = MaterialTheme.typography.titleMedium)
+                        }
+                        Column {
+                            TextButton(onClick = { editingAccount = account; showAccountDialog = true }) { Text("Edit") }
+                            TextButton(onClick = { scope.launch { dao.deleteAccount(account.id) } }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Investment & asset holdings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { editingHolding = null; showHoldingDialog = true }) { Text("Add holding") }
+                }
+                if (holdings.isEmpty()) Text("Track ETFs, stocks, GICs, bonds, gold and other assets. Values are entered manually for now.", style = MaterialTheme.typography.bodySmall)
+            }
+            items(holdings, key = { "asset-holding-" + it.id }) { holding ->
+                val gain = holding.currentValueMinor - holding.costBasisMinor
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text(holding.name + if (holding.symbol.isNotBlank()) " (" + holding.symbol + ")" else "", fontWeight = FontWeight.SemiBold)
+                            Text(holding.assetType.replace("_", " ") + " • Qty " + holding.quantity + " • " + holding.currency, style = MaterialTheme.typography.bodySmall)
+                            Text("Value " + moneyForCurrency(holding.currentValueMinor, holding.currency) + " • Cost " + moneyForCurrency(holding.costBasisMinor, holding.currency), style = MaterialTheme.typography.bodySmall)
+                            Text((if (gain >= 0) "Gain " else "Loss ") + moneyForCurrency(kotlin.math.abs(gain), holding.currency), color = if (gain >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Column {
+                            TextButton(onClick = { editingHolding = holding; showHoldingDialog = true }) { Text("Edit") }
+                            TextButton(onClick = { scope.launch { dao.deleteHolding(holding.id) } }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                        }
                     }
                 }
             }
@@ -405,6 +481,44 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 )
             }
         }
+    }
+
+    if (showAccountDialog) {
+        AccountEditor(
+            existing = editingAccount,
+            onDismiss = { showAccountDialog = false },
+            onSave = { name, institution, type, currency, balanceMinor ->
+                val old = editingAccount
+                scope.launch {
+                    dao.saveAccount(FinancialAccount(
+                        id = old?.id ?: java.util.UUID.randomUUID().toString(),
+                        name = name, institution = institution, type = type,
+                        currency = currency, balanceMinor = balanceMinor
+                    ))
+                }
+                showAccountDialog = false
+            }
+        )
+    }
+
+    if (showHoldingDialog) {
+        HoldingEditor(
+            existing = editingHolding,
+            accounts = accounts.filter { it.type == "INVESTMENT" },
+            onDismiss = { showHoldingDialog = false },
+            onSave = { accountId, assetType, name, symbol, quantity, currency, costBasisMinor, currentValueMinor ->
+                val old = editingHolding
+                scope.launch {
+                    dao.saveHolding(AssetHolding(
+                        id = old?.id ?: java.util.UUID.randomUUID().toString(),
+                        accountId = accountId, assetType = assetType, name = name,
+                        symbol = symbol, quantity = quantity, currency = currency,
+                        costBasisMinor = costBasisMinor, currentValueMinor = currentValueMinor
+                    ))
+                }
+                showHoldingDialog = false
+            }
+        )
     }
 
     if (dialogMessage != null) {
@@ -650,5 +764,122 @@ private fun parseFilterDate(value: String, endOfDay: Boolean): Long? {
         zoned.toInstant().toEpochMilli()
     } catch (_: DateTimeParseException) {
         null
+    }
+}
+
+@Composable
+private fun AccountEditor(
+    existing: FinancialAccount?,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String, Long) -> Unit
+) {
+    var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    var institution by remember(existing?.id) { mutableStateOf(existing?.institution.orEmpty()) }
+    var type by remember(existing?.id) { mutableStateOf(existing?.type ?: "CHEQUING") }
+    var currency by remember(existing?.id) { mutableStateOf(existing?.currency ?: "CAD") }
+    var balance by remember(existing?.id) { mutableStateOf(existing?.let { "%.2f".format(Locale.CANADA, it.balanceMinor / 100.0) } ?: "") }
+    var typeMenu by remember { mutableStateOf(false) }
+    val parsed = balance.trim().replace(",", "").toDoubleOrNull()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) "Add financial account" else "Edit financial account") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Account name") }, singleLine = true)
+                OutlinedTextField(institution, { institution = it }, label = { Text("Institution (optional)") }, singleLine = true)
+                Box {
+                    OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Type: " + type.replace("_", " ")) }
+                    DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
+                        listOf("CHEQUING", "SAVINGS", "CASH", "INVESTMENT", "CREDIT_CARD", "LOAN", "MORTGAGE").forEach {
+                            DropdownMenuItem(text = { Text(it.replace("_", " ")) }, onClick = { type = it; typeMenu = false })
+                        }
+                    }
+                }
+                OutlinedTextField(currency, { currency = it.uppercase(Locale.ROOT).filter { ch -> ch.isLetter() }.take(3) }, label = { Text("Currency code (CAD, USD)") }, singleLine = true)
+                OutlinedTextField(balance, { balance = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, label = { Text(if (type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")) "Amount owed" else "Current balance / cash balance") }, singleLine = true)
+                Text("Enter liabilities as positive amounts owed. For an investment account, enter cash only; add securities below.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (name.isNotBlank() && currency.length == 3 && parsed != null && parsed >= 0.0) {
+                    onSave(name.trim(), institution.trim(), type, currency, (parsed * 100.0).toLong())
+                }
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun HoldingEditor(
+    existing: AssetHolding?,
+    accounts: List<FinancialAccount>,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String, String, String, Long, Long) -> Unit
+) {
+    var accountId by remember(existing?.id, accounts) { mutableStateOf(existing?.accountId ?: accounts.firstOrNull()?.id.orEmpty()) }
+    var assetType by remember(existing?.id) { mutableStateOf(existing?.assetType ?: "ETF") }
+    var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
+    var symbol by remember(existing?.id) { mutableStateOf(existing?.symbol.orEmpty()) }
+    var quantity by remember(existing?.id) { mutableStateOf(existing?.quantity ?: "1") }
+    var currency by remember(existing?.id) { mutableStateOf(existing?.currency ?: "CAD") }
+    var cost by remember(existing?.id) { mutableStateOf(existing?.let { "%.2f".format(Locale.CANADA, it.costBasisMinor / 100.0) } ?: "") }
+    var value by remember(existing?.id) { mutableStateOf(existing?.let { "%.2f".format(Locale.CANADA, it.currentValueMinor / 100.0) } ?: "") }
+    var accountMenu by remember { mutableStateOf(false) }
+    var typeMenu by remember { mutableStateOf(false) }
+    val costValue = cost.trim().replace(",", "").toDoubleOrNull()
+    val currentValue = value.trim().replace(",", "").toDoubleOrNull()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (existing == null) "Add asset / investment" else "Edit asset / investment") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                if (accounts.isEmpty()) {
+                    Text("Create an Investment account first. Its balance is the cash portion; holdings are recorded separately.", color = MaterialTheme.colorScheme.error)
+                } else {
+                    Box {
+                        OutlinedButton(onClick = { accountMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Account: " + (accounts.firstOrNull { it.id == accountId }?.name ?: "Select")) }
+                        DropdownMenu(expanded = accountMenu, onDismissRequest = { accountMenu = false }) {
+                            accounts.forEach { a -> DropdownMenuItem(text = { Text(a.name) }, onClick = { accountId = a.id; accountMenu = false }) }
+                        }
+                    }
+                }
+                Box {
+                    OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Asset type: " + assetType.replace("_", " ")) }
+                    DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
+                        listOf("STOCK", "ETF", "MUTUAL_FUND", "GIC", "BOND", "GOLD", "OTHER").forEach {
+                            DropdownMenuItem(text = { Text(it.replace("_", " ")) }, onClick = { assetType = it; typeMenu = false })
+                        }
+                    }
+                }
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
+                OutlinedTextField(symbol, { symbol = it }, label = { Text("Ticker / identifier (optional)") }, singleLine = true)
+                OutlinedTextField(quantity, { quantity = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Quantity") }, singleLine = true)
+                OutlinedTextField(currency, { currency = it.uppercase(Locale.ROOT).filter { ch -> ch.isLetter() }.take(3) }, label = { Text("Currency code") }, singleLine = true)
+                OutlinedTextField(cost, { cost = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, label = { Text("Total cost basis") }, singleLine = true)
+                OutlinedTextField(value, { value = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, label = { Text("Current total value") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (accountId.isNotBlank() && name.isNotBlank() && quantity.toBigDecimalOrNull() != null &&
+                    currency.length == 3 && costValue != null && currentValue != null && costValue >= 0 && currentValue >= 0) {
+                    onSave(accountId, assetType, name.trim(), symbol.trim(), quantity, currency,
+                        (costValue * 100).toLong(), (currentValue * 100).toLong())
+                }
+            }, enabled = accounts.isNotEmpty()) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+private fun moneyForCurrency(amountMinor: Long, currency: String): String {
+    return try {
+        NumberFormat.getCurrencyInstance(Locale.CANADA).apply {
+            this.currency = java.util.Currency.getInstance(currency)
+        }.format(amountMinor / 100.0)
+    } catch (_: IllegalArgumentException) {
+        currency + " " + "%.2f".format(Locale.CANADA, amountMinor / 100.0)
     }
 }
