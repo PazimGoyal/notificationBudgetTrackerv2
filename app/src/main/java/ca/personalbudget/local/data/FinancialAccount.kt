@@ -1,0 +1,20 @@
+package ca.personalbudget.local.data
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+/** balanceMinor is non-negative; liability types are subtracted from net worth. */
+@Entity(tableName = "accounts")
+data class FinancialAccount(
+    @PrimaryKey val id: String,
+    val name: String,
+    val institution: String = "",
+    val type: String,
+    val currency: String = "CAD",
+    val balanceMinor: Long,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val notes: String = ""
+) {
+    val isLiability: Boolean
+        get() = type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")
+}
