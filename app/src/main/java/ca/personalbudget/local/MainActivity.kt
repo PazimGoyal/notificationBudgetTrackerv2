@@ -193,8 +193,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             contentPadding = PaddingValues(top = 18.dp, bottom = 32.dp)
         ) {
             item {
-                Text("My Budget", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Text("Private household spending tracker", style = MaterialTheme.typography.bodyMedium)
+                Text("Personal Wealth", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                Text("Your household financial overview", style = MaterialTheme.typography.bodyMedium)
             }
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
