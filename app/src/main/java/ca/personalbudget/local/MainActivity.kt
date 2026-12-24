@@ -260,7 +260,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         }
                         Column {
                             TextButton(onClick = { editingAccount = account; showAccountDialog = true }) { Text("Edit") }
-                            TextButton(onClick = { scope.launch { dao.deleteAccount(account.id) } }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                            TextButton(onClick = { scope.launch { dao.deleteHoldingsForAccount(account.id); dao.deleteAccount(account.id) } }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
