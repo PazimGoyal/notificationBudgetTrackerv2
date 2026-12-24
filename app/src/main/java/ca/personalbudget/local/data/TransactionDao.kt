@@ -16,6 +16,9 @@ interface TransactionDao {
     @Query("SELECT * FROM accounts ORDER BY type, name COLLATE NOCASE")
     fun observeAccounts(): Flow<List<FinancialAccount>>
 
+    @Query("DELETE FROM asset_holdings WHERE accountId=:accountId")
+    suspend fun deleteHoldingsForAccount(accountId: String)
+
     @Query("DELETE FROM accounts WHERE id=:id")
     suspend fun deleteAccount(id: String)
 
