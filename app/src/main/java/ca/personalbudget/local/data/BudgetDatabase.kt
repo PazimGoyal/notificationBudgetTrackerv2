@@ -8,8 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Transaction::class, Category::class, MerchantRule::class],
-    version = 2,
+    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class],
+    version = 3,
     exportSchema = false
 )
 abstract class BudgetDatabase : RoomDatabase() {
@@ -33,12 +33,19 @@ abstract class BudgetDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS accounts (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, institution TEXT NOT NULL, type TEXT NOT NULL, currency TEXT NOT NULL, balanceMinor INTEGER NOT NULL, updatedAt INTEGER NOT NULL, notes TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS asset_holdings (id TEXT NOT NULL PRIMARY KEY, accountId TEXT NOT NULL, assetType TEXT NOT NULL, name TEXT NOT NULL, symbol TEXT NOT NULL, quantity TEXT NOT NULL, currency TEXT NOT NULL, costBasisMinor INTEGER NOT NULL, currentValueMinor INTEGER NOT NULL, updatedAt INTEGER NOT NULL, notes TEXT NOT NULL)")
+            }
+        }
+
         fun get(context: Context): BudgetDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(
                 context.applicationContext,
                 BudgetDatabase::class.java,
                 "personal-budget.db"
-            ).addMigrations(MIGRATION_1_2).build().also { INSTANCE = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { INSTANCE = it }
         }
     }
 }
