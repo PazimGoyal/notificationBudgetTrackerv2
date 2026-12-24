@@ -89,6 +89,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var filterAccount by remember { mutableStateOf("All accounts") }
     var sortOrder by remember { mutableStateOf("Newest first") }
     var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    var showBulkRenameDialog by remember { mutableStateOf(false) }
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
     var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
     var captureDiagnosticsVersion by remember { mutableIntStateOf(0) }
@@ -295,6 +296,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     Button(onClick = { importLauncher.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel")) }, modifier = Modifier.weight(1f)) { Text("Import CSV") }
                     OutlinedButton(onClick = { exportLauncher.launch("MyBudget-transactions.csv") }, modifier = Modifier.weight(1f)) { Text("Export CSV") }
                 }
+                OutlinedButton(onClick = { showBulkRenameDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Bulk find & replace transaction names") }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { editingTransaction = null; showTransactionDialog = true }, modifier = Modifier.weight(1f)) { Text("Add transaction") }
                     OutlinedButton(onClick = { showCategoryDialog = true }, modifier = Modifier.weight(1f)) { Text("Add category") }
@@ -625,6 +627,62 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 }) { Text("Update all") }
             },
             dismissButton = { TextButton(onClick = { showBulkCategoryDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showBulkRenameDialog) {
+        var findText by remember { mutableStateOf("") }
+        var replaceText by remember { mutableStateOf("") }
+        val searchValue = findText.trim()
+        val renameMatches = if (searchValue.isBlank()) emptyList() else
+            transactions.filter { it.merchant.contains(searchValue, ignoreCase = true) }
+        AlertDialog(
+            onDismissRequest = { showBulkRenameDialog = false },
+            title = { Text("Bulk find & replace") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Find text in transaction names and replace every occurrence across your transaction history. Matching is case-insensitive.")
+                    OutlinedTextField(
+                        value = findText,
+                        onValueChange = { findText = it },
+                        label = { Text("Find (e.g. CIBC Master)") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = replaceText,
+                        onValueChange = { replaceText = it },
+                        label = { Text("Replace with") },
+                        singleLine = true
+                    )
+                    Text(
+                        renameMatches.size.toString() + " matching transactions will be updated.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text("Only transaction names are changed. Amounts, dates, categories, accounts and original notification text stay untouched.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = searchValue.isNotBlank() && replaceText != searchValue && renameMatches.isNotEmpty(),
+                    onClick = {
+                        val oldValue = searchValue
+                        val newValue = replaceText
+                        val rowsToRename = renameMatches
+                        scope.launch {
+                            rowsToRename.forEach { tx ->
+                                val renamed = tx.merchant.replace(oldValue, newValue, ignoreCase = true)
+                                if (renamed != tx.merchant) dao.updateMerchant(tx.id, renamed)
+                            }
+                            dialogMessage = "Bulk rename complete. Updated " + rowsToRename.size + " transaction(s)."
+                        }
+                        showBulkRenameDialog = false
+                    }
+                ) { Text("Replace all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkRenameDialog = false }) { Text("Cancel") }
+            }
         )
     }
 

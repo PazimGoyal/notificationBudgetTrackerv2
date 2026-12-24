@@ -36,7 +36,7 @@ object CsvManager {
             } ?: return@withContext ImportResult(0, 0, 0, 0, listOf("Could not open the selected file."))
 
             val records = parseCsv(text.removePrefix("\uFEFF"))
-            if (records.size < 2) return@withContext ImportResult(0, 0, 0, listOf("CSV has no transaction rows."))
+            if (records.size < 2) return@withContext ImportResult(0, 0, 0, 0, listOf("CSV has no transaction rows."))
 
             val headers = records.first().map(::header)
             val rules = dao.getMerchantRules()

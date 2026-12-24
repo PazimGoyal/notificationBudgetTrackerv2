@@ -67,6 +67,9 @@ interface TransactionDao {
     @Query("UPDATE transactions SET matchedTransactionId=:counterpartId WHERE id=:id")
     suspend fun setMatchedTransaction(id: Long, counterpartId: Long?)
 
+    @Query("UPDATE transactions SET merchant=:merchant, userConfirmed=1 WHERE id=:id")
+    suspend fun updateMerchant(id: Long, merchant: String)
+
     @Query("SELECT * FROM transactions WHERE status='PENDING' AND kind='HOLD' ORDER BY occurredAt DESC")
     suspend fun pendingHolds(): List<Transaction>
 
