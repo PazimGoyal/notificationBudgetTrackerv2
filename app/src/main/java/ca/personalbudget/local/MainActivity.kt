@@ -242,7 +242,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
 
     Scaffold(
         bottomBar = {
-            NavigationBar {
+            NavigationBar(containerColor = Color(0xFFF5F4EF), contentColor = Color(0xFF202722)) {
                 NavigationBarItem(
                     selected = selectedTab == "Home",
                     onClick = { selectedTab = "Home" },
@@ -377,7 +377,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 }
             }
             item {
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Net worth", style = MaterialTheme.typography.titleMedium)
@@ -403,13 +403,17 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             if (selectedTab == "Portfolio") {
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Accounts & liabilities", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("WEALTH", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        Text("Accounts & liabilities", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        Text("Your cash, debts and connected-to-you balances.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("Add account") }
                 }
                 if (accounts.isEmpty()) Text("Add chequing, savings, cash, investment, credit-card or loan accounts to calculate net worth.", style = MaterialTheme.typography.bodySmall)
             }
             items(accounts, key = { "financial-account-" + it.id }) { account ->
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                     Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
                             Text(account.name, fontWeight = FontWeight.SemiBold)
@@ -425,14 +429,14 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Investment & asset holdings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    Text("Investments & assets", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     TextButton(onClick = { editingHolding = null; showHoldingDialog = true }) { Text("Add holding") }
                 }
                 if (holdings.isEmpty()) Text("Track ETFs, stocks, GICs, bonds, gold and other assets. Values are entered manually for now.", style = MaterialTheme.typography.bodySmall)
             }
             items(holdings, key = { "asset-holding-" + it.id }) { holding ->
                 val gain = holding.currentValueMinor - holding.costBasisMinor
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                     Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
                             Text(holding.name + if (holding.symbol.isNotBlank()) " (" + holding.symbol + ")" else "", fontWeight = FontWeight.SemiBold)
@@ -489,6 +493,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             if (selectedTab == "Settings") {
             item {
+                Text("PREFERENCES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("Manage imports, capture permissions and app preferences.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Quick actions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { importLauncher.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel")) }, modifier = Modifier.weight(1f)) { Text("Import CSV") }
@@ -541,8 +548,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             if (selectedTab == "Budget") {
             item {
-                Text("Category budgets", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text("Tap a category to set or change its monthly limit.", style = MaterialTheme.typography.bodySmall)
+                Text("PLAN", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                Text("Category budgets", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("Set monthly limits and see how each category is tracking.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(budgetCategories, key = { "category-" + it.name }) { category ->
                 val categoryRows = monthRows.filter { it.category.equals(category.name, ignoreCase = true) && it.status == "POSTED" }
@@ -550,7 +558,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     categoryRows.filter { it.kind == "REFUND" }.sumOf { it.amountMinor }
                 Card(
                     Modifier.fillMaxWidth().clickable { selectedCategory = if (selectedCategory == category.name) null else category.name },
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -581,7 +589,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             if (selectedTab == "Transactions") {
             item {
-                Text("Transactions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text("ACTIVITY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                Text("Transactions", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("Search, review and organize your activity.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(
                     value = searchText,
                     onValueChange = { searchText = it },
@@ -665,7 +675,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             editingTransaction = tx
                             showTransactionDialog = true
                         },
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(16.dp)
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
