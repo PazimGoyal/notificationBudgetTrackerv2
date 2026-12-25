@@ -7,7 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -46,6 +46,7 @@ class ScreenshotImportActivity : ComponentActivity() {
   var account by remember { mutableStateOf("") }
   var ocrText by remember { mutableStateOf("") }
   var parsed by remember { mutableStateOf<List<ImportedBankRow>>(emptyList()) }
+  var selectedRows by remember { mutableStateOf<Set<Int>>(emptySet()) }
   var status by remember { mutableStateOf("Reading shared screenshot…") }
   var busy by remember { mutableStateOf(true) }
 
@@ -56,11 +57,13 @@ class ScreenshotImportActivity : ComponentActivity() {
     TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(image)
      .addOnSuccessListener { result ->
       ocrText = result.text
-      parsed = parseBankRows(result.textBlocks.flatMap { block -> block.lines }.map { line ->
+      val rows = parseBankRows(result.textBlocks.flatMap { block -> block.lines }.map { line ->
        val bounds = line.boundingBox
        BankOcrLine(line.text, bounds?.top ?: 0, bounds?.left ?: 0, bounds?.right ?: 0)
       })
-      status = if (parsed.isEmpty()) "Text was read, but transaction rows could not be matched confidently. Review the extracted text below." else "Review the matched transactions before importing."
+      parsed = rows
+      selectedRows = rows.indices.toSet()
+      status = if (rows.isEmpty()) "Text was read, but transaction rows could not be matched confidently. Review the extracted text below." else "Review the matched transactions before importing."
       busy = false
      }
      .addOnFailureListener { error -> status = "Image reading failed: " + (error.localizedMessage ?: "unknown error"); busy = false }
@@ -73,16 +76,27 @@ class ScreenshotImportActivity : ComponentActivity() {
    OutlinedTextField(account, { account = it }, Modifier.fillMaxWidth(), label = { Text("Account name (e.g. CIBC Chequing)") }, singleLine = true)
    if (parsed.isNotEmpty()) {
     Text("Matched transactions · ${parsed.size}", style = MaterialTheme.typography.titleMedium)
-    Text("Amounts are matched by their screen column; running balances are excluded. Check every row before importing.", style = MaterialTheme.typography.bodySmall)
+    Text("Select only the rows you want to import. Uncheck any incorrect OCR matches. Running balances should not be imported as transactions.", style = MaterialTheme.typography.bodySmall)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+     TextButton(onClick = { selectedRows = parsed.indices.toSet() }) { Text("Select all") }
+     TextButton(onClick = { selectedRows = emptySet() }) { Text("Deselect all") }
+     Text("${selectedRows.size} selected", style = MaterialTheme.typography.labelLarge)
+    }
     LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-     items(parsed) { row ->
+     itemsIndexed(parsed) { index, row ->
       Card(Modifier.fillMaxWidth()) {
-       Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(SimpleDateFormat("EEE, MMM d, yyyy", Locale.CANADA).format(Date(row.date)), style = MaterialTheme.typography.labelMedium)
-        Text(row.description, style = MaterialTheme.typography.titleSmall)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-         Text(row.type + " · " + if (row.direction == "INFLOW") "Deposit" else "Withdrawal", style = MaterialTheme.typography.bodySmall)
-         Text((if (row.direction == "INFLOW") "+" else "−") + "$" + "%.2f".format(Locale.CANADA, row.amountMinor / 100.0), style = MaterialTheme.typography.titleMedium)
+       Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Checkbox(checked = index in selectedRows, onCheckedChange = { checked ->
+         selectedRows = if (checked) selectedRows + index else selectedRows - index
+        })
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+         Text(SimpleDateFormat("EEE, MMM d, yyyy", Locale.CANADA).format(Date(row.date)), style = MaterialTheme.typography.labelMedium)
+         Text(row.description, style = MaterialTheme.typography.titleSmall)
+         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+          Text(row.type + " · " + if (row.direction == "INFLOW") "Deposit" else "Withdrawal", style = MaterialTheme.typography.bodySmall)
+          Text((if (row.direction == "INFLOW") "+" else "−") + "$" + "%.2f".format(Locale.CANADA, row.amountMinor / 100.0), style = MaterialTheme.typography.titleMedium)
+         }
         }
        }
       }
@@ -92,11 +106,12 @@ class ScreenshotImportActivity : ComponentActivity() {
     Text("Extracted text — edit if needed", style = MaterialTheme.typography.titleMedium)
     OutlinedTextField(ocrText, { ocrText = it }, Modifier.weight(1f).fillMaxWidth(), minLines = 8)
    }
-   Button(enabled = !busy && account.isNotBlank() && parsed.isNotEmpty(), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
+   Button(enabled = !busy && account.isNotBlank() && selectedRows.isNotEmpty(), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
     busy = true
+    val rowsToImport = parsed.filterIndexed { index, _ -> index in selectedRows }
     Thread {
      var count = 0
-     parsed.forEach { row ->
+     rowsToImport.forEach { row ->
       val fingerprint = hash(account.trim().lowercase(Locale.ROOT) + "|" + row.date + "|" + row.description.lowercase(Locale.ROOT) + "|" + row.amountMinor)
       val exists = kotlinx.coroutines.runBlocking { dao.findFingerprint(fingerprint) }
       if (exists == null) {
@@ -114,7 +129,7 @@ class ScreenshotImportActivity : ComponentActivity() {
      }
      runOnUiThread { status = "Imported ${count} transactions as REVIEW. Confirm categories and details in Transactions."; busy = false }
     }.start()
-   }) { Text(if (busy) "Please wait…" else "Import ${parsed.size} reviewed rows") }
+   }) { Text(if (busy) "Please wait…" else "Import ${selectedRows.size} selected rows") }
    OutlinedButton(onClick = { setResult(Activity.RESULT_CANCELED); finish() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Close") }
   }
  }
