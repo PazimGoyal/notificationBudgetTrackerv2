@@ -25,7 +25,7 @@ object BackupStore {
         val prefs=context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE)
         root.put("settings",item("monthly_budget_minor" to prefs.getLong("monthly_budget_minor",250000L),"usd_to_cad_rate" to prefs.getString("usd_to_cad_rate",null)))
         val capture=context.getSharedPreferences("capture",Context.MODE_PRIVATE)
-        root.put("capture",item("allowed_packages" to JSONArray(capture.getStringSet("allowed_packages",emptySet())?.toList() ?: emptyList())))
+        root.put("capture",item("allowed_packages" to JSONArray(capture.getStringSet("allowed_packages",emptySet<String>())?.toList() ?: emptyList<String>())))
         context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(root.toString(2)) } ?: error("Could not open the backup destination.")
     }
 
