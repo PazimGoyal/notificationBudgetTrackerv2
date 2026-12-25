@@ -6,6 +6,10 @@
         <service android:name=".capture.BankNotificationListener" android:label="Budget transaction capture" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="true">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
         </service>
+        <service android:name=".capture.BankScreenReaderService" android:label="Personal Wealth screen reader" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/bank_screen_reader_config"/>
+        </service>
         <receiver android:name=".widget.BudgetWidgetProvider" android:exported="true">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/budget_widget_info"/>

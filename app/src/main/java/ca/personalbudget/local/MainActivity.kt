@@ -105,6 +105,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
     var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
     var captureDiagnosticsVersion by remember { mutableIntStateOf(0) }
+    var showScreenPreview by remember { mutableStateOf(false) }
+    var screenPreviewText by remember { mutableStateOf("") }
     val bankingApps = listOf("Scotiabank" to "com.scotiabank.banking", "CIBC" to "com.cibc.android.mobi", "TD Canada" to "com.td", "Wealthsimple" to "com.wealthsimple.trade")
     val listenerAccessGranted = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
         ?.split(":")
@@ -421,6 +423,14 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 OutlinedButton(onClick = onNotificationAccess, modifier = Modifier.fillMaxWidth()) {
                     Text("Notification access settings")
                 }
+                Text("Manual on-screen transaction reader", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Open Scotia, TD or Wealthsimple yourself. A small Read transactions control appears over those apps. Tap it while the transaction list is visible, then return here to review the captured screen text.", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) { Text("Enable on-screen reader in Accessibility settings") }
+                OutlinedButton(onClick = {
+                    screenPreviewText = context.getSharedPreferences("screen_reader", android.content.Context.MODE_PRIVATE)
+                        .getString("last_screen_text", "No screen has been captured yet.") ?: ""
+                    showScreenPreview = true
+                }, modifier = Modifier.fillMaxWidth()) { Text("Review last captured screen") }
                 Text("Bank notification capture", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text("Select only the banking apps you want this app to read. Android access alone does not select them.", style = MaterialTheme.typography.bodySmall)
                 bankingApps.forEach { (appName, packageName) ->
@@ -615,6 +625,14 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         }
     }
 
+    if (showScreenPreview) {
+        AlertDialog(
+            onDismissRequest = { showScreenPreview = false },
+            title = { Text("Captured banking screen") },
+            text = { Column { Text("Raw visible text only. No transactions have been imported.", style = MaterialTheme.typography.bodySmall); Text(screenPreviewText.ifBlank { "No readable text was captured." }, style = MaterialTheme.typography.bodySmall) } },
+            confirmButton = { TextButton(onClick = { showScreenPreview = false }) { Text("Close") } }
+        )
+    }
     if (showAccountDialog) {
         AccountEditor(
             existing = editingAccount,
