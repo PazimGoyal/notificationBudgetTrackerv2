@@ -14,6 +14,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -63,6 +69,7 @@ class MainActivity : ComponentActivity() {
 private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var selectedTab by remember { mutableStateOf("Home") }
     var transactions by remember { mutableStateOf<List<Transaction>>(emptyList()) }
     var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
     var accounts by remember { mutableStateOf<List<FinancialAccount>>(emptyList()) }
@@ -207,12 +214,48 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         }
     }
 
-    Scaffold { padding ->
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == "Home",
+                    onClick = { selectedTab = "Home" },
+                    icon = { Icon(Icons.Filled.Home, contentDescription = "Home") },
+                    label = { Text("Home") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == "Transactions",
+                    onClick = { selectedTab = "Transactions" },
+                    icon = { Icon(Icons.Filled.ReceiptLong, contentDescription = "Transactions") },
+                    label = { Text("Transactions") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == "Budget",
+                    onClick = { selectedTab = "Budget" },
+                    icon = { Icon(Icons.Filled.PieChart, contentDescription = "Budget") },
+                    label = { Text("Budget") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == "Portfolio",
+                    onClick = { selectedTab = "Portfolio" },
+                    icon = { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = "Portfolio") },
+                    label = { Text("Portfolio") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == "Settings",
+                    onClick = { selectedTab = "Settings" },
+                    icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
+                    label = { Text("Settings") }
+                )
+            }
+        }
+    ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(top = 18.dp, bottom = 32.dp)
         ) {
+            if (selectedTab == "Home") {
             item {
                 Text("Personal Wealth", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                 Text("Your household financial overview", style = MaterialTheme.typography.bodyMedium)
@@ -275,6 +318,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     }
                 }
             }
+            }
+            if (selectedTab == "Portfolio") {
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("Accounts & liabilities", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -360,6 +405,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     }
                 }
             }
+            }
+            if (selectedTab == "Settings") {
             item {
                 Text("Quick actions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -402,6 +449,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 if (lastCaptureAt > 0L) Text("At: " + SimpleDateFormat("MMM d, h:mm a", Locale.CANADA).format(Date(lastCaptureAt)), style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { captureDiagnosticsVersion++ }, modifier = Modifier.fillMaxWidth()) { Text("Refresh capture status") }
             }
+            }
+            if (selectedTab == "Budget") {
             item {
                 Text("Category budgets", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Text("Tap a category to set or change its monthly limit.", style = MaterialTheme.typography.bodySmall)
@@ -440,6 +489,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     }
                 }
             }
+            }
+            if (selectedTab == "Transactions") {
             item {
                 Text("Transactions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(
@@ -559,6 +610,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     "Bank notification capture remains opt-in. Verify imported or captured records against statements; pending holds, transfers and card payments are not counted as purchases.",
                     style = MaterialTheme.typography.bodySmall
                 )
+            }
             }
         }
     }
