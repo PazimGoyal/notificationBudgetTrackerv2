@@ -16,6 +16,13 @@ interface TransactionDao {
     @Query("SELECT * FROM accounts ORDER BY type, name COLLATE NOCASE")
     fun observeAccounts(): Flow<List<FinancialAccount>>
 
+
+    @Query("SELECT * FROM accounts WHERE lower(name)=lower(:name) ORDER BY id LIMIT 1")
+    suspend fun findAccountByName(name: String): FinancialAccount?
+    @Query("UPDATE transactions SET accountId=:accountId, sourceAccount=:accountName WHERE id=:id")
+    suspend fun assignTransactionAccount(id: Long, accountId: String?, accountName: String)
+    @Query("UPDATE transactions SET transferGroupId=:groupId, matchedTransactionId=:counterpartId, status='POSTED' WHERE id=:id")
+    suspend fun linkTransferSide(id: Long, groupId: String, counterpartId: Long)
     @Query("DELETE FROM asset_holdings WHERE accountId=:accountId")
     suspend fun deleteHoldingsForAccount(accountId: String)
 

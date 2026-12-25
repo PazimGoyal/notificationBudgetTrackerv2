@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class BudgetDatabase : RoomDatabase() {
@@ -46,12 +46,22 @@ abstract class BudgetDatabase : RoomDatabase() {
             }
         }
 
+
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transactions ADD COLUMN accountId TEXT")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN transferGroupId TEXT")
+                db.execSQL("INSERT INTO accounts (id,name,institution,type,currency,balanceMinor,updatedAt,notes) SELECT 'legacy_' || lower(replace(trim(t.sourceAccount),' ','_')), trim(t.sourceAccount), '', 'CHEQUING', 'CAD', 0, CAST(strftime('%s','now') AS INTEGER)*1000, 'Created during account-link migration; verify account type and balance' FROM transactions t WHERE trim(t.sourceAccount) <> '' AND NOT EXISTS (SELECT 1 FROM accounts a WHERE lower(trim(a.name))=lower(trim(t.sourceAccount))) GROUP BY lower(trim(t.sourceAccount))")
+                db.execSQL("UPDATE transactions SET accountId = (SELECT id FROM accounts WHERE lower(trim(accounts.name)) = lower(trim(transactions.sourceAccount)) ORDER BY id LIMIT 1) WHERE accountId IS NULL")
+            }
+        }
+
         fun get(context: Context): BudgetDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(
                 context.applicationContext,
                 BudgetDatabase::class.java,
                 "personal-budget.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
         }
     }
 }

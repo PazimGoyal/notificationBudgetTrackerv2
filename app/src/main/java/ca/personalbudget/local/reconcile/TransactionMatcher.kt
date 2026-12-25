@@ -1,30 +1,20 @@
 package ca.personalbudget.local.reconcile
-
-import ca.personalbudget.local.data.Transaction
 import ca.personalbudget.local.data.TransactionDao
 import kotlinx.coroutines.flow.first
 import kotlin.math.abs
+import java.util.UUID
 
-/** Conservatively links the two account-side records of a card payment or transfer. */
+/** Conservatively links opposite-side entries belonging to two different accounts. */
 object TransactionMatcher {
     suspend fun linkUnambiguous(dao: TransactionDao): Int {
         val rows = dao.observeAll().first()
-        val eligible = rows.filter {
-            it.matchedTransactionId == null &&
-                it.kind in setOf("CARD_PAYMENT", "TRANSFER") &&
-                it.direction in setOf("INFLOW", "OUTFLOW")
-        }
-        val candidates = eligible.associate { tx ->
-            tx.id to eligible.filter { other ->
-                other.id != tx.id &&
-                    other.sourceAccount != tx.sourceAccount &&
-                    other.currency.equals(tx.currency, ignoreCase = true) &&
-                    other.amountMinor == tx.amountMinor &&
-                    other.direction != tx.direction &&
-                    compatibleKinds(tx, other) &&
-                    abs(tx.occurredAt - other.occurredAt) <= FIVE_DAYS
-            }.sortedBy { abs(it.occurredAt - tx.occurredAt) }
-        }
+        val eligible = rows.filter { it.matchedTransactionId == null && it.accountId != null &&
+            it.kind in setOf("CARD_PAYMENT", "TRANSFER") && it.direction in setOf("INFLOW", "OUTFLOW") }
+        val candidates = eligible.associate { tx -> tx.id to eligible.filter { other ->
+            other.id != tx.id && other.accountId != tx.accountId && other.currency.equals(tx.currency, true) &&
+                other.amountMinor == tx.amountMinor && other.direction != tx.direction &&
+                compatibleKinds(tx.kind, other.kind) && abs(tx.occurredAt - other.occurredAt) <= FIVE_DAYS
+        }.sortedBy { abs(it.occurredAt - tx.occurredAt) } }
         var linked = 0
         val handled = mutableSetOf<Long>()
         for (tx in eligible) {
@@ -34,19 +24,15 @@ object TransactionMatcher {
             val other = matches.single()
             val reverse = candidates[other.id].orEmpty()
             if (reverse.size == 1 && reverse.single().id == tx.id) {
-                dao.setMatchedTransaction(tx.id, other.id)
-                dao.setMatchedTransaction(other.id, tx.id)
-                handled += tx.id
-                handled += other.id
-                linked++
+                val group = UUID.randomUUID().toString()
+                dao.linkTransferSide(tx.id, group, other.id)
+                dao.linkTransferSide(other.id, group, tx.id)
+                handled += tx.id; handled += other.id; linked++
             }
         }
         return linked
     }
-
-    private fun compatibleKinds(a: Transaction, b: Transaction): Boolean =
-        (a.kind == "CARD_PAYMENT" && b.kind == "CARD_PAYMENT") ||
-            (a.kind == "TRANSFER" && b.kind == "TRANSFER")
-
+    private fun compatibleKinds(a: String, b: String) =
+        (a == "CARD_PAYMENT" && b == "CARD_PAYMENT") || (a == "TRANSFER" && b == "TRANSFER")
     private const val FIVE_DAYS = 5L * 24L * 60L * 60L * 1000L
 }

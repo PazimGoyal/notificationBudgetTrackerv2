@@ -63,22 +63,22 @@ class BankNotificationListener : NotificationListenerService() {
                     recordEvent("Duplicate notification ignored", sbn.packageName)
                     return@launch
                 }
+                val matchedAccount = dao.findAccountByName(account)
                 val learned = CategoryEngine.categorize(raw, dao.getMerchantRules())
                 val category = if (learned == "Other") classification.category else learned
                 dao.insert(
                     Transaction(
                         sourceAccount = account,
+                        accountId = matchedAccount?.id,
                         merchant = title.ifBlank { raw.take(80) },
                         amountMinor = (amount * 100).toLong(),
                         occurredAt = sbn.postTime,
                         rawText = raw,
-                        status = classification.status,
+                        status = if (matchedAccount == null || classification.kind in setOf("CARD_PAYMENT", "TRANSFER")) "REVIEW" else classification.status,
                         kind = classification.kind,
                         category = category,
                         externalFingerprint = fingerprint,
-                        direction = if (classification.kind in setOf("CARD_PAYMENT", "TRANSFER") &&
-                            listOf("payment received", "thank you for your payment", "payment credited", "credit to your account").any(raw.lowercase(Locale.CANADA)::contains)
-                        ) "INFLOW" else "OUTFLOW"
+                        direction = if (listOf("payment received", "thank you for your payment", "payment credited", "credit to your account", "deposit received", "incoming transfer", "transfer from").any(raw.lowercase(Locale.CANADA)::contains)) "INFLOW" else "OUTFLOW"
                     )
                 )
                 ca.personalbudget.local.reconcile.TransactionMatcher.linkUnambiguous(dao)

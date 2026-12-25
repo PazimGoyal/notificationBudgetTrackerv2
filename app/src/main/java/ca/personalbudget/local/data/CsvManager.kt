@@ -112,6 +112,7 @@ object CsvManager {
                     }
                     if (categoryNames.add(category)) dao.insertCategory(Category(category))
                     val source = value("account", "source", "bank", "account name") ?: "CSV Import"
+                    val linkedAccount = dao.findAccountByName(source)
                     val currency = (value("currency") ?: "CAD").uppercase(Locale.CANADA)
                     val normalizedMerchant = CategoryEngine.normalize(merchant)
                     val amountMinor = (amount * 100.0).toLong()
@@ -131,17 +132,28 @@ object CsvManager {
                             CategoryEngine.normalize(existing.merchant) == normalizedMerchant
                     }
                     if (dao.findFingerprint(fingerprint) != null || sameBankDuplicate) {
+                        val existing = existingRows.firstOrNull { row ->
+                            row.sourceAccount.equals(source, ignoreCase = true) &&
+                                row.currency.equals(currency, ignoreCase = true) &&
+                                row.amountMinor == amountMinor && row.direction == direction &&
+                                row.kind == kind && sameCalendarDay(row.occurredAt, timestamp) &&
+                                CategoryEngine.normalize(row.merchant) == normalizedMerchant
+                        }
+                        if (existing != null && linkedAccount != null) {
+                            dao.assignTransactionAccount(existing.id, linkedAccount.id, linkedAccount.name)
+                        }
                         duplicates++
                     } else {
                         dao.insert(
                             Transaction(
                                 sourceAccount = source,
+                                accountId = linkedAccount?.id,
                                 merchant = merchant,
                                 amountMinor = amountMinor,
                                 currency = currency,
                                 occurredAt = timestamp,
                                 rawText = raw,
-                                status = status,
+                                status = if (linkedAccount == null && kind in setOf("TRANSFER", "CARD_PAYMENT")) "REVIEW" else status,
                                 kind = kind,
                                 category = category,
                                 externalFingerprint = fingerprint,

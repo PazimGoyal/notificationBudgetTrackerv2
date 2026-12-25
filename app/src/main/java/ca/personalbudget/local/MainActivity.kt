@@ -757,13 +757,16 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         TransactionEditor(
             existing = editingTransaction,
             categories = categories.map { it.name },
+            accounts = accounts,
             onDismiss = { showTransactionDialog = false },
-            onSave = { merchant, amountMinor, category, kind, remember ->
+            onSave = { merchant, amountMinor, category, kind, remember, sourceAccountId, targetAccountId ->
                 scope.launch {
                     dao.insertCategory(Category(category))
-                    val status = when (kind) { "TRANSFER", "UNKNOWN" -> "REVIEW"; "HOLD" -> "PENDING"; else -> "POSTED" }
+                    val status = when (kind) { "TRANSFER", "CARD_PAYMENT", "UNKNOWN" -> "REVIEW"; "HOLD" -> "PENDING"; else -> "POSTED" }
                     val normalizedMerchant = merchant.trim()
                     val current = editingTransaction
+                    val sourceAccount = accounts.firstOrNull { it.id == sourceAccountId }
+                    val targetAccount = accounts.firstOrNull { it.id == targetAccountId }
                     if (current == null) {
                         val timestamp = System.currentTimeMillis()
                         val fingerprint = MessageDigest.getInstance("SHA-256")
@@ -771,7 +774,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             .joinToString("") { "%02x".format(it) }
                         dao.insert(
                             Transaction(
-                                sourceAccount = "Manual",
+                                sourceAccount = sourceAccount?.name ?: "Unassigned",
+                                accountId = sourceAccount?.id,
                                 merchant = normalizedMerchant,
                                 amountMinor = amountMinor,
                                 occurredAt = timestamp,
@@ -782,9 +786,31 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                 externalFingerprint = fingerprint,
                                 userConfirmed = true
                             )
-                        )
+                        ).let { newId ->
+                            if (kind in setOf("TRANSFER", "CARD_PAYMENT") && sourceAccount != null && targetAccount != null && sourceAccount.id != targetAccount.id) {
+                                val groupId = java.util.UUID.randomUUID().toString()
+                                val counterpartId = dao.insert(Transaction(
+                                    sourceAccount = targetAccount.name,
+                                    accountId = targetAccount.id,
+                                    merchant = normalizedMerchant,
+                                    amountMinor = amountMinor,
+                                    currency = sourceAccount.currency,
+                                    occurredAt = timestamp,
+                                    rawText = "Paired manually with transaction #$newId",
+                                    status = "POSTED",
+                                    kind = kind,
+                                    category = category,
+                                    externalFingerprint = "manual-pair-" + groupId + "-in",
+                                    userConfirmed = true,
+                                    direction = "INFLOW"
+                                ))
+                                dao.linkTransferSide(newId, groupId, counterpartId)
+                                dao.linkTransferSide(counterpartId, groupId, newId)
+                            }
+                        }
                     } else {
                         dao.updateTransaction(current.id, normalizedMerchant, amountMinor, kind, status, category)
+                        dao.assignTransactionAccount(current.id, sourceAccount?.id, sourceAccount?.name ?: "Unassigned")
                     }
                     if (remember) {
                         dao.saveMerchantRule(MerchantRule(CategoryEngine.normalize(normalizedMerchant), category))
@@ -1024,8 +1050,9 @@ private fun SpendingTrendLine(values: List<Long>) {
 private fun TransactionEditor(
     existing: Transaction?,
     categories: List<String>,
+    accounts: List<FinancialAccount>,
     onDismiss: () -> Unit,
-    onSave: (String, Long, String, String, Boolean) -> Unit,
+    onSave: (String, Long, String, String, Boolean, String?, String?) -> Unit,
     onDelete: (() -> Unit)?
 ) {
     var merchant by remember(existing?.id) { mutableStateOf(existing?.merchant.orEmpty()) }
@@ -1033,6 +1060,10 @@ private fun TransactionEditor(
     var category by remember(existing?.id) { mutableStateOf(existing?.category ?: "Other") }
     var kind by remember(existing?.id) { mutableStateOf(existing?.kind ?: "PURCHASE") }
     var rememberRule by remember(existing?.id) { mutableStateOf(false) }
+    var accountId by remember(existing?.id, accounts) { mutableStateOf(existing?.accountId ?: accounts.firstOrNull()?.id) }
+    var targetAccountId by remember(existing?.id, accounts) { mutableStateOf<String?>(null) }
+    var accountMenu by remember { mutableStateOf(false) }
+    var targetMenu by remember { mutableStateOf(false) }
     var categoryMenu by remember { mutableStateOf(false) }
     val kinds = listOf("PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN")
 
@@ -1042,6 +1073,25 @@ private fun TransactionEditor(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Merchant / description") }, singleLine = true)
+                Box {
+                    OutlinedButton(onClick = { accountMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Account: " + (accounts.firstOrNull { it.id == accountId }?.name ?: "Unassigned"))
+                    }
+                    DropdownMenu(expanded = accountMenu, onDismissRequest = { accountMenu = false }) {
+                        accounts.forEach { a -> DropdownMenuItem(text = { Text(a.name) }, onClick = { accountId = a.id; accountMenu = false }) }
+                    }
+                }
+                if (kind in setOf("TRANSFER", "CARD_PAYMENT")) {
+                    Box {
+                        OutlinedButton(onClick = { targetMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Other account: " + (accounts.firstOrNull { it.id == targetAccountId }?.name ?: "Select when known"))
+                        }
+                        DropdownMenu(expanded = targetMenu, onDismissRequest = { targetMenu = false }) {
+                            accounts.filter { it.id != accountId && it.currency == accounts.firstOrNull { source -> source.id == accountId }?.currency }.forEach { a -> DropdownMenuItem(text = { Text(a.name) }, onClick = { targetAccountId = a.id; targetMenu = false }) }
+                        }
+                    }
+                    Text("Choose the destination to create both linked account entries. Leave it unselected to keep this side in Review.", style = MaterialTheme.typography.bodySmall)
+                }
                 OutlinedTextField(value = amount, onValueChange = { amount = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Amount (CAD)") }, singleLine = true)
                 Box {
                     OutlinedButton(onClick = { categoryMenu = true }, modifier = Modifier.fillMaxWidth()) {
@@ -1077,7 +1127,7 @@ private fun TransactionEditor(
             TextButton(onClick = {
                 val parsed = amount.toDoubleOrNull()
                 if (merchant.isNotBlank() && parsed != null && parsed > 0.0 && category.isNotBlank()) {
-                    onSave(merchant, (parsed * 100.0).toLong(), category, kind, rememberRule)
+                    onSave(merchant, (parsed * 100.0).toLong(), category, kind, rememberRule, accountId, targetAccountId)
                 }
             }) { Text("Save") }
         },

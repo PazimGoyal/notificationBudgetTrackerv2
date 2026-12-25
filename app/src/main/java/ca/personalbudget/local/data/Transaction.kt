@@ -8,6 +8,7 @@ import androidx.room.PrimaryKey
 data class Transaction(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sourceAccount: String,
+    val accountId: String? = null,
     val merchant: String,
     val amountMinor: Long,
     val currency: String = "CAD",
@@ -19,6 +20,7 @@ data class Transaction(
     val category: String,
     val externalFingerprint: String,
     val matchedTransactionId: Long? = null,
+    val transferGroupId: String? = null,
     val userConfirmed: Boolean = false,
     /** OUTFLOW for money leaving this account; INFLOW for money arriving. */
     val direction: String = "OUTFLOW"
