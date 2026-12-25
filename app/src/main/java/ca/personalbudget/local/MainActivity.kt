@@ -140,6 +140,13 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         add(Calendar.MONTH, 1)
     }.timeInMillis
     val monthRows = transactions.filter { it.occurredAt >= start && it.occurredAt < end }
+    val weeklySpend = (0..3).map { weekIndex ->
+        val weekStart = Calendar.getInstance().apply { timeInMillis = start; add(Calendar.DAY_OF_MONTH, weekIndex * 7) }.timeInMillis
+        val weekEnd = Calendar.getInstance().apply { timeInMillis = start; add(Calendar.DAY_OF_MONTH, (weekIndex + 1) * 7) }.timeInMillis
+        monthRows.filter { it.occurredAt >= weekStart && it.occurredAt < weekEnd && it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { it.amountMinor }
+    }
+    val maxWeeklySpend = (weeklySpend.maxOrNull() ?: 0L).coerceAtLeast(1L)
+    val scotiaRecent = transactions.filter { it.sourceAccount.contains("scotia", ignoreCase = true) }.take(5)
     val postedExpenses = monthRows.filter {
         it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE")
     }.sumOf { it.amountMinor }
@@ -259,8 +266,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         ) {
             if (selectedTab == "Home") {
             item {
-                Text("Personal Wealth", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-                Text("Your household financial overview", style = MaterialTheme.typography.bodyMedium)
+                Text("PERSONAL FINANCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                Text("Your money, at a glance", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("Household overview • accounts, spending and investments", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -268,6 +276,60 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     Text(monthName, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp))
                     OutlinedButton(onClick = { if (monthOffset < 0) monthOffset++ }) {
                         Text("Next ›")
+                    }
+                }
+            }
+            item {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column {
+                                Text("Spending trend", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Posted purchases and fees • by week", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text(money.format(weeklySpend.sum() / 100.0), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        Row(Modifier.fillMaxWidth().height(124.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.Bottom) {
+                            weeklySpend.forEachIndexed { index, value ->
+                                Column(Modifier.weight(1f), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                                    Text(if (value > 0L) money.format(value / 100.0) else "—", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    Spacer(Modifier.height(6.dp))
+                                    Box(
+                                        Modifier.fillMaxWidth(0.72f)
+                                            .height((if (value > 0L) (value.toDouble() / maxWeeklySpend.toDouble() * 76.0).coerceAtLeast(8.0) else 4.0).dp)
+                                            .background(if (value == maxWeeklySpend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary, RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("W${index + 1}", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column {
+                                Text("Scotiabank activity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Latest 5 saved transactions", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text("MANUAL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                        }
+                        if (scotiaRecent.isEmpty()) {
+                            Text("No Scotia transactions saved yet. Import a statement screenshot or add transactions manually.", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            scotiaRecent.forEach { row ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(row.merchant.ifBlank { "Scotiabank transaction" }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1)
+                                        Text(row.status + " • " + SimpleDateFormat("MMM d", Locale.CANADA).format(Date(row.occurredAt)), style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Text(moneyForCurrency(row.amountMinor, row.currency), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
                 }
             }
