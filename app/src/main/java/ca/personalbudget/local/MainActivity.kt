@@ -95,6 +95,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableStateOf("Home") }
+    var parentTab by remember { mutableStateOf("Home") }
     var transactions by remember { mutableStateOf<List<Transaction>>(emptyList()) }
     var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
     var accounts by remember { mutableStateOf<List<FinancialAccount>>(emptyList()) }
@@ -405,6 +406,34 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     Button(onClick = { editingTransaction = null; showTransactionDialog = true }, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5EEAD4), contentColor = Color(0xFF0A0B0D))) {
                         Text("+  ADD TRANSACTION", fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
                     }
+                }
+            }
+            if (selectedTab == "Insights" || selectedTab == "Accounts" || selectedTab == "Category Detail" || selectedTab == "Bills & Subscriptions" || selectedTab == "Goals" || selectedTab == "Search & Filters") {
+                item {
+                    TextButton(onClick = { selectedTab = parentTab }) { Text("← BACK", color = Color(0xFF5EEAD4)) }
+                    Text(selectedTab.uppercase(Locale.CANADA), color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    Text(when (selectedTab) { "Insights" -> "Your patterns."; "Accounts" -> "Your accounts."; "Category Detail" -> selectedCategory ?: "Choose a category"; "Goals" -> "Savings goals."; "Bills & Subscriptions" -> "Recurring costs."; else -> "Find a transaction." }, color = Color(0xFFF2F4F3), fontSize = 28.sp)
+                }
+                if (selectedTab == "Insights") {
+                    item {
+                        val grouped = monthRows.filter { it.status == "POSTED" && it.kind in setOf("PURCHASE", "FEE", "REFUND") }.groupBy { it.category }.mapValues { (_, rows) -> rows.filter { it.kind != "REFUND" }.sumOf { it.amountMinor } - rows.filter { it.kind == "REFUND" }.sumOf { it.amountMinor } }.filterValues { it > 0 }.toList().sortedByDescending { it.second }
+                        Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp)) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("SPENDING BY CATEGORY", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace); if (grouped.isEmpty()) Text("No posted spending to analyze yet.", color = Color(0xFF8B9490)); grouped.take(8).forEach { Text(it.first + "     " + money.format(it.second / 100.0), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace, fontSize = 12.sp) }; Text("Income  " + money.format(incomeMinor / 100.0), color = Color(0xFF5EEAD4)); Text("Net cash flow  " + money.format(netIncomeMinor / 100.0), color = Color(0xFFF2F4F3)) } }
+                    }
+                }
+                if (selectedTab == "Accounts") {
+                    item { TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("+ ADD ACCOUNT", color = Color(0xFF5EEAD4)) }; Text("Balances are manually maintained. No external bank aggregator is connected.", color = Color(0xFF8B9490), fontSize = 11.sp) }
+                    items(accounts, key = { "account-feature-" + it.id }) { account -> Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp)) { Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { Text(account.name, color = Color(0xFFF2F4F3)); Text(account.institution + " · " + account.type + " · " + account.currency, color = Color(0xFF8B9490), fontSize = 10.sp) }; Text(moneyForCurrency(account.balanceMinor, account.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } }
+                }
+                if (selectedTab == "Category Detail") {
+                    if (selectedCategory == null) item { Text("Choose a category from Budget to see its monthly activity.", color = Color(0xFF8B9490)) }
+                    else { val rows = monthRows.filter { it.category.equals(selectedCategory, true) }; item { Text(rows.size.toString() + " records this month", color = Color(0xFF8B9490)) }; items(rows, key = { "category-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().clickable { editingTransaction = tx; showTransactionDialog = true }, color = Color(0xFF14161A), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = Color(0xFFF2F4F3)); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } } }
+                }
+                if (selectedTab == "Bills & Subscriptions" || selectedTab == "Goals") {
+                    item { Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("COMING SOON", color = Color(0xFF5EEAD4), fontSize = 10.sp, fontFamily = FontFamily.Monospace); Text(if (selectedTab == "Goals") "Plan and track savings targets." else "Review recurring payments.", color = Color(0xFFF2F4F3), fontSize = 18.sp); Text(if (selectedTab == "Goals") "Planned: create named goals, set target amounts and dates, assign contributions and follow progress. This will remain local to your device." else "Planned: recurring merchant insights, estimated billing cadence, due dates and subscription review. Automatic detection and scheduling are not active yet.", color = Color(0xFF8B9490), fontSize = 12.sp) } } }
+                }
+                if (selectedTab == "Search & Filters") {
+                    item { OutlinedTextField(value = searchText, onValueChange = { searchText = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Merchant, account or raw text") }, singleLine = true); TextButton(onClick = { selectedTab = "Transactions"; showAdvancedFilters = true }) { Text("OPEN FILTERS & RESULTS", color = Color(0xFF5EEAD4)) }; Text(matchingTransactions.size.toString() + " matching records", color = Color(0xFF8B9490)) }
+                    items(matchingTransactions.take(30), key = { "search-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().clickable { editingTransaction = tx; showTransactionDialog = true }, color = Color(0xFF14161A), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = Color(0xFFF2F4F3)); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } }
                 }
             }
             if (selectedTab == "Portfolio") {
