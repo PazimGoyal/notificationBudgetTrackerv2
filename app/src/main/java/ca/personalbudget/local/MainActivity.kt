@@ -69,6 +69,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var holdings by remember { mutableStateOf<List<AssetHolding>>(emptyList()) }
     var showAccountDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<FinancialAccount?>(null) }
+    val settingsPrefs = remember { context.getSharedPreferences("wealth_settings", android.content.Context.MODE_PRIVATE) }
+    var monthlyBudgetMinor by remember { mutableLongStateOf(settingsPrefs.getLong("monthly_budget_minor", 250000L)) }
+    var usdToCadText by remember { mutableStateOf(settingsPrefs.getString("usd_to_cad_rate", "").orEmpty()) }
+    var showMonthlyBudgetDialog by remember { mutableStateOf(false) }
+    var showExchangeRateDialog by remember { mutableStateOf(false) }
     var showHoldingDialog by remember { mutableStateOf(false) }
     var editingHolding by remember { mutableStateOf<AssetHolding?>(null) }
     var monthOffset by remember { mutableIntStateOf(0) }
@@ -133,6 +138,21 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val netSpentMinor = postedExpenses - refunds
     val incomeMinor = monthRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { it.amountMinor }
     val netIncomeMinor = incomeMinor - netSpentMinor
+    val usdToCadRate = usdToCadText.trim().replace(",", ".").toDoubleOrNull()?.takeIf { it > 0.0 }
+    val convertedAccountAssets = accounts.filter { !it.isLiability }.sumOf { convertMinorToCad(it.balanceMinor, it.currency, usdToCadRate) ?: 0L }
+    val convertedAccountLiabilities = accounts.filter { it.isLiability }.sumOf { convertMinorToCad(it.balanceMinor, it.currency, usdToCadRate) ?: 0L }
+    val convertedHoldingValue = holdings.sumOf { convertMinorToCad(it.currentValueMinor, it.currency, usdToCadRate) ?: 0L }
+    val convertedHoldingCost = holdings.sumOf { convertMinorToCad(it.costBasisMinor, it.currency, usdToCadRate) ?: 0L }
+    val portfolioGain = convertedHoldingValue - convertedHoldingCost
+    val portfolioReturnPercent = if (convertedHoldingCost > 0L) portfolioGain.toDouble() / convertedHoldingCost * 100.0 else 0.0
+    val allocationByType = holdings.groupBy { it.assetType.replace("_", " ") }
+        .mapValues { (_, rows) -> rows.sumOf { convertMinorToCad(it.currentValueMinor, it.currency, usdToCadRate) ?: 0L } }
+        .filterValues { it > 0L }.toList().sortedByDescending { it.second }
+    val hasUnconvertedBalances = (accounts.map { it.currency } + holdings.map { it.currency })
+        .any { it != "CAD" && !(it == "USD" && usdToCadRate != null) }
+    val cadAssets = convertedAccountAssets + convertedHoldingValue
+    val cadLiabilities = convertedAccountLiabilities
+    val cadNetWorth = cadAssets - cadLiabilities
     val budgetCategories = categories.filterNot { it.name == "Income" || it.name == "Transfers" }
     val minAmountMinor = minAmountText.trim().replace(",", "").toDoubleOrNull()?.let { (it * 100.0).toLong() }
     val maxAmountMinor = maxAmountText.trim().replace(",", "").toDoubleOrNull()?.let { (it * 100.0).toLong() }
@@ -209,37 +229,48 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             item {
                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text("Monthly spending", style = MaterialTheme.typography.titleMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Monthly spending", style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = { showMonthlyBudgetDialog = true }) { Text("Edit limit") }
+                        }
                         Text(money.format(netSpentMinor / 100.0), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        Text(money.format((250000L - netSpentMinor) / 100.0) + " remaining of " + money.format(2500), style = MaterialTheme.typography.bodyMedium)
+                        val budgetRemaining = monthlyBudgetMinor - netSpentMinor
+                        Text(
+                            (if (budgetRemaining >= 0) money.format(budgetRemaining / 100.0) + " remaining of "
+                            else money.format(kotlin.math.abs(budgetRemaining) / 100.0) + " over ") + money.format(monthlyBudgetMinor / 100.0),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                         if (refunds > 0) Text("Includes " + money.format(refunds / 100.0) + " in refunds", style = MaterialTheme.typography.bodySmall)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column { Text("Income", style = MaterialTheme.typography.labelSmall); Text(money.format(incomeMinor / 100.0), style = MaterialTheme.typography.titleSmall) }
                             Column { Text("Net", style = MaterialTheme.typography.labelSmall); Text(money.format(netIncomeMinor / 100.0), style = MaterialTheme.typography.titleSmall) }
                         }
                         LinearProgressIndicator(
-                            progress = (netSpentMinor.toDouble() / 250000.0).coerceIn(0.0, 1.0).toFloat(),
+                            progress = if (monthlyBudgetMinor > 0L) (netSpentMinor.toDouble() / monthlyBudgetMinor.toDouble()).coerceIn(0.0, 1.0).toFloat() else 0f,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
             }
             item {
-                val cadAssets = accounts.filter { !it.isLiability && it.currency == "CAD" }.sumOf { it.balanceMinor } +
-                    holdings.filter { it.currency == "CAD" }.sumOf { it.currentValueMinor }
-                val cadLiabilities = accounts.filter { it.isLiability && it.currency == "CAD" }.sumOf { it.balanceMinor }
-                val cadNetWorth = cadAssets - cadLiabilities
                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Net worth", style = MaterialTheme.typography.titleMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Net worth", style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = { showExchangeRateDialog = true }) { Text("USD/CAD rate") }
+                        }
                         Text(money.format(cadNetWorth / 100.0), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column { Text("Assets", style = MaterialTheme.typography.labelSmall); Text(money.format(cadAssets / 100.0), style = MaterialTheme.typography.titleSmall) }
                             Column { Text("Liabilities", style = MaterialTheme.typography.labelSmall); Text(money.format(cadLiabilities / 100.0), style = MaterialTheme.typography.titleSmall) }
                         }
-                        Text("CAD accounts and holdings only. Add balances manually; investment account balances represent cash, with holdings tracked separately.", style = MaterialTheme.typography.bodySmall)
-                        if (accounts.any { it.currency != "CAD" } || holdings.any { it.currency != "CAD" }) {
-                            Text("Non-CAD balances are excluded until exchange-rate conversion is added.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            if (usdToCadRate != null) "CAD equivalent. USD balances converted at your manually entered rate of %.4f.".format(Locale.CANADA, usdToCadRate)
+                            else "CAD balances only. Enter a USD/CAD rate to include USD accounts and holdings.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (hasUnconvertedBalances) {
+                            Text("Some currencies are not converted and are excluded from net worth.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -287,6 +318,45 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             TextButton(onClick = { editingHolding = holding; showHoldingDialog = true }) { Text("Edit") }
                             TextButton(onClick = { scope.launch { dao.deleteHolding(holding.id) } }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                         }
+                    }
+                }
+            }
+            item {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text("Portfolio overview", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column {
+                                Text("Current value", style = MaterialTheme.typography.labelSmall)
+                                Text(money.format(convertedHoldingValue / 100.0), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            }
+                            Column {
+                                Text("Unrealized return", style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    (if (portfolioGain >= 0) "+" else "-") + money.format(kotlin.math.abs(portfolioGain) / 100.0) +
+                                        " (" + "%.2f".format(Locale.CANADA, portfolioReturnPercent) + "%)",
+                                    color = if (portfolioGain >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Text("Cost basis: " + money.format(convertedHoldingCost / 100.0), style = MaterialTheme.typography.bodySmall)
+                        if (allocationByType.isNotEmpty()) {
+                            HorizontalDivider()
+                            Text("Asset allocation", style = MaterialTheme.typography.titleMedium)
+                            allocationByType.forEach { (assetType, value) ->
+                                val share = if (convertedHoldingValue > 0L) value.toDouble() / convertedHoldingValue else 0.0
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(assetType)
+                                    Text(money.format(value / 100.0) + " • " + "%.1f".format(Locale.CANADA, share * 100) + "%")
+                                }
+                                LinearProgressIndicator(progress = share.toFloat().coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Text("Add investment or asset holdings to see allocation and returns.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("Returns are based on manually entered current values and cost basis; they exclude dividends, fees and currency movements.", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -705,6 +775,65 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         )
     }
 
+    if (showMonthlyBudgetDialog) {
+        var budgetText by remember(monthlyBudgetMinor) { mutableStateOf((monthlyBudgetMinor / 100.0).toString()) }
+        AlertDialog(
+            onDismissRequest = { showMonthlyBudgetDialog = false },
+            title = { Text("Monthly spending limit") },
+            text = {
+                OutlinedTextField(
+                    value = budgetText,
+                    onValueChange = { budgetText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Total monthly budget (CAD)") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val amount = budgetText.toDoubleOrNull()
+                    if (amount != null && amount >= 0.0) {
+                        monthlyBudgetMinor = (amount * 100.0).toLong()
+                        settingsPrefs.edit().putLong("monthly_budget_minor", monthlyBudgetMinor).apply()
+                        showMonthlyBudgetDialog = false
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showMonthlyBudgetDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showExchangeRateDialog) {
+        AlertDialog(
+            onDismissRequest = { showExchangeRateDialog = false },
+            title = { Text("USD to CAD exchange rate") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = usdToCadText,
+                        onValueChange = { usdToCadText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                        label = { Text("1 USD = ? CAD") },
+                        singleLine = true
+                    )
+                    Text("Enter the rate you want used for your USD balances and investments. This is a manual rate, not a live market quote.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val rate = usdToCadText.trim().replace(",", ".").toDoubleOrNull()
+                    if (rate != null && rate > 0.0) {
+                        settingsPrefs.edit().putString("usd_to_cad_rate", rate.toString()).apply()
+                        usdToCadText = rate.toString()
+                        showExchangeRateDialog = false
+                    } else if (usdToCadText.isBlank()) {
+                        settingsPrefs.edit().remove("usd_to_cad_rate").apply()
+                        showExchangeRateDialog = false
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showExchangeRateDialog = false }) { Text("Cancel") } }
+        )
+    }
+
     budgetCategory?.let { selected ->
         var budgetText by remember(selected.name) {
             mutableStateOf(if (selected.monthlyBudgetMinor > 0) (selected.monthlyBudgetMinor / 100.0).toString() else "")
@@ -938,6 +1067,14 @@ private fun HoldingEditor(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+private fun convertMinorToCad(amountMinor: Long, currency: String, usdToCadRate: Double?): Long? {
+    return when (currency.uppercase(Locale.ROOT)) {
+        "CAD" -> amountMinor
+        "USD" -> usdToCadRate?.let { (amountMinor * it).toLong() }
+        else -> null
+    }
 }
 
 private fun moneyForCurrency(amountMinor: Long, currency: String): String {
