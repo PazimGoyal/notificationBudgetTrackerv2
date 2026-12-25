@@ -172,7 +172,6 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         monthRows.filter { it.occurredAt >= weekStart && it.occurredAt < weekEnd && it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { it.amountMinor }
     }
     val maxWeeklySpend = (weeklySpend.maxOrNull() ?: 0L).coerceAtLeast(1L)
-    val scotiaRecent = transactions.filter { it.sourceAccount.contains("scotia", ignoreCase = true) }.take(5)
     val postedExpenses = monthRows.filter {
         it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE")
     }.sumOf { it.amountMinor }
@@ -362,21 +361,6 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             }
                             Text(if (usdToCadRate != null) "CAD equivalent · USD converted at " + "%.4f".format(Locale.CANADA, usdToCadRate) else "CAD balances only · Set a USD/CAD rate to include USD assets.", color = Color(0xFF626970), fontSize = 10.sp)
                             if (hasUnconvertedBalances) Text("Some currencies are excluded from this total.", color = Color(0xFFE6B45C), fontSize = 11.sp)
-                        }
-                    }
-                }
-                item {
-                    Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("SCOTIABANK ACTIVITY", color = Color(0xFFF2F4F0), fontSize = 12.sp, letterSpacing = 1.1.sp)
-                            if (scotiaRecent.isEmpty()) Text("No Scotia activity yet. Import a statement screenshot or add a transaction.", color = Color(0xFF92979D), fontSize = 12.sp)
-                            else scotiaRecent.forEach { row ->
-                                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Column(Modifier.weight(1f)) { Text(row.merchant.ifBlank { "Scotiabank transaction" }, color = Color(0xFFF2F4F0), fontSize = 13.sp); Text(row.category.uppercase(Locale.CANADA), color = Color(0xFF626970), fontSize = 10.sp) }
-                                    Text(moneyForCurrency(row.amountMinor, row.currency), color = if (row.kind == "INCOME" || row.kind == "REFUND") Color(0xFFB6F09C) else Color(0xFFF2F4F0), fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-                                }
-                                if (row != scotiaRecent.last()) HorizontalDivider(color = Color.White.copy(alpha = .06f))
-                            }
                         }
                     }
                 }
