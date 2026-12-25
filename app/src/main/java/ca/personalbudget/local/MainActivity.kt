@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,9 +25,15 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import ca.personalbudget.local.capture.BankNotificationListener
 import ca.personalbudget.local.data.BudgetDatabase
 import ca.personalbudget.local.data.BackupStore
@@ -57,19 +64,19 @@ class MainActivity : ComponentActivity() {
         val dao = BudgetDatabase.get(this).transactions()
         setContent {
             MaterialTheme(
-                colorScheme = lightColorScheme(
-                    primary = Color(0xFF27836B),
-                    onPrimary = Color.White,
-                    secondary = Color(0xFF27836B),
-                    onSecondary = Color.White,
-                    background = Color(0xFFF5F4EF),
-                    onBackground = Color(0xFF202722),
-                    surface = Color(0xFFFFFFFF),
-                    onSurface = Color(0xFF202722),
-                    surfaceVariant = Color(0xFFECEDE7),
-                    onSurfaceVariant = Color(0xFF58635C),
-                    error = Color(0xFFB3261E),
-                    onError = Color.White
+                colorScheme = darkColorScheme(
+                    primary = Color(0xFFB6F09C),
+                    onPrimary = Color(0xFF0A0B0D),
+                    secondary = Color(0xFFB6F09C),
+                    onSecondary = Color(0xFF0A0B0D),
+                    background = Color(0xFF0A0B0D),
+                    onBackground = Color(0xFFF2F4F0),
+                    surface = Color(0xFF14161A),
+                    onSurface = Color(0xFFF2F4F0),
+                    surfaceVariant = Color(0xFF1B1E23),
+                    onSurfaceVariant = Color(0xFF92979D),
+                    error = Color(0xFFF07878),
+                    onError = Color(0xFF0A0B0D)
                 )
             ) {
                 BudgetScreen(
@@ -250,7 +257,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
 
     Scaffold(
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFFF5F4EF), contentColor = Color(0xFF202722)) {
+            NavigationBar(containerColor = Color(0xFF101215), contentColor = Color(0xFFF2F4F0), tonalElevation = 0.dp) {
                 NavigationBarItem(
                     selected = selectedTab == "Home",
                     onClick = { selectedTab = "Home" },
@@ -285,128 +292,95 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().background(Color(0xFFF5F4EF)).padding(padding).padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(top = 18.dp, bottom = 32.dp)
+            modifier = Modifier.fillMaxSize().background(Color(0xFF0A0B0D)).padding(padding).padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+            contentPadding = PaddingValues(top = 26.dp, bottom = 36.dp)
         ) {
+
             if (selectedTab == "Home") {
-            item {
-                Text("PERSONAL FINANCE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                Text("Your money, at a glance", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Household overview • accounts, spending and investments", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    OutlinedButton(onClick = { monthOffset-- }) { Text("‹ Previous") }
-                    Text(monthName, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp))
-                    OutlinedButton(onClick = { if (monthOffset < 0) monthOffset++ }) {
-                        Text("Next ›")
-                    }
-                }
-            }
-            item {
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("HOUSEHOLD / OVERVIEW", color = Color(0xFF92979D), fontSize = 11.sp, letterSpacing = 1.5.sp)
+                        Text("Your money.", color = Color(0xFFF2F4F0), fontSize = 30.sp, fontWeight = FontWeight.Medium)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column {
-                                Text("Spending trend", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text("Posted purchases and fees • by week", style = MaterialTheme.typography.bodySmall)
-                            }
-                            Text(money.format(weeklySpend.sum() / 100.0), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                        Row(Modifier.fillMaxWidth().height(124.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.Bottom) {
-                            weeklySpend.forEachIndexed { index, value ->
-                                Column(Modifier.weight(1f), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
-                                    Text(if (value > 0L) money.format(value / 100.0) else "—", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                    Spacer(Modifier.height(6.dp))
-                                    Box(
-                                        Modifier.fillMaxWidth(0.72f)
-                                            .height((if (value > 0L) (value.toDouble() / maxWeeklySpend.toDouble() * 76.0).coerceAtLeast(8.0) else 4.0).dp)
-                                            .background(if (value == maxWeeklySpend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary, RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Text("W${index + 1}", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
+                            Text(monthName.uppercase(Locale.CANADA), color = Color(0xFF92979D), fontSize = 11.sp, letterSpacing = 1.5.sp)
+                            Row { TextButton(onClick = { monthOffset-- }) { Text("PREV") }; TextButton(onClick = { if (monthOffset < 0) monthOffset++ }, enabled = monthOffset < 0) { Text("NEXT", color = Color(0xFFB6F09C)) } }
                         }
                     }
                 }
-            }
-            item {
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column {
-                                Text("Scotiabank activity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text("Latest 5 saved transactions", style = MaterialTheme.typography.bodySmall)
-                            }
-                            Text("MANUAL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
-                        }
-                        if (scotiaRecent.isEmpty()) {
-                            Text("No Scotia transactions saved yet. Import a statement screenshot or add transactions manually.", style = MaterialTheme.typography.bodySmall)
-                        } else {
-                            scotiaRecent.forEach { row ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(row.merchant.ifBlank { "Scotiabank transaction" }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1)
-                                        Text(row.status + " • " + SimpleDateFormat("MMM d", Locale.CANADA).format(Date(row.occurredAt)), style = MaterialTheme.typography.labelSmall)
+                item {
+                    val fraction = if (monthlyBudgetMinor > 0) (netSpentMinor.toFloat() / monthlyBudgetMinor).coerceIn(0f, 1f) else 0f
+                    val sweep by androidx.compose.animation.core.animateFloatAsState(fraction, androidx.compose.animation.core.tween(400), label = "budget-ring")
+                    Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
+                        Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Text("TOTAL SPENT — THIS MONTH", color = Color(0xFF92979D), fontSize = 11.sp, letterSpacing = 1.5.sp)
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                                Box(Modifier.size(108.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                    Canvas(Modifier.fillMaxSize()) {
+                                        drawArc(Color.White.copy(alpha = .09f), -90f, 360f, false, style = Stroke(7.dp.toPx(), cap = StrokeCap.Round))
+                                        drawArc(Color(0xFFB6F09C), -90f, 360f * sweep, false, style = Stroke(7.dp.toPx(), cap = StrokeCap.Round))
                                     }
-                                    Text(moneyForCurrency(row.amountMinor, row.currency), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                                        Text((fraction * 100).toInt().toString() + "%", color = Color(0xFFF2F4F0), fontSize = 23.sp, fontFamily = FontFamily.Monospace)
+                                        Text("USED", color = Color(0xFF92979D), fontSize = 9.sp, letterSpacing = 1.sp)
+                                    }
                                 }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Text(money.format(netSpentMinor / 100.0), color = Color(0xFFB6F09C), fontSize = 27.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light, maxLines = 1)
+                                    Text("OF " + money.format(monthlyBudgetMinor / 100.0) + " LIMIT", color = Color(0xFF92979D), fontSize = 10.sp, letterSpacing = 1.sp)
+                                    val left = monthlyBudgetMinor - netSpentMinor
+                                    Text(if (left >= 0) money.format(left / 100.0) + " LEFT" else money.format(kotlin.math.abs(left) / 100.0) + " OVER", color = if (left >= 0) Color(0xFFB6F09C) else Color(0xFFF07878), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                                    TextButton(onClick = { showMonthlyBudgetDialog = true }) { Text("EDIT LIMIT", color = Color(0xFF92979D), fontSize = 10.sp) }
+                                }
+                            }
+                            HorizontalDivider(color = Color.White.copy(alpha = .08f))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column { Text("INCOME", color = Color(0xFF92979D), fontSize = 10.sp); Text(money.format(incomeMinor / 100.0), color = Color(0xFFF2F4F0), fontFamily = FontFamily.Monospace) }
+                                Column(horizontalAlignment = androidx.compose.ui.Alignment.End) { Text("NET CASH FLOW", color = Color(0xFF92979D), fontSize = 10.sp); Text(money.format(netIncomeMinor / 100.0), color = if (netIncomeMinor >= 0) Color(0xFFB6F09C) else Color(0xFFF07878), fontFamily = FontFamily.Monospace) }
                             }
                         }
                     }
                 }
-            }
-            item {
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Monthly spending", style = MaterialTheme.typography.titleMedium)
-                            TextButton(onClick = { showMonthlyBudgetDialog = true }) { Text("Edit limit") }
-                        }
-                        Text(money.format(netSpentMinor / 100.0), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        val budgetRemaining = monthlyBudgetMinor - netSpentMinor
-                        Text(
-                            (if (budgetRemaining >= 0) money.format(budgetRemaining / 100.0) + " remaining of "
-                            else money.format(kotlin.math.abs(budgetRemaining) / 100.0) + " over ") + money.format(monthlyBudgetMinor / 100.0),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        if (refunds > 0) Text("Includes " + money.format(refunds / 100.0) + " in refunds", style = MaterialTheme.typography.bodySmall)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column { Text("Income", style = MaterialTheme.typography.labelSmall); Text(money.format(incomeMinor / 100.0), style = MaterialTheme.typography.titleSmall) }
-                            Column { Text("Net", style = MaterialTheme.typography.labelSmall); Text(money.format(netIncomeMinor / 100.0), style = MaterialTheme.typography.titleSmall) }
-                        }
-                        LinearProgressIndicator(
-                            progress = if (monthlyBudgetMinor > 0L) (netSpentMinor.toDouble() / monthlyBudgetMinor.toDouble()).coerceIn(0.0, 1.0).toFloat() else 0f,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-            item {
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Net worth", style = MaterialTheme.typography.titleMedium)
-                            TextButton(onClick = { showExchangeRateDialog = true }) { Text("USD/CAD rate") }
-                        }
-                        Text(money.format(cadNetWorth / 100.0), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column { Text("Assets", style = MaterialTheme.typography.labelSmall); Text(money.format(cadAssets / 100.0), style = MaterialTheme.typography.titleSmall) }
-                            Column { Text("Liabilities", style = MaterialTheme.typography.labelSmall); Text(money.format(cadLiabilities / 100.0), style = MaterialTheme.typography.titleSmall) }
-                        }
-                        Text(
-                            if (usdToCadRate != null) "CAD equivalent. USD balances converted at your manually entered rate of %.4f.".format(Locale.CANADA, usdToCadRate)
-                            else "CAD balances only. Enter a USD/CAD rate to include USD accounts and holdings.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        if (hasUnconvertedBalances) {
-                            Text("Some currencies are not converted and are excluded from net worth.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                item {
+                    Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("SPENDING TREND", color = Color(0xFFF2F4F0), fontSize = 12.sp, letterSpacing = 1.2.sp)
+                            Text(money.format(weeklySpend.sum() / 100.0), color = Color(0xFFF2F4F0), fontFamily = FontFamily.Monospace, fontSize = 14.sp)
+                            if (weeklySpend.any { it > 0L }) SpendingTrendLine(weeklySpend) else Text("Your trend appears when posted purchases are recorded.", color = Color(0xFF92979D), fontSize = 12.sp)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { (0..3).forEach { Text("W" + (it + 1), color = Color(0xFF626970), fontSize = 10.sp) } }
                         }
                     }
                 }
-            }
+                item {
+                    Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("NET WORTH", color = Color(0xFF92979D), fontSize = 11.sp, letterSpacing = 1.5.sp); TextButton(onClick = { showExchangeRateDialog = true }) { Text("USD / CAD", color = Color(0xFFB6F09C)) } }
+                            Text(money.format(cadNetWorth / 100.0), color = Color(0xFFF2F4F0), fontSize = 28.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Column { Text("ASSETS", color = Color(0xFF626970), fontSize = 10.sp); Text(money.format(cadAssets / 100.0), color = Color(0xFFF2F4F0), fontFamily = FontFamily.Monospace) }
+                                Column(horizontalAlignment = androidx.compose.ui.Alignment.End) { Text("LIABILITIES", color = Color(0xFF626970), fontSize = 10.sp); Text(money.format(cadLiabilities / 100.0), color = Color(0xFFF07878), fontFamily = FontFamily.Monospace) }
+                            }
+                            Text(if (usdToCadRate != null) "CAD equivalent · USD converted at " + "%.4f".format(Locale.CANADA, usdToCadRate) else "CAD balances only · Set a USD/CAD rate to include USD assets.", color = Color(0xFF626970), fontSize = 10.sp)
+                            if (hasUnconvertedBalances) Text("Some currencies are excluded from this total.", color = Color(0xFFE6B45C), fontSize = 11.sp)
+                        }
+                    }
+                }
+                item {
+                    Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
+                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("SCOTIABANK ACTIVITY", color = Color(0xFFF2F4F0), fontSize = 12.sp, letterSpacing = 1.1.sp)
+                            if (scotiaRecent.isEmpty()) Text("No Scotia activity yet. Import a statement screenshot or add a transaction.", color = Color(0xFF92979D), fontSize = 12.sp)
+                            else scotiaRecent.forEach { row ->
+                                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(Modifier.weight(1f)) { Text(row.merchant.ifBlank { "Scotiabank transaction" }, color = Color(0xFFF2F4F0), fontSize = 13.sp); Text(row.category.uppercase(Locale.CANADA), color = Color(0xFF626970), fontSize = 10.sp) }
+                                    Text(moneyForCurrency(row.amountMinor, row.currency), color = if (row.kind == "INCOME" || row.kind == "REFUND") Color(0xFFB6F09C) else Color(0xFFF2F4F0), fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                                }
+                                if (row != scotiaRecent.last()) HorizontalDivider(color = Color.White.copy(alpha = .06f))
+                            }
+                        }
+                    }
+                }
+                item { Button(onClick = { editingTransaction = null; showTransactionDialog = true }, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB6F09C), contentColor = Color(0xFF0A0B0D))) { Text("+  ADD TRANSACTION", fontSize = 11.sp, letterSpacing = 1.3.sp) } }
             }
             if (selectedTab == "Portfolio") {
             item {
@@ -1043,6 +1017,22 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             },
             dismissButton = { TextButton(onClick = { budgetCategory = null }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun SpendingTrendLine(values: List<Long>) {
+    val maxValue = (values.maxOrNull() ?: 1L).coerceAtLeast(1L).toFloat()
+    Canvas(Modifier.fillMaxWidth().height(112.dp)) {
+        val pts = values.mapIndexed { i, v -> androidx.compose.ui.geometry.Offset(if (values.size <= 1) size.width / 2 else size.width * i / (values.size - 1).toFloat(), size.height - (v.toFloat() / maxValue * size.height * .78f) - size.height * .08f) }
+        for (i in 1..3) { val y = size.height * i / 4f; drawLine(Color.White.copy(alpha = .07f), androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx()) }
+        if (pts.size > 1) {
+            val area = Path().apply { moveTo(pts.first().x, size.height); lineTo(pts.first().x, pts.first().y); pts.drop(1).forEach { lineTo(it.x, it.y) }; lineTo(pts.last().x, size.height); close() }
+            drawPath(area, Color(0xFFB6F09C).copy(alpha = .07f), style = Fill)
+            val line = Path().apply { moveTo(pts.first().x, pts.first().y); pts.drop(1).forEach { lineTo(it.x, it.y) } }
+            drawPath(line, Color(0xFFB6F09C), style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+            pts.forEach { drawCircle(Color(0xFFB6F09C), 3.dp.toPx(), it) }
+        }
     }
 }
 
