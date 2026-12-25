@@ -96,4 +96,15 @@ interface TransactionDao {
 
     @Query("DELETE FROM transactions WHERE id=:id")
     suspend fun deleteTransaction(id: Long)
+    @Query("DELETE FROM transactions") suspend fun clearTransactions()
+    @Query("DELETE FROM categories") suspend fun clearCategories()
+    @Query("DELETE FROM merchant_rules") suspend fun clearMerchantRules()
+    @Query("DELETE FROM accounts") suspend fun clearAccounts()
+    @Query("DELETE FROM asset_holdings") suspend fun clearHoldings()
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreTransactions(rows: List<Transaction>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreCategories(rows: List<Category>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreMerchantRules(rows: List<MerchantRule>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreAccounts(rows: List<FinancialAccount>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreHoldings(rows: List<AssetHolding>)
+
 }

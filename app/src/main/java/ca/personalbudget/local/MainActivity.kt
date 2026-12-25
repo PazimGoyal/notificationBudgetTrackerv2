@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import ca.personalbudget.local.capture.BankNotificationListener
 import ca.personalbudget.local.data.BudgetDatabase
+import ca.personalbudget.local.data.BackupStore
 import ca.personalbudget.local.data.Category
 import ca.personalbudget.local.data.CategoryEngine
 import ca.personalbudget.local.data.CsvManager
@@ -102,6 +103,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var editingHolding by remember { mutableStateOf<AssetHolding?>(null) }
     var monthOffset by remember { mutableIntStateOf(0) }
     var dialogMessage by remember { mutableStateOf<String?>(null) }
+    var restoreBackupUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
     var showTransactionDialog by remember { mutableStateOf(false) }
     var showCategoryDialog by remember { mutableStateOf(false) }
@@ -239,6 +241,12 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 .onFailure { dialogMessage = "CSV export failed: " + (it.message ?: "Unknown error") }
         }
     }
+
+
+    val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch { runCatching { BackupStore.export(context, uri, dao) }.onSuccess { dialogMessage = "Full backup exported. Keep this file somewhere safe." }.onFailure { dialogMessage = "Backup export failed: ${it.message ?: "Unknown error"}" } }
+    }
+    val backupImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) restoreBackupUri = uri }
 
     Scaffold(
         bottomBar = {
@@ -496,6 +504,17 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 Text("PREFERENCES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text("Manage imports, capture permissions and app preferences.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Backup & restore", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("A portable copy of your household finance setup, saved locally as one file.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(onClick = { backupExportLauncher.launch("PersonalBudget-backup.json") }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Export full backup") }
+                        OutlinedButton(onClick = { backupImportLauncher.launch(arrayOf("application/json","text/*","*/*")) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Restore from backup") }
+                        Text("Includes transactions, categories and budgets, accounts, holdings, merchant rules, monthly limit, exchange rate and selected capture apps. Restoring replaces current app data. Android permissions must be granted again after reinstall.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
                 Text("Quick actions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { importLauncher.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel")) }, modifier = Modifier.weight(1f)) { Text("Import CSV") }
@@ -712,6 +731,13 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             }
         }
+    }
+
+    restoreBackupUri?.let { uri ->
+        AlertDialog(onDismissRequest = { restoreBackupUri = null }, title = { Text("Replace app data?") },
+            text = { Text("This will replace the transactions, categories, accounts, holdings and preferences currently stored in this app. Export a backup of current data first if you may need it.") },
+            confirmButton = { TextButton(onClick = { val selected=uri; restoreBackupUri=null; scope.launch { runCatching { BackupStore.restore(context,selected,dao) }.onSuccess { dialogMessage=it }.onFailure { dialogMessage="Restore failed: ${it.message ?: "Unknown error"}" } } }) { Text("Replace and restore") } },
+            dismissButton = { TextButton(onClick = { restoreBackupUri=null }) { Text("Cancel") } })
     }
 
     if (showScreenPreview) {
