@@ -256,32 +256,37 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
 
     Scaffold(
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF101215), contentColor = Color(0xFFF2F4F0), tonalElevation = 0.dp) {
+            NavigationBar(containerColor = Color(0xFF0E1013), contentColor = Color(0xFFF2F4F3), tonalElevation = 0.dp, windowInsets = WindowInsets(0.dp)) {
                 NavigationBarItem(
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
                     selected = selectedTab == "Home",
                     onClick = { selectedTab = "Home" },
                     icon = { Icon(Icons.Filled.Home, contentDescription = "Home") },
                     label = { Text("Home") }
                 )
                 NavigationBarItem(
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
                     selected = selectedTab == "Transactions",
                     onClick = { selectedTab = "Transactions" },
                     icon = { Icon(Icons.Filled.ReceiptLong, contentDescription = "Transactions") },
                     label = { Text("Transactions") }
                 )
                 NavigationBarItem(
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
                     selected = selectedTab == "Budget",
                     onClick = { selectedTab = "Budget" },
                     icon = { Icon(Icons.Filled.PieChart, contentDescription = "Budget") },
                     label = { Text("Budget") }
                 )
                 NavigationBarItem(
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
                     selected = selectedTab == "Portfolio",
                     onClick = { selectedTab = "Portfolio" },
                     icon = { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = "Portfolio") },
                     label = { Text("Portfolio") }
                 )
                 NavigationBarItem(
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
                     selected = selectedTab == "Settings",
                     onClick = { selectedTab = "Settings" },
                     icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
@@ -291,9 +296,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().background(Color(0xFF0A0B0D)).padding(padding).padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            contentPadding = PaddingValues(top = 26.dp, bottom = 36.dp)
+            modifier = Modifier.fillMaxSize().background(Color(0xFF0A0B0D)).padding(padding).padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(top = 24.dp, bottom = 36.dp)
         ) {
 
             if (selectedTab == "Home") {
@@ -406,16 +411,16 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("WEALTH", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        Text("Accounts & liabilities", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        Text("Your cash, debts and connected-to-you balances.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("WEALTH  /  BALANCE SHEET", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
+                        Text("Your portfolio.", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-.5).sp)
+                        Text("Cash, liabilities and manually tracked investments.", color = Color(0xFF8B9490), fontSize = 13.sp)
                     }
                     TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("Add account") }
                 }
                 if (accounts.isEmpty()) Text("Add chequing, savings, cash, investment, credit-card or loan accounts to calculate net worth.", style = MaterialTheme.typography.bodySmall)
             }
             items(accounts, key = { "financial-account-" + it.id }) { account ->
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF14161A)), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                     Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
                             Text(account.name, fontWeight = FontWeight.SemiBold)
@@ -495,11 +500,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             if (selectedTab == "Settings") {
             item {
-                Text("PREFERENCES", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Manage imports, capture permissions and app preferences.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("CONTROL CENTRE  /  LOCAL DATA", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
+                Text("Settings", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-.5).sp)
+                Text("Privacy, capture, imports and household data.", color = Color(0xFF8B9490), fontSize = 13.sp)
 
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF14161A)), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Backup & restore", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text("A portable copy of your household finance setup, saved locally as one file.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -561,9 +566,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             if (selectedTab == "Budget") {
             item {
-                Text("PLAN", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                Text("Category budgets", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Set monthly limits and see how each category is tracking.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("PLAN  /  SPENDING LIMITS", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
+                Text("Your budgets.", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-.5).sp)
+                Text("Set monthly limits and track posted spending by category.", color = Color(0xFF8B9490), fontSize = 13.sp)
             }
             items(budgetCategories, key = { "category-" + it.name }) { category ->
                 val categoryRows = monthRows.filter { it.category.equals(category.name, ignoreCase = true) && it.status == "POSTED" }
@@ -571,7 +576,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     categoryRows.filter { it.kind == "REFUND" }.sumOf { it.amountMinor }
                 Card(
                     Modifier.fillMaxWidth().clickable { selectedCategory = if (selectedCategory == category.name) null else category.name },
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF14161A)),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
