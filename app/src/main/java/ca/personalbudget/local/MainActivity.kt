@@ -601,128 +601,143 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             }
             if (selectedTab == "Transactions") {
-            item {
-                Text("ACTIVITY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                Text("Transactions", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Search, review and organize your activity.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(
-                    value = searchText,
-                    onValueChange = { searchText = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Search name, merchant, description or account") },
-                    singleLine = true,
-                    trailingIcon = { if (searchText.isNotEmpty()) TextButton(onClick = { searchText = "" }) { Text("Clear") } }
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { showAdvancedFilters = !showAdvancedFilters }) {
-                        Text(if (showAdvancedFilters) "Hide advanced filters ▲" else "Advanced filters ▼")
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("MONEY MOVEMENT  /  LEDGER", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
+                        Text("Activity", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.5).sp)
+                        Text("Every transaction, in one place.", color = Color(0xFF8B9490), fontSize = 12.sp)
                     }
-                    TextButton(onClick = {
-                        searchText = ""; selectedCategory = null
-                        minAmountText = ""; maxAmountText = ""
-                        dateFromText = ""; dateToText = ""
-                        filterKind = "All types"; filterStatus = "All statuses"
-                        filterAccount = "All accounts"; sortOrder = "Newest first"
-                    }) { Text("Reset all") }
+                }
+                item {
+                    val activityIncome = monthRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { it.amountMinor }
+                    val activitySpend = monthRows.filter { it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { it.amountMinor } -
+                        monthRows.filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { it.amountMinor }
+                    Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Text(monthName.uppercase(Locale.CANADA), color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
+                                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                    TextButton(onClick = { monthOffset-- }, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) { Text("←", color = Color(0xFF8B9490)) }
+                                    TextButton(onClick = { if (monthOffset < 0) monthOffset++ }, enabled = monthOffset < 0, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)) { Text("→", color = Color(0xFF5EEAD4)) }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text("MONEY IN", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                                    Text(money.format(activityIncome / 100.0), color = Color(0xFF5EEAD4), fontSize = 17.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text("MONEY OUT", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                                    Text(money.format(activitySpend / 100.0), color = Color(0xFFF2F4F3), fontSize = 17.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text("RECORDS", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                                    Text(monthRows.size.toString(), color = Color(0xFFF2F4F3), fontSize = 17.sp, fontFamily = FontFamily.Monospace)
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
+                        OutlinedTextField(
+                            value = searchText, onValueChange = { searchText = it }, modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Search merchant, description or account") }, singleLine = true,
+                            leadingIcon = { Text("⌕", color = Color(0xFF8B9490), fontSize = 22.sp) },
+                            trailingIcon = { if (searchText.isNotEmpty()) TextButton(onClick = { searchText = "" }) { Text("CLEAR", color = Color(0xFF5EEAD4), fontSize = 9.sp) } },
+                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
+                                focusedLabelColor = Color(0xFF5EEAD4), unfocusedLabelColor = Color(0xFF8B9490),
+                                focusedTextColor = Color(0xFFF2F4F3), unfocusedTextColor = Color(0xFFF2F4F3)
+                            )
+                        )
+                    }
+                }
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(if (hasSearchFilters) matchingTransactions.size.toString() + " MATCHES" else monthRows.size.toString() + " RECORDS", color = Color(0xFFC7CDCA), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                            Text(if (hasSearchFilters) "Filtered results" else "For " + monthName, color = Color(0xFF7D8682), fontSize = 10.sp)
+                        }
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            TextButton(onClick = { showAdvancedFilters = !showAdvancedFilters }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp)) {
+                                Text(if (showAdvancedFilters) "FILTERS −" else "FILTERS +", color = Color(0xFF5EEAD4), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            TextButton(onClick = {
+                                searchText = ""; selectedCategory = null; minAmountText = ""; maxAmountText = ""; dateFromText = ""; dateToText = ""
+                                filterKind = "All types"; filterStatus = "All statuses"; filterAccount = "All accounts"; sortOrder = "Newest first"
+                            }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp)) { Text("RESET", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
+                        }
+                    }
                 }
                 if (showAdvancedFilters) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = minAmountText, onValueChange = { minAmountText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
-                                modifier = Modifier.weight(1f), label = { Text("Min amount ($)") }, singleLine = true
-                            )
-                            OutlinedTextField(
-                                value = maxAmountText, onValueChange = { maxAmountText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
-                                modifier = Modifier.weight(1f), label = { Text("Max amount ($)") }, singleLine = true
-                            )
+                    item {
+                        Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("REFINE RESULTS", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = minAmountText, onValueChange = { minAmountText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, modifier = Modifier.weight(1f), label = { Text("Min amount ($)") }, singleLine = true)
+                                    OutlinedTextField(value = maxAmountText, onValueChange = { maxAmountText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, modifier = Modifier.weight(1f), label = { Text("Max amount ($)") }, singleLine = true)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(value = dateFromText, onValueChange = { dateFromText = it }, modifier = Modifier.weight(1f), label = { Text("From (YYYY-MM-DD)") }, singleLine = true)
+                                    OutlinedTextField(value = dateToText, onValueChange = { dateToText = it }, modifier = Modifier.weight(1f), label = { Text("To (YYYY-MM-DD)") }, singleLine = true)
+                                }
+                                if ((dateFromText.isNotBlank() && fromMillis == null) || (dateToText.isNotBlank() && toMillis == null)) Text("Enter dates as YYYY-MM-DD.", color = Color(0xFFFB7185), fontSize = 11.sp)
+                                if ((minAmountText.isNotBlank() && minAmountMinor == null) || (maxAmountText.isNotBlank() && maxAmountMinor == null)) Text("Enter valid amounts, for example 25.50.", color = Color(0xFFFB7185), fontSize = 11.sp)
+                                if (minAmountMinor != null && maxAmountMinor != null && minAmountMinor > maxAmountMinor) Text("Minimum cannot exceed maximum.", color = Color(0xFFFB7185), fontSize = 11.sp)
+                                FilterDropdown("Category", selectedCategory ?: "All categories", listOf("All categories") + categories.map { it.name }) { selectedCategory = if (it == "All categories") null else it }
+                                FilterDropdown("Transaction type", filterKind, listOf("All types", "PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN")) { filterKind = it }
+                                FilterDropdown("Status", filterStatus, listOf("All statuses", "POSTED", "PENDING", "REVIEW")) { filterStatus = it }
+                                FilterDropdown("Account / source", filterAccount, listOf("All accounts") + transactions.map { it.sourceAccount }.distinct().sorted()) { filterAccount = it }
+                                FilterDropdown("Sort results", sortOrder, listOf("Newest first", "Oldest first", "Highest amount", "Lowest amount")) { sortOrder = it }
+                            }
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = dateFromText, onValueChange = { dateFromText = it },
-                                modifier = Modifier.weight(1f), label = { Text("From (YYYY-MM-DD)") }, singleLine = true
-                            )
-                            OutlinedTextField(
-                                value = dateToText, onValueChange = { dateToText = it },
-                                modifier = Modifier.weight(1f), label = { Text("To (YYYY-MM-DD)") }, singleLine = true
-                            )
-                        }
-                        if ((dateFromText.isNotBlank() && fromMillis == null) || (dateToText.isNotBlank() && toMillis == null)) {
-                            Text("Enter dates as YYYY-MM-DD.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        }
-                        if ((minAmountText.isNotBlank() && minAmountMinor == null) || (maxAmountText.isNotBlank() && maxAmountMinor == null)) {
-                            Text("Enter valid amounts, for example 25.50.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        }
-                        if (minAmountMinor != null && maxAmountMinor != null && minAmountMinor > maxAmountMinor) {
-                            Text("Minimum amount cannot exceed maximum amount.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        }
-                        FilterDropdown("Category", selectedCategory ?: "All categories", listOf("All categories") + categories.map { it.name }) {
-                            selectedCategory = if (it == "All categories") null else it
-                        }
-                        FilterDropdown("Transaction type", filterKind, listOf("All types", "PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN")) { filterKind = it }
-                        FilterDropdown("Status", filterStatus, listOf("All statuses", "POSTED", "PENDING", "REVIEW")) { filterStatus = it }
-                        FilterDropdown("Account / source", filterAccount, listOf("All accounts") + transactions.map { it.sourceAccount }.distinct().sorted()) { filterAccount = it }
-                        FilterDropdown("Sort results", sortOrder, listOf("Newest first", "Oldest first", "Highest amount", "Lowest amount")) { sortOrder = it }
                     }
                 }
-                if (hasSearchFilters) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(matchingTransactions.size.toString() + " matching transactions", style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { selectedCategory = null; searchText = ""; minAmountText = ""; maxAmountText = ""; dateFromText = ""; dateToText = ""; filterKind = "All types"; filterStatus = "All statuses"; filterAccount = "All accounts"; sortOrder = "Newest first" }) { Text("Clear filters") }
-                    }
-                    if (matchingTransactions.isNotEmpty()) {
-                        OutlinedButton(onClick = { showBulkCategoryDialog = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Bulk edit category and type for " + matchingTransactions.size + " results")
+                if (hasSearchFilters && matchingTransactions.isNotEmpty()) {
+                    item { OutlinedButton(onClick = { showBulkCategoryDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        Text("BULK EDIT CATEGORY / TYPE  ·  " + matchingTransactions.size, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .6.sp)
+                    } }
+                }
+                if (displayedTransactions.isEmpty()) {
+                    item {
+                        Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
+                            Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("NO ACTIVITY FOUND", color = Color(0xFFC7CDCA), fontSize = 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                                Text("Try changing your search or filters, or import a bank CSV.", color = Color(0xFF8B9490), fontSize = 12.sp)
+                            }
                         }
                     }
                 } else {
-                    Text(monthRows.size.toString() + " records for " + monthName, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            if (displayedTransactions.isEmpty()) {
-                item { Text("No matching transactions. Clear filters or import a bank CSV.", style = MaterialTheme.typography.bodyMedium) }
-            } else {
-                items(displayedTransactions, key = { "transaction-" + it.id }) { tx ->
-                    Card(
-                        Modifier.fillMaxWidth().clickable {
-                            editingTransaction = tx
-                            showTransactionDialog = true
-                        },
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(tx.merchant, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Text(
-                                    (if (tx.direction == "INFLOW") "+" else "−") + money.format(tx.amountMinor / 100.0),
-                                    style = MaterialTheme.typography.titleMedium
-                                )
+                    items(displayedTransactions, key = { "transaction-" + it.id }) { tx ->
+                        Surface(Modifier.fillMaxWidth().clickable { editingTransaction = tx; showTransactionDialog = true },
+                            color = Color(0xFF14161A), shape = RoundedCornerShape(15.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .06f))) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Surface(color = Color(0xFF0E1013), shape = RoundedCornerShape(12.dp)) {
+                                    Box(Modifier.size(38.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                        Text(when (tx.kind) { "INCOME" -> "↙"; "TRANSFER", "CARD_PAYMENT" -> "⇄"; "REFUND" -> "↩"; else -> "↗" }, color = if (tx.direction == "INFLOW") Color(0xFF5EEAD4) else Color(0xFFC7CDCA), fontSize = 18.sp)
+                                    }
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(tx.merchant, color = Color(0xFFF2F4F3), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(tx.category + "  ·  " + tx.sourceAccount, color = Color(0xFF8B9490), fontSize = 10.sp, maxLines = 1)
+                                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                        Text(SimpleDateFormat("MMM d, yyyy", Locale.CANADA).format(Date(tx.occurredAt)), color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                        if (tx.matchedTransactionId != null) Text("LINKED", color = Color(0xFF5EEAD4), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .8.sp)
+                                        if (tx.status != "POSTED" || tx.kind == "TRANSFER" || tx.kind == "HOLD") Text("REVIEW", color = Color(0xFFFB7185), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .8.sp)
+                                    }
+                                }
+                                Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text((if (tx.direction == "INFLOW") "+" else "−") + money.format(tx.amountMinor / 100.0), color = if (tx.direction == "INFLOW") Color(0xFF5EEAD4) else Color(0xFFF2F4F3), fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text(tx.status, color = Color(0xFF7D8682), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .6.sp)
+                                }
                             }
-                            Text(tx.category + " • " + tx.sourceAccount, style = MaterialTheme.typography.bodySmall)
-                            Text(SimpleDateFormat("MMM d, yyyy", Locale.CANADA).format(Date(tx.occurredAt)), style = MaterialTheme.typography.bodySmall)
-                            tx.matchedTransactionId?.let { linkedId ->
-                                val counterpart = transactions.firstOrNull { it.id == linkedId }
-                                Text(
-                                    "Linked payment • " + (counterpart?.sourceAccount ?: "paired transaction") +
-                                        (counterpart?.let { " • " + it.merchant } ?: ""),
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                            if (tx.status != "POSTED" || tx.kind == "TRANSFER" || tx.kind == "HOLD") {
-                                Text("Needs review • " + tx.status + " / " + tx.kind, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                            }
-                            Text("Tap to edit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
-            }
-            item {
-                Text(
-                    "Bank notification capture remains opt-in. Verify imported or captured records against statements; pending holds, transfers and card payments are not counted as purchases.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
+                item { Text("Captured records may need review. Transfers, card payments and pending holds are excluded from purchase totals.", color = Color(0xFF7D8682), fontSize = 10.sp) }
             }
         }
     }
