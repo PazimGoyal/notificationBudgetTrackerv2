@@ -1142,16 +1142,10 @@ private fun TransactionCategoryIcon(category: String, kind: String) {
     val key = category.lowercase(Locale.ROOT)
     val icon = when {
         kind == "INCOME" -> Icons.Filled.AccountBalanceWallet
-        kind == "TRANSFER" || kind == "CARD_PAYMENT" -> Icons.Filled.SwapHoriz
-        kind == "REFUND" -> Icons.Filled.Replay
-        listOf("grocer", "supermarket", "food", "restaurant", "dining").any { key.contains(it) } -> Icons.Filled.Restaurant
-        listOf("shopping", "clothing", "personal").any { key.contains(it) } -> Icons.Filled.ShoppingCart
-        listOf("transport", "fuel", "gas", "auto", "car", "parking").any { key.contains(it) } -> Icons.Filled.DirectionsCar
+        kind == "TRANSFER" || kind == "CARD_PAYMENT" || kind == "REFUND" -> Icons.Filled.PieChart
         listOf("home", "rent", "mortgage", "utilities").any { key.contains(it) } -> Icons.Filled.Home
-        listOf("health", "medical", "pharmacy").any { key.contains(it) } -> Icons.Filled.LocalHospital
-        listOf("coffee", "cafe").any { key.contains(it) } -> Icons.Filled.LocalCafe
-        listOf("bill", "phone", "internet", "subscription").any { key.contains(it) } -> Icons.Filled.ReceiptLong
-        else -> Icons.Filled.Payments
+        listOf("bill", "phone", "internet", "subscription", "grocer", "food", "restaurant", "dining", "shopping", "clothing", "personal").any { key.contains(it) } -> Icons.Filled.ReceiptLong
+        else -> Icons.Filled.PieChart
     }
     Icon(icon, contentDescription = category, tint = if (kind == "INCOME") Color(0xFF5EEAD4) else Color(0xFFC7CDCA), modifier = Modifier.size(21.dp))
 }
