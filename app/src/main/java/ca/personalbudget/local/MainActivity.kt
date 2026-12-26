@@ -129,6 +129,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var sortOrder by remember { mutableStateOf("Newest first") }
     var showBulkCategoryDialog by remember { mutableStateOf(false) }
     var showBulkRenameDialog by remember { mutableStateOf(false) }
+    var showTransferMatchDialog by remember { mutableStateOf(false) }
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
     var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
     var captureDiagnosticsVersion by remember { mutableIntStateOf(0) }
@@ -257,7 +258,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
 
     Scaffold(
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF0E1013), contentColor = Color(0xFFF2F4F3), tonalElevation = 0.dp, windowInsets = WindowInsets(0.dp)) {
+            NavigationBar(containerColor = Color(0xFF0E1013), contentColor = Color(0xFFF2F4F3), tonalElevation = 0.dp, windowInsets = NavigationBarDefaults.windowInsets) {
                 NavigationBarItem(
                     colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
                     selected = selectedTab == "Home",
@@ -675,6 +676,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     }
                 }
                 item {
+                    OutlinedButton(onClick = { showTransferMatchDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        Text("FIND TRANSFER MATCHES", fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .5.sp)
+                    }
+                }
+                item {
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                         OutlinedTextField(
                             value = searchText, onValueChange = { searchText = it }, modifier = Modifier.fillMaxWidth(),
@@ -776,6 +782,49 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 item { Text("Captured records may need review. Transfers, card payments and pending holds are excluded from purchase totals.", color = Color(0xFF7D8682), fontSize = 10.sp) }
             }
         }
+    }
+
+    if (showTransferMatchDialog) {
+        val suggestions = transactions.filter { it.matchedTransactionId == null && it.accountId != null }
+            .flatMap { left -> transactions.filter { right ->
+                right.id > left.id && right.matchedTransactionId == null && right.accountId != null &&
+                    right.accountId != left.accountId && right.currency.equals(left.currency, true) &&
+                    right.amountMinor == left.amountMinor && right.direction != left.direction &&
+                    kotlin.math.abs(right.occurredAt - left.occurredAt) <= 5L * 24L * 60L * 60L * 1000L &&
+                    (left.kind in setOf("TRANSFER", "CARD_PAYMENT") || right.kind in setOf("TRANSFER", "CARD_PAYMENT") ||
+                        listOf(left.merchant, left.rawText, right.merchant, right.rawText).any { text ->
+                            text.contains("INTERAC", true) || text.contains("E-TRANSFER", true) ||
+                                text.contains("ETRANSFER", true) || text.contains("TRANSFER", true)
+                        })
+            }.map { right -> left to right } }
+        AlertDialog(
+            onDismissRequest = { showTransferMatchDialog = false },
+            title = { Text("Possible transfer matches") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 420.dp)) {
+                    Text("Review these pairs before linking. Amount, currency, direction, account and date are checked; descriptions may differ.", style = MaterialTheme.typography.bodySmall)
+                    if (suggestions.isEmpty()) Text("No likely cross-account pairs found. Check that each CSV was assigned to the correct account.", style = MaterialTheme.typography.bodyMedium)
+                    suggestions.take(20).forEach { (left, right) ->
+                        Surface(color = Color(0xFF14161A), shape = RoundedCornerShape(12.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
+                            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(money.format(left.amountMinor / 100.0) + "  ·  " + left.currency, color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
+                                Text(left.sourceAccount + " · " + left.merchant, color = Color(0xFFF2F4F3), fontSize = 12.sp)
+                                Text("↔", color = Color(0xFF8B9490))
+                                Text(right.sourceAccount + " · " + right.merchant, color = Color(0xFFF2F4F3), fontSize = 12.sp)
+                                TextButton(onClick = {
+                                    val group = java.util.UUID.randomUUID().toString()
+                                    scope.launch {
+                                        dao.linkTransferSide(left.id, group, right.id)
+                                        dao.linkTransferSide(right.id, group, left.id)
+                                    }
+                                }) { Text("LINK THESE TWO", color = Color(0xFF5EEAD4)) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showTransferMatchDialog = false }) { Text("DONE") } }
+        )
     }
 
     restoreBackupUri?.let { uri ->
