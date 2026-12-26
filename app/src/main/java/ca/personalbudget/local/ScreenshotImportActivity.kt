@@ -140,7 +140,7 @@ class ScreenshotImportActivity : ComponentActivity() {
   val dateRegex = Regex("(?i)^(MON|TUE|WED|THU|FRI|SAT|SUN)?\\s*(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\\s+\\d{1,2}(?:,?\\s+\\d{4})?$")
   val typeRegex = Regex("(?i)^(deposit|withdrawal|bill payment|transfer|purchase|payment|e-?transfer|card purchase)$")
   val moneyRegex = Regex("(?<![A-Za-z])[-+]?\\$?\\s*\\d[\\d,]*\\.\\d{2}(?!\\d)")
-  val excluded = listOf("balance", "search", "last 30 days", "benefits", "cancel", "available", "pending")
+  val excluded = listOf("balance", "total value", "total balance", "account balance", "running balance", "available balance", "search", "last 30 days", "benefits", "cancel", "available", "pending")
   val numericLines = ordered.mapNotNull { line ->
    val match = moneyRegex.find(line.text.replace("o", "0", ignoreCase = true)) ?: return@mapNotNull null
    val value = match.value.replace("$", "").replace(",", "").replace(" ", "").toBigDecimalOrNull() ?: return@mapNotNull null
