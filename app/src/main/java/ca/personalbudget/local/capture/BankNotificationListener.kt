@@ -40,64 +40,74 @@ class BankNotificationListener : NotificationListenerService() {
         val body = extras.getCharSequence("android.text")?.toString().orEmpty()
         val big = extras.getCharSequence("android.bigText")?.toString().orEmpty()
         val lines = extras.getCharSequenceArray("android.textLines")?.mapNotNull { it?.toString() }.orEmpty()
-        val raw = (listOf(title, body, big) + lines).filter { it.isNotBlank() }.distinct().joinToString(" | ")
-        if (raw.isBlank()) {
-            recordEvent("Ignored: notification had no readable text", sbn.packageName)
-            return
-        }
-
-        val amount = extractAmount(raw)
-        if (amount == null || amount <= 0.0) {
-            recordEvent("Ignored: no supported currency amount found", sbn.packageName)
+        // Scotia's "last five transactions" alert is a batch: each transaction is on its own line.
+        // Prefer the richest notification field instead of flattening the whole alert into one string.
+        val transactionText = listOf(big, lines.joinToString("\n"), body)
+            .filter { it.isNotBlank() }
+            .maxByOrNull { candidate -> transactionLineRegex.findAll(candidate).count() }
+            .orEmpty()
+        val parsedRows = parseTransactionRows(transactionText)
+        if (parsedRows.isEmpty()) {
+            recordEvent("Ignored: no transaction rows found in notification", sbn.packageName)
             return
         }
 
         val account = prefs.getString("account_" + sbn.packageName, "Bank notification") ?: "Bank notification"
-        val classification = TransactionClassifier.classify(raw, amount)
-        val fingerprint = sha256(listOf(sbn.packageName, raw, sbn.postTime.toString()).joinToString("|"))
-
         scope.launch {
             runCatching {
                 val dao = BudgetDatabase.get(applicationContext).transactions()
-                if (dao.findFingerprint(fingerprint) != null) {
-                    recordEvent("Duplicate notification ignored", sbn.packageName)
-                    return@launch
-                }
                 val matchedAccount = dao.findAccountByName(account)
-                val learned = CategoryEngine.categorize(raw, dao.getMerchantRules())
-                val category = if (learned == "Other") classification.category else learned
-                dao.insert(
-                    Transaction(
-                        sourceAccount = account,
-                        accountId = matchedAccount?.id,
-                        merchant = title.ifBlank { raw.take(80) },
-                        amountMinor = (amount * 100).toLong(),
-                        occurredAt = sbn.postTime,
-                        rawText = raw,
-                        status = if (matchedAccount == null || classification.kind in setOf("CARD_PAYMENT", "TRANSFER")) "REVIEW" else classification.status,
-                        kind = classification.kind,
-                        category = category,
-                        externalFingerprint = fingerprint,
-                        direction = if (listOf("payment received", "thank you for your payment", "payment credited", "credit to your account", "deposit received", "incoming transfer", "transfer from").any(raw.lowercase(Locale.CANADA)::contains)) "INFLOW" else "OUTFLOW"
+                val merchantRules = dao.getMerchantRules()
+                var inserted = 0
+                parsedRows.forEach { row ->
+                    val classification = TransactionClassifier.classify(row.description, row.amount)
+                    val fingerprint = sha256(listOf(sbn.packageName, account, row.description, row.signedAmount.toString(), sbn.postTime.toString()).joinToString("|"))
+                    if (dao.findFingerprint(fingerprint) != null) return@forEach
+
+                    val learned = CategoryEngine.categorize(row.description, merchantRules)
+                    val category = if (learned == "Other") classification.category else learned
+                    val signedDirection = if (row.signedAmount < 0.0) "INFLOW" else "OUTFLOW"
+                    dao.insert(
+                        Transaction(
+                            sourceAccount = account,
+                            accountId = matchedAccount?.id,
+                            merchant = row.description.take(80),
+                            amountMinor = (row.amount * 100).toLong(),
+                            occurredAt = sbn.postTime,
+                            rawText = row.description + " $" + String.format(Locale.US, "%.2f", row.signedAmount),
+                            status = if (matchedAccount == null || classification.kind in setOf("CARD_PAYMENT", "TRANSFER")) "REVIEW" else classification.status,
+                            kind = classification.kind,
+                            category = category,
+                            externalFingerprint = fingerprint,
+                            direction = signedDirection
+                        )
                     )
-                )
+                    inserted++
+                }
                 ca.personalbudget.local.reconcile.TransactionMatcher.linkUnambiguous(dao)
-                recordEvent("Captured transaction: " + String.format(Locale.CANADA, "$%.2f", amount), sbn.packageName)
+                recordEvent("Captured $inserted transaction row(s) from notification", sbn.packageName)
             }.onFailure {
                 recordEvent("Capture error: " + (it.message ?: it.javaClass.simpleName).take(100), sbn.packageName)
             }
         }
     }
 
-    private fun extractAmount(text: String): Double? {
-        // Require a currency marker so dates and reference numbers are not mistaken for charges.
-        val patterns = listOf(
-            Regex("(?:CAD|C\\$|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE),
-            Regex("([0-9][0-9,]*\\.[0-9]{2})\\s*(?:CAD|C\\$)", RegexOption.IGNORE_CASE)
-        )
-        return patterns.asSequence().mapNotNull { it.find(text)?.groupValues?.get(1) }
-            .mapNotNull { it.replace(",", "").toDoubleOrNull() }.firstOrNull()
+    private data class ParsedNotificationRow(val description: String, val signedAmount: Double) {
+        val amount: Double get() = kotlin.math.abs(signedAmount)
     }
+
+    private val transactionLineRegex = Regex(
+        "^\\s*(.+?)\\s+\\$\\s*(-?[0-9][0-9,]*\\.[0-9]{2})\\s*$",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun parseTransactionRows(text: String): List<ParsedNotificationRow> =
+        text.lineSequence().mapNotNull { line ->
+            val match = transactionLineRegex.find(line.trim()) ?: return@mapNotNull null
+            val description = match.groupValues[1].trim().trimEnd(':')
+            val amount = match.groupValues[2].replace(",", "").toDoubleOrNull() ?: return@mapNotNull null
+            if (description.isBlank()) null else ParsedNotificationRow(description, amount)
+        }.toList()
 
     private fun capturePrefs() = getSharedPreferences("capture", MODE_PRIVATE)
 
