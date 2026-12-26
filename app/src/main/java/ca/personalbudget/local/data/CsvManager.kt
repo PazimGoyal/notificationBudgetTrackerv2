@@ -90,7 +90,7 @@ object CsvManager {
                         listOf("CREDIT CARD PAYMENT", "CARD PAYMENT", "PAYMENT RECEIVED", "THANK YOU FOR YOUR PAYMENT", "BILL PAYMENT", "PAYMENT TO CREDIT CARD").any(combined::contains) -> {
                             kind = "CARD_PAYMENT"; status = "POSTED"
                         }
-                        listOf("E-TRANSFER", "ETRANSFER", "INTERAC TRANSFER", "ACCOUNT TRANSFER", "TRANSFER TO", "TRANSFER FROM").any(combined::contains) || explicitType.contains("TRANSFER") -> {
+                        listOf("E-TRANSFER", "ETRANSFER", "INTERAC", "ACCOUNT TRANSFER", "TRANSFER TO", "TRANSFER FROM").any(combined::contains) || explicitType.contains("TRANSFER") -> {
                             kind = "TRANSFER"; status = "REVIEW"
                         }
                         listOf("REFUND", "REVERSAL", "RETURNED").any(combined::contains) || explicitType.contains("REFUND") -> {
