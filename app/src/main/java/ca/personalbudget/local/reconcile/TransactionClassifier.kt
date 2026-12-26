@@ -10,7 +10,7 @@ object TransactionClassifier {
         val s = text.lowercase(Locale.CANADA)
         if (listOf("pre-author", "preauthor", "authorization", "authorisation", "temporary hold", "pending hold").any(s::contains))
             return Classification("PENDING", "HOLD", "Fuel", false)
-        if (listOf("payment received", "thank you for your payment", "credit card payment", "card payment", "bill payment", "payment to credit card", "payment credited").any(s::contains))
+        if (listOf("paymentfrom", "payment from", "payment received", "thank you for your payment", "credit card payment", "card payment", "bill payment", "payment to credit card", "payment credited").any(s::contains))
             return Classification("REVIEW", "CARD_PAYMENT", "Credit-card payment", true)
         if (listOf("interac e-transfer", "etransfer", "e-transfer", "funds transfer", "transfer to", "transfer from").any(s::contains))
             return Classification("REVIEW", "TRANSFER", "Transfers", true)
