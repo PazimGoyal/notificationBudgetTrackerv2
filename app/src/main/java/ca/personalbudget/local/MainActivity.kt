@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -801,7 +803,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             onDismissRequest = { showTransferMatchDialog = false },
             title = { Text("Possible transfer matches") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 420.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     Text("Review these pairs before linking. Amount, currency, direction, account and date are checked; descriptions may differ.", style = MaterialTheme.typography.bodySmall)
                     if (suggestions.isEmpty()) Text("No likely cross-account pairs found. Check that each CSV was assigned to the correct account.", style = MaterialTheme.typography.bodyMedium)
                     suggestions.take(20).forEach { (left, right) ->
