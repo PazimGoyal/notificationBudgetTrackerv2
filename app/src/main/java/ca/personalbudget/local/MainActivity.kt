@@ -260,42 +260,43 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
 
     Scaffold(
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFF0E1013), contentColor = Color(0xFFF2F4F3), tonalElevation = 0.dp, windowInsets = NavigationBarDefaults.windowInsets) {
-                NavigationBarItem(
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
-                    selected = selectedTab == "Home",
-                    onClick = { selectedTab = "Home" },
-                    icon = { Icon(Icons.Filled.Home, contentDescription = "Home") },
-                    label = { Text("Home") }
-                )
-                NavigationBarItem(
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
-                    selected = selectedTab == "Transactions",
-                    onClick = { selectedTab = "Transactions" },
-                    icon = { Icon(Icons.Filled.ReceiptLong, contentDescription = "Transactions") },
-                    label = { Text("Transactions") }
-                )
-                NavigationBarItem(
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
-                    selected = selectedTab == "Budget",
-                    onClick = { selectedTab = "Budget" },
-                    icon = { Icon(Icons.Filled.PieChart, contentDescription = "Budget") },
-                    label = { Text("Budget") }
-                )
-                NavigationBarItem(
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
-                    selected = selectedTab == "Portfolio",
-                    onClick = { selectedTab = "Portfolio" },
-                    icon = { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = "Portfolio") },
-                    label = { Text("Portfolio") }
-                )
-                NavigationBarItem(
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF5EEAD4), selectedTextColor = Color(0xFF5EEAD4), unselectedIconColor = Color(0xFF8B9490), unselectedTextColor = Color(0xFF8B9490), indicatorColor = Color(0xFF14161A)),
-                    selected = selectedTab == "Settings",
-                    onClick = { selectedTab = "Settings" },
-                    icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings") }
-                )
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+                    .windowInsetsPadding(WindowInsets.navigationBars),
+                color = Color(0xFF14161A),
+                shape = RoundedCornerShape(28.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f)),
+                tonalElevation = 0.dp
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    @Composable
+                    fun DockItem(label: String, selected: Boolean, icon: @Composable () -> Unit, onClick: () -> Unit) {
+                        Column(
+                            modifier = Modifier.weight(1f).clickable(onClick = onClick).padding(vertical = 3.dp),
+                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Box(Modifier.height(23.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { icon() }
+                            Text(label, color = if (selected) Color(0xFF5EEAD4) else Color(0xFF8B9490), fontSize = 9.sp, maxLines = 1)
+                        }
+                    }
+                    DockItem("Home", selectedTab == "Home", { Icon(Icons.Filled.Home, contentDescription = "Home", tint = if (selectedTab == "Home") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Home" }
+                    DockItem("Activity", selectedTab == "Transactions", { Icon(Icons.Filled.ReceiptLong, contentDescription = "Activity", tint = if (selectedTab == "Transactions") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Transactions" }
+                    Box(Modifier.weight(1f).clickable { editingTransaction = null; showTransactionDialog = true }.padding(vertical = 1.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        Surface(color = Color(0xFF5EEAD4), shape = RoundedCornerShape(50), modifier = Modifier.size(42.dp)) {
+                            Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                Text("+", color = Color(0xFF0A0B0D), fontSize = 29.sp, fontWeight = FontWeight.Light)
+                            }
+                        }
+                    }
+                    DockItem("Budget", selectedTab == "Budget", { Icon(Icons.Filled.PieChart, contentDescription = "Budget", tint = if (selectedTab == "Budget") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Budget" }
+                    DockItem("Portfolio", selectedTab == "Portfolio", { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = "Portfolio", tint = if (selectedTab == "Portfolio") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Portfolio" }
+                    DockItem("Settings", selectedTab == "Settings", { Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = if (selectedTab == "Settings") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Settings" }
+                }
             }
         }
     ) { padding ->
