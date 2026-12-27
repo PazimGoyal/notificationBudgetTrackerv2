@@ -202,8 +202,11 @@ class ScreenshotImportActivity : ComponentActivity() {
    val signedValue = selected.second
    val amountMinor = signedValue.abs().movePointRight(2).toLong()
    if (amountMinor <= 0L) return@forEach
-   val textParts = lines.map { it.text.trim() }.filter { text ->
-    !moneyRegex.containsMatchIn(text) && !dateRegex.matches(text) &&
+   val textParts = lines.map { line ->
+    // Keep the merchant text even when OCR puts its amount on the same line.
+    moneyRegex.replace(line.text, " ").trim()
+   }.filter { text ->
+    text.isNotBlank() && !dateRegex.matches(text) &&
      !text.matches(Regex("(?i)^(deposit|withdrawal|bill payment|transfer|purchase|payment|e-?transfer|card purchase|refund|credit|debit|posted|pending)$"))
    }
    val description = textParts.joinToString(" ").replace(Regex("\\s+"), " ").trim().trim('-', '•', '|', ':')
