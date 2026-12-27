@@ -315,6 +315,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 else -> 0.0
             }
         }
+        val previewDates = rows.mapNotNull { row -> cell(row, csvDateColumn)?.let { parseFilterDate(it, false) } }.sorted()
+        val previewDateRange = if (previewDates.isNotEmpty()) {
+            SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.first())) + " → " +
+                SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.last()))
+        } else "Date range unavailable"
         val invalidRows = rows.count { row ->
             cell(row, csvDateColumn) == null || cell(row, csvDescriptionColumn) == null ||
                 (amountAt(row, csvAmountColumn) == null && amountAt(row, csvDebitColumn) == null && amountAt(row, csvCreditColumn) == null)
@@ -367,6 +372,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         Divider(color = Color.White.copy(alpha = .08f))
                         Text("3 · IMPORT PREVIEW", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
                         Text("Rows found: " + rows.size + "   ·   Rows needing attention: " + invalidRows)
+                        Text("Date range: " + previewDateRange, style = MaterialTheme.typography.bodySmall)
                         Text("Money in: " + moneyForCurrency((previewIn * 100).toLong(), selectedImportAccount?.currency ?: "CAD") +
                             "   ·   Money out: " + moneyForCurrency((previewOut * 100).toLong(), selectedImportAccount?.currency ?: "CAD"))
                         if (rows.isNotEmpty()) {
