@@ -445,109 +445,172 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 }
             }
             if (selectedTab == "Portfolio") {
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("WEALTH  /  BALANCE SHEET", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
-                        Text("Your portfolio.", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-.5).sp)
-                        Text("Cash, liabilities and manually tracked investments.", color = Color(0xFF8B9490), fontSize = 13.sp)
-                    }
-                    TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("Add account") }
-                }
-                if (accounts.isEmpty()) Text("Add chequing, savings, cash, investment, credit-card or loan accounts to calculate net worth.", style = MaterialTheme.typography.bodySmall)
-            }
-            items(accounts, key = { "financial-account-" + it.id }) { account ->
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF14161A)), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val brandColor = when (account.institution.lowercase(Locale.ROOT)) {
-                            "scotia", "scotiabank" -> Color(0xFFE53935)
-                            "td", "td canada trust" -> Color(0xFF2E9B50)
-                            "cibc" -> Color(0xFFC62828)
-                            "rbc", "royal bank" -> Color(0xFF2874C8)
-                            "sbi", "state bank of india" -> Color(0xFF2874C8)
-                            "hdfc", "hdfc bank" -> Color(0xFF315A9B)
-                            else -> Color(0xFF56616B)
-                        }
-                        Surface(color = brandColor, shape = RoundedCornerShape(13.dp)) {
-                            Box(Modifier.size(46.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                                Text(account.institution.take(2).uppercase().ifBlank { "?" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("YOUR FINANCES", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.8.sp)
+                                Text("Portfolio", color = Color(0xFFF2F4F3), fontSize = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.8).sp)
+                                Text("A complete view of your accounts and assets.", color = Color(0xFF92979D), fontSize = 12.sp)
+                            }
+                            Surface(color = Color(0xFF1B2926), shape = RoundedCornerShape(14.dp), modifier = Modifier.clickable { editingAccount = null; showAccountDialog = true }) {
+                                Text("+ Account", color = Color(0xFF5EEAD4), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp))
                             }
                         }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(account.name, color = Color(0xFFF2F4F3), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                            Text(listOf(account.institution.ifBlank { "Other" }, account.type.replace("_", " ").lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }, account.currency).joinToString(" · "), color = Color(0xFF92979D), fontSize = 10.sp)
-                            Text(moneyForCurrency(account.balanceMinor, account.currency), color = Color(0xFFF2F4F3), fontSize = 19.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
-                        }
-                        Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
-                            TextButton(onClick = { editingAccount = account; showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp)) { Text("Edit") }
-                            TextButton(onClick = { scope.launch { dao.deleteHoldingsForAccount(account.id); dao.deleteAccount(account.id) } }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp)) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                        }
-                    }
-                }
-            }
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Investments & assets", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    TextButton(onClick = { editingHolding = null; showHoldingDialog = true }) { Text("Add holding") }
-                }
-                if (holdings.isEmpty()) Text("Track ETFs, stocks, GICs, bonds, gold and other assets. Values are entered manually for now.", style = MaterialTheme.typography.bodySmall)
-            }
-            items(holdings, key = { "asset-holding-" + it.id }) { holding ->
-                val gain = holding.currentValueMinor - holding.costBasisMinor
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(Modifier.weight(1f)) {
-                            Text(holding.name + if (holding.symbol.isNotBlank()) " (" + holding.symbol + ")" else "", fontWeight = FontWeight.SemiBold)
-                            Text(holding.assetType.replace("_", " ") + " • Qty " + holding.quantity + " • " + holding.currency, style = MaterialTheme.typography.bodySmall)
-                            Text("Value " + moneyForCurrency(holding.currentValueMinor, holding.currency) + " • Cost " + moneyForCurrency(holding.costBasisMinor, holding.currency), style = MaterialTheme.typography.bodySmall)
-                            Text((if (gain >= 0) "Gain " else "Loss ") + moneyForCurrency(kotlin.math.abs(gain), holding.currency), color = if (gain >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Column {
-                            TextButton(onClick = { editingHolding = holding; showHoldingDialog = true }) { Text("Edit") }
-                            TextButton(onClick = { scope.launch { dao.deleteHolding(holding.id) } }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                        }
-                    }
-                }
-            }
-            item {
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text("Portfolio overview", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column {
-                                Text("Current value", style = MaterialTheme.typography.labelSmall)
-                                Text(money.format(convertedHoldingValue / 100.0), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                            }
-                            Column {
-                                Text("Unrealized return", style = MaterialTheme.typography.labelSmall)
-                                Text(
-                                    (if (portfolioGain >= 0) "+" else "-") + money.format(kotlin.math.abs(portfolioGain) / 100.0) +
-                                        " (" + "%.2f".format(Locale.CANADA, portfolioReturnPercent) + "%)",
-                                    color = if (portfolioGain >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                        Text("Cost basis: " + money.format(convertedHoldingCost / 100.0), style = MaterialTheme.typography.bodySmall)
-                        if (allocationByType.isNotEmpty()) {
-                            HorizontalDivider()
-                            Text("Asset allocation", style = MaterialTheme.typography.titleMedium)
-                            allocationByType.forEach { (assetType, value) ->
-                                val share = if (convertedHoldingValue > 0L) value.toDouble() / convertedHoldingValue else 0.0
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(assetType)
-                                    Text(money.format(value / 100.0) + " • " + "%.1f".format(Locale.CANADA, share * 100) + "%")
+                        Surface(Modifier.fillMaxWidth(), color = Color(0xFF142522), shape = RoundedCornerShape(24.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF5EEAD4).copy(alpha = .22f))) {
+                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Text("TOTAL NET WORTH", color = Color(0xFF9ABAB1), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
+                                Text(money.format(cadNetWorth / 100.0), color = Color(0xFFF4FAF7), fontSize = 32.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                Text("Accounts and manually tracked investments · CAD equivalent", color = Color(0xFF9ABAB1), fontSize = 10.sp)
+                                HorizontalDivider(color = Color.White.copy(alpha = .12f))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("ASSETS", color = Color(0xFF9ABAB1), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                        Text(money.format(cadAssets / 100.0), color = Color(0xFF5EEAD4), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("LIABILITIES", color = Color(0xFF9ABAB1), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                        Text(money.format(cadLiabilities / 100.0), color = Color(0xFFFFA6A6), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
-                                LinearProgressIndicator(progress = share.toFloat().coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth())
                             }
-                        } else {
-                            Text("Add investment or asset holdings to see allocation and returns.", style = MaterialTheme.typography.bodySmall)
                         }
-                        Text("Returns are based on manually entered current values and cost basis; they exclude dividends, fees and currency movements.", style = MaterialTheme.typography.bodySmall)
+                        if (hasUnconvertedBalances) {
+                            Surface(Modifier.fillMaxWidth(), color = Color(0xFF302719), shape = RoundedCornerShape(12.dp)) {
+                                Text("Some foreign-currency balances are excluded from CAD totals. Add the USD/CAD rate in Settings to convert USD balances.", color = Color(0xFFFFD18A), fontSize = 11.sp, modifier = Modifier.padding(12.dp))
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("BANK & CASH ACCOUNTS", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.3.sp)
+                                Text("Everyday money", color = Color(0xFFF2F4F3), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("＋ Add", color = Color(0xFF5EEAD4)) }
+                        }
+                        val accountGroups = listOf(
+                            "CHEQUING & SAVINGS" to accounts.filter { it.type in setOf("CHEQUING", "SAVINGS") },
+                            "CASH & OTHER ACCOUNTS" to accounts.filter { it.type !in setOf("CHEQUING", "SAVINGS", "CREDIT_CARD") && !it.isLiability },
+                            "CREDIT CARDS & LOANS" to accounts.filter { it.isLiability || it.type == "CREDIT_CARD" }
+                        )
+                        accountGroups.forEach { (heading, group) ->
+                            if (group.isNotEmpty()) {
+                                Text(heading, color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                                group.forEach { account ->
+                                    val brandColor = when (account.institution.lowercase(Locale.ROOT)) {
+                                        "scotia", "scotiabank" -> Color(0xFFE53935)
+                                        "td", "td canada trust" -> Color(0xFF2E9B50)
+                                        "cibc" -> Color(0xFFC62828)
+                                        "rbc", "royal bank" -> Color(0xFF2874C8)
+                                        "sbi", "state bank of india" -> Color(0xFF2874C8)
+                                        "hdfc", "hdfc bank" -> Color(0xFF315A9B)
+                                        else -> Color(0xFF56616B)
+                                    }
+                                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF171A1F)), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .07f))) {
+                                        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                                                Surface(color = brandColor.copy(alpha = .18f), shape = RoundedCornerShape(13.dp)) {
+                                                    Box(Modifier.size(44.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                                        Text(account.institution.take(2).uppercase().ifBlank { "?" }, color = brandColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                    }
+                                                }
+                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    Text(account.name, color = Color(0xFFF2F4F3), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                                    Text(account.institution.ifBlank { "Other institution" } + " · " + account.type.replace("_", " ").lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }, color = Color(0xFF92979D), fontSize = 10.sp)
+                                                }
+                                                Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(if (account.isLiability || account.type == "CREDIT_CARD") "OWED" else "BALANCE", color = Color(0xFF7D8682), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+                                                    Text(moneyForCurrency(account.balanceMinor, account.currency), color = if (account.isLiability || account.type == "CREDIT_CARD") Color(0xFFFFA6A6) else Color(0xFFF2F4F3), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                                                }
+                                            }
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                                TextButton(onClick = { editingAccount = account; showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("EDIT", fontSize = 10.sp) }
+                                                TextButton(onClick = { scope.launch { dao.deleteHoldingsForAccount(account.id); dao.deleteAccount(account.id) } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("DELETE", color = MaterialTheme.colorScheme.error, fontSize = 10.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (accounts.isEmpty()) {
+                            Surface(Modifier.fillMaxWidth(), color = Color(0xFF171A1F), shape = RoundedCornerShape(16.dp)) {
+                                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("No accounts added yet", color = Color(0xFFF2F4F3), fontWeight = FontWeight.SemiBold)
+                                    Text("Add chequing, savings, credit-card or cash accounts to include them in your net worth.", color = Color(0xFF92979D), fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("INVESTMENTS", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.3.sp)
+                                Text("Your assets", color = Color(0xFFF2F4F3), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(onClick = { editingHolding = null; showHoldingDialog = true }) { Text("＋ Add asset", color = Color(0xFF5EEAD4)) }
+                        }
+                        Surface(Modifier.fillMaxWidth(), color = Color(0xFF171A1F), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .07f))) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("INVESTMENT VALUE", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                        Text(money.format(convertedHoldingValue / 100.0), color = Color(0xFFF2F4F3), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text("UNREALIZED RETURN", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                        Text((if (portfolioGain >= 0) "+" else "−") + money.format(kotlin.math.abs(portfolioGain) / 100.0), color = if (portfolioGain >= 0) Color(0xFF5EEAD4) else Color(0xFFFFA6A6), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("%.2f".format(Locale.CANADA, portfolioReturnPercent) + "%", color = if (portfolioGain >= 0) Color(0xFF5EEAD4) else Color(0xFFFFA6A6), fontSize = 10.sp)
+                                    }
+                                }
+                                HorizontalDivider(color = Color.White.copy(alpha = .08f))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Cost basis", color = Color(0xFF92979D), fontSize = 11.sp)
+                                    Text(money.format(convertedHoldingCost / 100.0), color = Color(0xFFC7CDCA), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                        if (holdings.isEmpty()) {
+                            Text("No investment holdings yet. Track stocks, ETFs, GICs, bonds, gold and other assets.", color = Color(0xFF92979D), fontSize = 12.sp)
+                        } else {
+                            holdings.forEach { holding ->
+                                val gain = holding.currentValueMinor - holding.costBasisMinor
+                                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF171A1F))) {
+                                    Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                        Surface(color = Color(0xFF25312E), shape = RoundedCornerShape(12.dp)) {
+                                            Box(Modifier.size(40.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { Text(holding.assetType.take(2).uppercase(), color = Color(0xFF5EEAD4), fontWeight = FontWeight.Bold, fontSize = 11.sp) }
+                                        }
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(holding.name + if (holding.symbol.isNotBlank()) " (" + holding.symbol + ")" else "", color = Color(0xFFF2F4F3), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            Text(holding.assetType.replace("_", " ") + " · Qty " + holding.quantity + " · " + holding.currency, color = Color(0xFF92979D), fontSize = 10.sp)
+                                            Text("Cost " + moneyForCurrency(holding.costBasisMinor, holding.currency), color = Color(0xFF92979D), fontSize = 10.sp)
+                                        }
+                                        Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(moneyForCurrency(holding.currentValueMinor, holding.currency), color = Color(0xFFF2F4F3), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            Text((if (gain >= 0) "+" else "−") + moneyForCurrency(kotlin.math.abs(gain), holding.currency), color = if (gain >= 0) Color(0xFF5EEAD4) else Color(0xFFFFA6A6), fontSize = 10.sp)
+                                            Row {
+                                                TextButton(onClick = { editingHolding = holding; showHoldingDialog = true }, contentPadding = PaddingValues(0.dp)) { Text("Edit", fontSize = 9.sp) }
+                                                TextButton(onClick = { scope.launch { dao.deleteHolding(holding.id) } }, contentPadding = PaddingValues(0.dp)) { Text("Delete", color = MaterialTheme.colorScheme.error, fontSize = 9.sp) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (allocationByType.isNotEmpty()) {
+                            Text("ASSET ALLOCATION", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.3.sp)
+                            Surface(Modifier.fillMaxWidth(), color = Color(0xFF171A1F), shape = RoundedCornerShape(18.dp)) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    allocationByType.forEach { (assetType, value) ->
+                                        val share = if (convertedHoldingValue > 0L) value.toDouble() / convertedHoldingValue else 0.0
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(assetType, color = Color(0xFFC7CDCA), fontSize = 11.sp)
+                                            Text(money.format(value / 100.0) + " · " + "%.1f".format(Locale.CANADA, share * 100) + "%", color = Color(0xFFC7CDCA), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                        }
+                                        LinearProgressIndicator(progress = share.toFloat().coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth(), color = Color(0xFF5EEAD4), trackColor = Color(0xFF30363B))
+                                    }
+                                }
+                            }
+                        }
+                        Text("Balances and investment values are entered manually. Returns use the saved cost basis and current value; dividends, fees and currency movements may not be included.", color = Color(0xFF7D8682), fontSize = 10.sp)
                     }
                 }
-            }
             }
             if (selectedTab == "Settings") {
             item {
