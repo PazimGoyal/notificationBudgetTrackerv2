@@ -1015,8 +1015,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                                 "[Merged duplicate] Source: ${copy.sourceAccount}; Merchant: ${copy.merchant}; Date: ${copy.occurredAt}; Description: ${copy.rawText}"
                                             }
                                             val mergedRaw = (keeper.rawText + "\n\n" + provenance).take(16000)
-                                            dao.updateMergedTransactionProvenance(keeper.id, mergedRaw)
-                                            copies.forEach { dao.deleteTransaction(it.id) }
+                                            dao.mergeDuplicateRecords(keeper.id, mergedRaw, copies.map { it.id })
                                         }
                                         dismissedDuplicateGroups = dismissedDuplicateGroups + group.key
                                     }) { Text("MERGE", color = Color(0xFF5EEAD4), fontSize = 10.sp) }
