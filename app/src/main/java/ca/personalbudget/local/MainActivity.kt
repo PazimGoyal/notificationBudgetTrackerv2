@@ -135,6 +135,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var filterAccount by remember { mutableStateOf("All accounts") }
     var sortOrder by remember { mutableStateOf("Newest first") }
     var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+    var bulkDeleteIds by remember { mutableStateOf<List<Long>>(emptyList()) }
     var bulkApplyAccount by remember { mutableStateOf(false) }
     var bulkAccountId by remember { mutableStateOf<String?>(null) }
     var bulkDirection by remember { mutableStateOf("Keep existing") }
@@ -1292,6 +1294,16 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             listOf("Automatic from type", "POSTED", "PENDING", "REVIEW").forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { statusChoice = option; bulkStatusMenu = false }) }
                         }
                     }
+                    Divider(color = Color.White.copy(alpha = .08f))
+                    TextButton(
+                        onClick = {
+                            bulkDeleteIds = matchingTransactions.map { it.id }
+                            showBulkCategoryDialog = false
+                            showBulkDeleteConfirm = true
+                        },
+                        enabled = matchingTransactions.isNotEmpty(),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) { Text("DELETE ALL " + matchingTransactions.size + " MATCHING TRANSACTIONS") }
                 }
             },
             confirmButton = {
@@ -1317,6 +1329,33 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 }) { Text("Update all") }
             },
             dismissButton = { TextButton(onClick = { showBulkCategoryDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showBulkDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false; bulkDeleteIds = emptyList() },
+            title = { Text("Delete matching transactions?") },
+            text = {
+                Text("This will permanently delete " + bulkDeleteIds.size + " transaction(s). This cannot be undone.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val ids = bulkDeleteIds
+                        showBulkDeleteConfirm = false
+                        bulkDeleteIds = emptyList()
+                        if (ids.isNotEmpty()) scope.launch {
+                            dao.deleteTransactions(ids)
+                            dialogMessage = "Deleted " + ids.size + " transaction(s)."
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete permanently") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false; bulkDeleteIds = emptyList() }) { Text("Cancel") }
+            }
         )
     }
 
