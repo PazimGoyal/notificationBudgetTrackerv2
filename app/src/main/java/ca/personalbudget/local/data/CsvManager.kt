@@ -33,7 +33,7 @@ object CsvManager {
         val text = context.contentResolver.openInputStream(uri)?.use { input ->
             BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
         } ?: throw IllegalStateException("Could not open the selected file.")
-        val rows = parseCsv(text.removePrefix("\\uFEFF"))
+        val rows = parseCsv(text.removePrefix("\uFEFF"))
         if (rows.isEmpty()) throw IllegalArgumentException("CSV is empty.")
         CsvPreview(rows.first(), rows)
     }
