@@ -7,6 +7,7 @@ A private, local-first household spending tracker built with Kotlin, Jetpack Com
 - CSV import and export using Android's document picker.
 - CSV import supports common statement columns for date, description/merchant, debit, credit, amount, currency, account/source, category and transaction type.
 - Duplicate detection for repeat imports.
+- Find Duplicates review scans all unlinked transactions using amount, currency, direction, date proximity and merchant/description similarity; users can merge, delete an individual record after confirmation, or keep both. Merging preserves the removed rows' source and description details in the retained transaction.
 - Built-in and custom categories.
 - Automatic merchant categorization and saved merchant rules learned when a category is selected during manual transaction editing.
 - Monthly budget per category, with progress and remaining/over-budget amounts.
@@ -21,7 +22,7 @@ The importer accepts common header names such as Date / Transaction Date, Descri
 
 ## Important safety and accuracy limitations
 1. Notification formats vary by bank, app version and language. The parser is intentionally conservative and needs testing with redacted samples from each institution.
-2. Android notification access is sensitive. This prototype does not yet include encryption-at-rest, biometric app lock, editable package/account mapping, or a full review/merge workflow. Do not enable real bank notification capture until those safeguards and parsing tests are completed.
+2. Android notification access is sensitive. This prototype does not yet include encryption-at-rest, biometric app lock, or editable package/account mapping. Duplicate suggestions are review-only; no transaction is automatically deleted. Do not enable real bank notification capture until those safeguards and parsing tests are completed.
 3. Transfers are sent to review rather than silently treated as spending. Petrol authorization holds remain pending/review until reconciled with the final settled charge. Automatic hold pairing and e-Transfer matching are not implemented yet.
 4. The $2,500 widget limit is currently a general monthly spending cap across captured/imported posted expenses. A future setting should restrict it to selected credit-card accounts only.
 5. Notification capture remains disabled by default until an explicit package allow-list is configured in app shared preferences (capture / allowed_packages). This fail-closed behavior prevents unrelated notifications from being collected.
