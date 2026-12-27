@@ -999,12 +999,10 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                             color = Color(0xFF92979D), fontSize = 10.sp
                                         )
                                         Text(tx.rawText.take(150), color = Color(0xFF7D8682), fontSize = 9.sp, maxLines = 2)
-                                        if (index > 0) {
-                                            TextButton(
-                                                onClick = { duplicateDeleteTarget = tx; showDuplicateDialog = false },
-                                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
-                                            ) { Text("DELETE THIS RECORD", color = Color(0xFFFFA6A6), fontSize = 9.sp) }
-                                        }
+                                        TextButton(
+                                            onClick = { duplicateDeleteTarget = tx; showDuplicateDialog = false },
+                                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                                        ) { Text("DELETE THIS RECORD", color = Color(0xFFFFA6A6), fontSize = 9.sp) }
                                     }
                                     if (index < group.transactions.lastIndex) HorizontalDivider(color = Color.White.copy(alpha = .07f))
                                 }
