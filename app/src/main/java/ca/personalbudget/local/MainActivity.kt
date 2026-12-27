@@ -45,6 +45,7 @@ import ca.personalbudget.local.data.CsvManager
 import ca.personalbudget.local.data.MerchantRule
 import ca.personalbudget.local.data.Transaction
 import ca.personalbudget.local.data.TransactionDao
+import ca.personalbudget.local.reconcile.DuplicateDetector
 import ca.personalbudget.local.data.FinancialAccount
 import ca.personalbudget.local.data.AssetHolding
 import kotlinx.coroutines.flow.collectLatest
@@ -136,6 +137,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var bulkStatus by remember { mutableStateOf("Automatic from type") }
     var showBulkRenameDialog by remember { mutableStateOf(false) }
     var showTransferMatchDialog by remember { mutableStateOf(false) }
+    var showDuplicateDialog by remember { mutableStateOf(false) }
+    var duplicateDeleteTarget by remember { mutableStateOf<Transaction?>(null) }
+    var dismissedDuplicateGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
     var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
     var captureDiagnosticsVersion by remember { mutableIntStateOf(0) }
@@ -804,6 +808,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     }
                 }
                 item {
+                    OutlinedButton(onClick = { dismissedDuplicateGroups = emptySet(); showDuplicateDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        Text("FIND DUPLICATES", fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .5.sp)
+                    }
+                }
+                item {
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                         OutlinedTextField(
                             value = searchText, onValueChange = { searchText = it }, modifier = Modifier.fillMaxWidth(),
@@ -947,6 +956,95 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 }
             },
             confirmButton = { TextButton(onClick = { showTransferMatchDialog = false }) { Text("DONE") } }
+        )
+    }
+
+    if (showDuplicateDialog) {
+        val groups = DuplicateDetector.findCandidates(transactions)
+            .filterNot { it.key in dismissedDuplicateGroups }
+        AlertDialog(
+            onDismissRequest = { showDuplicateDialog = false },
+            title = { Text("Possible duplicates") },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        "All unlinked transactions are scanned. Already-linked transfer pairs are skipped. Amount, currency, date and description similarity are compared; nothing is removed unless you choose an action.",
+                        color = Color(0xFF92979D), fontSize = 11.sp
+                    )
+                    if (groups.isEmpty()) {
+                        Text("No likely duplicates found.", color = Color(0xFF5EEAD4), fontSize = 13.sp)
+                    }
+                    groups.forEach { group ->
+                        Surface(
+                            Modifier.fillMaxWidth(),
+                            color = Color(0xFF14161A),
+                            shape = RoundedCornerShape(14.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                    Text(if (group.confidence >= 78) "HIGH CONFIDENCE" else "REVIEW MATCH", color = if (group.confidence >= 78) Color(0xFF5EEAD4) else Color(0xFFFFD18A), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                    Text("${group.confidence}% match", color = Color(0xFF92979D), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                }
+                                Text(group.reason, color = Color(0xFF92979D), fontSize = 10.sp)
+                                group.transactions.forEachIndexed { index, tx ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text((if (index == 0) "KEEP CANDIDATE · " else "POSSIBLE COPY · ") + tx.merchant, color = Color(0xFFF2F4F3), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            tx.sourceAccount + " · " + SimpleDateFormat("MMM d, yyyy", Locale.CANADA).format(Date(tx.occurredAt)) +
+                                                " · " + moneyForCurrency(tx.amountMinor, tx.currency),
+                                            color = Color(0xFF92979D), fontSize = 10.sp
+                                        )
+                                        Text(tx.rawText.take(150), color = Color(0xFF7D8682), fontSize = 9.sp, maxLines = 2)
+                                        TextButton(
+                                            onClick = { duplicateDeleteTarget = tx; showDuplicateDialog = false },
+                                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                                        ) { Text("DELETE THIS RECORD", color = Color(0xFFFFA6A6), fontSize = 9.sp) }
+                                    }
+                                    if (index < group.transactions.lastIndex) HorizontalDivider(color = Color.White.copy(alpha = .07f))
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = {
+                                        val keeper = group.transactions.first()
+                                        val copies = group.transactions.drop(1)
+                                        scope.launch {
+                                            val provenance = copies.joinToString("\n\n") { copy ->
+                                                "[Merged duplicate] Source: ${copy.sourceAccount}; Merchant: ${copy.merchant}; Date: ${copy.occurredAt}; Description: ${copy.rawText}"
+                                            }
+                                            val mergedRaw = (keeper.rawText + "\n\n" + provenance).take(16000)
+                                            dao.mergeDuplicateRecords(keeper.id, mergedRaw, copies.map { it.id })
+                                        }
+                                        dismissedDuplicateGroups = dismissedDuplicateGroups + group.key
+                                    }) { Text("MERGE", color = Color(0xFF5EEAD4), fontSize = 10.sp) }
+                                    TextButton(onClick = {
+                                        dismissedDuplicateGroups = dismissedDuplicateGroups + group.key
+                                    }) { Text("KEEP BOTH", color = Color(0xFF92979D), fontSize = 10.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showDuplicateDialog = false }) { Text("DONE") } }
+        )
+    }
+
+    duplicateDeleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { duplicateDeleteTarget = null },
+            title = { Text("Delete transaction?") },
+            text = { Text("Delete ${target.merchant} for ${moneyForCurrency(target.amountMinor, target.currency)}? This cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = target.id
+                    duplicateDeleteTarget = null
+                    scope.launch { dao.deleteTransaction(id) }
+                }) { Text("DELETE", color = Color(0xFFFFA6A6)) }
+            },
+            dismissButton = { TextButton(onClick = { duplicateDeleteTarget = null }) { Text("CANCEL") } }
         )
     }
 
