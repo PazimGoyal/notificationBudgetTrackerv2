@@ -327,6 +327,24 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             cell(row, csvDateColumn) == null || cell(row, csvDescriptionColumn) == null ||
                 (amountAt(row, csvAmountColumn) == null && amountAt(row, csvDebitColumn) == null && amountAt(row, csvCreditColumn) == null)
         }
+        val potentialDuplicates = rows.count { row ->
+            val dateStart = cell(row, csvDateColumn)?.let { parseFilterDate(it, false) }
+            val dateEnd = cell(row, csvDateColumn)?.let { parseFilterDate(it, true) }
+            val merchant = cell(row, csvDescriptionColumn)
+            val debit = amountAt(row, csvDebitColumn)
+            val credit = amountAt(row, csvCreditColumn)
+            val generic = amountAt(row, csvAmountColumn)
+            val amount = listOfNotNull(debit?.takeIf { it != 0.0 }, credit?.takeIf { it != 0.0 }, generic?.takeIf { it != 0.0 }).firstOrNull()
+            val currency = (cell(row, csvCurrencyColumn) ?: selectedImportAccount?.currency ?: "CAD").uppercase(Locale.CANADA)
+            dateStart != null && dateEnd != null && merchant != null && amount != null &&
+                transactions.any { existing ->
+                    existing.sourceAccount.equals(selectedImportAccount?.name ?: "CSV Import", true) &&
+                        existing.currency.equals(currency, true) &&
+                        existing.amountMinor == (kotlin.math.abs(amount) * 100.0).toLong() &&
+                        existing.occurredAt >= dateStart && existing.occurredAt <= dateEnd &&
+                        CategoryEngine.normalize(existing.merchant) == CategoryEngine.normalize(merchant)
+                }
+        }
         val proposedRunningBalance = if (selectedImportAccount != null && !selectedImportAccount.isLiability) {
             rows.asReversed().firstNotNullOfOrNull { row -> amountAt(row, csvBalanceColumn) }
         } else null
@@ -386,6 +404,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         Divider(color = Color.White.copy(alpha = .08f))
                         Text("3 · IMPORT PREVIEW", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
                         Text("Rows found: " + rows.size + "   ·   Rows needing attention: " + invalidRows)
+                        Text("Potential duplicates: " + potentialDuplicates, style = MaterialTheme.typography.bodySmall)
                         Text("Date range: " + previewDateRange, style = MaterialTheme.typography.bodySmall)
                         Text("Money in: " + moneyForCurrency((previewIn * 100).toLong(), selectedImportAccount?.currency ?: "CAD") +
                             "   ·   Money out: " + moneyForCurrency((previewOut * 100).toLong(), selectedImportAccount?.currency ?: "CAD"))
