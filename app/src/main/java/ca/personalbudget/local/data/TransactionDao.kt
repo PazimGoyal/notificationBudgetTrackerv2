@@ -107,6 +107,9 @@ interface TransactionDao {
     @Query("SELECT category, SUM(CASE WHEN kind IN ('PURCHASE','FEE') THEN amountMinor WHEN kind='REFUND' THEN -amountMinor ELSE 0 END) AS amountMinor FROM transactions WHERE status='POSTED' AND occurredAt >= :start AND occurredAt < :end AND kind IN ('PURCHASE','FEE','REFUND') GROUP BY category ORDER BY amountMinor DESC LIMIT 3")
     suspend fun widgetTopCategories(start: Long, end: Long): List<CategorySpend>
 
+    @Query("UPDATE transactions SET rawText=:rawText WHERE id=:id")
+    suspend fun updateMergedTransactionProvenance(id: Long, rawText: String)
+
     @Query("DELETE FROM transactions WHERE id=:id")
     suspend fun deleteTransaction(id: Long)
     @Query("DELETE FROM transactions") suspend fun clearTransactions()
