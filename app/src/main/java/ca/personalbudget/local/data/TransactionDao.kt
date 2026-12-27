@@ -110,6 +110,15 @@ interface TransactionDao {
     @Query("UPDATE transactions SET rawText=:rawText WHERE id=:id")
     suspend fun updateMergedTransactionProvenance(id: Long, rawText: String)
 
+    @Query("DELETE FROM transactions WHERE id IN (:ids)")
+    suspend fun deleteTransactions(ids: List<Long>)
+
+    @androidx.room.Transaction
+    suspend fun mergeDuplicateRecords(keepId: Long, mergedRawText: String, duplicateIds: List<Long>) {
+        updateMergedTransactionProvenance(keepId, mergedRawText)
+        if (duplicateIds.isNotEmpty()) deleteTransactions(duplicateIds)
+    }
+
     @Query("DELETE FROM transactions WHERE id=:id")
     suspend fun deleteTransaction(id: Long)
     @Query("DELETE FROM transactions") suspend fun clearTransactions()
