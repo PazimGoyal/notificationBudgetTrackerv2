@@ -178,9 +178,6 @@ object CsvManager {
                                 row.kind == kind && sameCalendarDay(row.occurredAt, timestamp) &&
                                 CategoryEngine.normalize(row.merchant) == normalizedMerchant
                         }
-                        if (existing != null && linkedAccount != null) {
-                            dao.assignTransactionAccount(existing.id, linkedAccount.id, linkedAccount.name)
-                        }
                         duplicates++
                     } else {
                         dao.insert(
