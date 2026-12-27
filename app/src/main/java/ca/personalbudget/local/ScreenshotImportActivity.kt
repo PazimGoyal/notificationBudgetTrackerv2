@@ -51,7 +51,7 @@ class ScreenshotImportActivity : ComponentActivity() {
   var status by remember { mutableStateOf("Reading shared screenshot…") }
   var busy by remember { mutableStateOf(true) }
 
-  LaunchedEffect(uri) {
+  LaunchedEffect(uri, accountType) {
    if (uri == null) { status = "No image was shared."; busy = false }
    else try {
     val image = InputImage.fromFilePath(this@ScreenshotImportActivity, uri)
@@ -144,82 +144,96 @@ class ScreenshotImportActivity : ComponentActivity() {
  private fun parseBankRows(input: List<BankOcrLine>, accountType: String): List<ImportedBankRow> {
   if (input.isEmpty()) return emptyList()
   val ordered = input.sortedWith(compareBy<BankOcrLine> { it.top }.thenBy { it.left })
-  val dateRegex = Regex("(?i)^(MON|TUE|WED|THU|FRI|SAT|SUN)?\\s*(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\\s+\\d{1,2}(?:,?\\s+\\d{4})?$")
-  val typeRegex = Regex("(?i)^(deposit|withdrawal|bill payment|transfer|purchase|payment|e-?transfer|card purchase)$")
+  val dateRegex = Regex("(?i)^(?:(?:MON|TUE|WED|THU|FRI|SAT|SUN)[, ]+)?(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\\s+\\d{1,2}(?:,?\\s+\\d{4})?$|^\\d{1,2}[/-]\\d{1,2}(?:[/-]\\d{2,4})?$")
   val moneyRegex = Regex("(?<![A-Za-z])[-+]?\\$?\\s*\\d[\\d,]*\\.\\d{2}(?!\\d)")
-  val excluded = listOf("balance", "total value", "total balance", "account balance", "running balance", "available balance", "search", "last 30 days", "benefits", "cancel", "available", "pending")
-  val numericLines = ordered.mapNotNull { line ->
-   val match = moneyRegex.find(line.text.replace("o", "0", ignoreCase = true)) ?: return@mapNotNull null
-   val value = match.value.replace("$", "").replace(",", "").replace(" ", "").toBigDecimalOrNull() ?: return@mapNotNull null
-   if (value.abs() < java.math.BigDecimal("0.01")) null else Triple(line, value, match.value)
-  }
-  if (numericLines.isEmpty()) return emptyList()
-
-  // Bank screenshots commonly show transaction amounts in one right-aligned column
-  // and running balances in a farther-right column. Cluster by horizontal position.
-  val xGroups = numericLines.map { it.first.left }.sorted().fold(mutableListOf<MutableList<Int>>()) { groups, x ->
-   if (groups.isEmpty() || x - groups.last().average().toInt() > 55) groups.add(mutableListOf(x)) else groups.last().add(x)
-   groups
-  }
-  val amountColumnX = when {
-   xGroups.size >= 2 -> xGroups[xGroups.size - 2].average().toInt()
-   else -> xGroups.last().average().toInt()
-  }
-  val amounts = numericLines.filter { kotlin.math.abs(it.first.left - amountColumnX) <= 70 }
-   .sortedBy { it.first.top }
-   .map { (line, value, raw) -> Triple(line.top, value.abs().movePointRight(2).toLong(), raw) }
-
-  val descriptions = mutableListOf<Triple<Long, String, String>>() // date, type, description
+  val excluded = listOf("total balance", "account balance", "available balance", "running balance", "current balance", "total value", "minimum payment", "payment due", "credit limit", "available credit", "opening balance", "closing balance", "balance")
+  val todayYear = Calendar.getInstance().get(Calendar.YEAR)
+  data class RowGroup(val date: Long, val lines: MutableList<BankOcrLine>)
+  val groups = mutableListOf<RowGroup>()
   var activeDate = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 12); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
-  var activeType = ""
-  var description = ""
-  var rowTop = 0
-  fun flush() {
-   if (activeType.isNotBlank() && description.isNotBlank()) descriptions.add(Triple(activeDate, activeType, description.trim()))
-   activeType = ""
-   description = ""
-  }
+  var current: RowGroup? = null
   ordered.forEach { line ->
    val text = line.text.trim().replace(Regex("\\s+"), " ")
    if (dateRegex.matches(text)) {
-    flush()
-    val normalized = text.replace(Regex("(?i)^(MON|TUE|WED|THU|FRI|SAT|SUN)\\s+"), "")
-    val withYear = if (Regex("\\d{4}").containsMatchIn(normalized)) normalized else normalized + ", " + Calendar.getInstance().get(Calendar.YEAR)
-    runCatching { activeDate = SimpleDateFormat("MMM d, yyyy", Locale.US).parse(withYear)?.time ?: activeDate }
-   } else if (typeRegex.matches(text)) {
-    flush()
-    activeType = text
-    rowTop = line.top
-   } else if (activeType.isNotBlank() && line.left < amountColumnX - 25 && !moneyRegex.containsMatchIn(text) && excluded.none { text.contains(it, true) }) {
-    if (description.isNotBlank()) description += " "
-    description += text
+    val normalized = text.replace(Regex("(?i)^(MON|TUE|WED|THU|FRI|SAT|SUN)[, ]+"), "")
+    val patterns = listOf("MMM d, yyyy", "MMM d", "M/d/yyyy", "M-d-yyyy", "M/d/yy", "M-d-yy")
+    val parsedDate = patterns.firstNotNullOfOrNull { pattern ->
+     val dateText = if (pattern == "MMM d" && !normalized.contains(Regex("\\d{4}"))) normalized else if (pattern == "MMM d, yyyy" && !normalized.contains(Regex("\\d{4}"))) "$normalized, $todayYear" else normalized
+     runCatching { SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }.parse(dateText)?.time }.getOrNull()
+    }
+    if (parsedDate != null) activeDate = parsedDate
+    current = RowGroup(activeDate, mutableListOf())
+    groups.add(current!!)
+   } else {
+    if (current == null) {
+     // Do not treat preamble, account totals or card summary figures as transactions.
+     return@forEach
+    }
+    val target = current!!
+    val last = target.lines.lastOrNull()
+    if (last != null && line.top - last.top > 82 && target.lines.any { moneyRegex.containsMatchIn(it.text) }) {
+     current = RowGroup(activeDate, mutableListOf())
+     groups.add(current!!)
+    }
+    current!!.lines.add(line)
    }
   }
-  flush()
-
-  if (descriptions.isEmpty()) return emptyList()
-  // Align transaction labels with the amount column by vertical order. If OCR exposes
-  // multiple balance columns, the farther-right column has already been discarded.
-  return descriptions.zip(amounts).mapNotNull { (label, amount) ->
-   val (date, type, desc) = label
-   val (top, cents, rawAmount) = amount
-   val inflow = type.equals("Deposit", true) || type.equals("Income", true)
-   val signed = rawAmount.trim().startsWith("-")
-   val isCreditCard = accountType == "CREDIT_CARD"
+  val results = mutableListOf<ImportedBankRow>()
+  groups.forEach { group ->
+   val lines = group.lines.filter { line ->
+    val lower = line.text.lowercase(Locale.ROOT)
+    lower.isNotBlank() && excluded.none { lower.contains(it) } &&
+     !lower.contains("transactions") && !lower.contains("sort by") &&
+     !lower.contains("search") && !lower.contains("filter") &&
+     !lower.contains("statement balance")
+   }
+   if (lines.isEmpty()) return@forEach
+   val monetary = lines.flatMap { line ->
+    moneyRegex.findAll(line.text).map { match ->
+     val raw = match.value
+     val value = raw.replace("$", "").replace(",", "").replace(" ", "").toBigDecimalOrNull()
+     if (value == null) null else Triple(line, value, raw)
+    }.filterNotNull().toList()
+   }
+   if (monetary.isEmpty()) return@forEach
+   // Chequing rows can show transaction amount followed by running balance; use the first.
+   // Credit-card rows have no running balance column; use the transaction value in that row.
+   val selected = if (accountType == "CHEQUING") monetary.first() else monetary.last()
+   val signedValue = selected.second
+   val amountMinor = signedValue.abs().movePointRight(2).toLong()
+   if (amountMinor <= 0L) return@forEach
+   val textParts = lines.map { it.text.trim() }.filter { text ->
+    !moneyRegex.containsMatchIn(text) && !dateRegex.matches(text) &&
+     !text.matches(Regex("(?i)^(deposit|withdrawal|bill payment|transfer|purchase|payment|e-?transfer|card purchase|refund|credit|debit|posted|pending)$"))
+   }
+   val description = textParts.joinToString(" ").replace(Regex("\\s+"), " ").trim().trim('-', '•', '|', ':')
+   if (description.isBlank()) return@forEach
+   val rowText = (description + " " + lines.joinToString(" ") { it.text }).lowercase(Locale.ROOT)
+   val explicitSign = selected.third.trim().startsWith("-") || selected.third.trim().startsWith("+")
+   val negative = selected.third.trim().startsWith("-")
+   val isCard = accountType == "CREDIT_CARD"
    val direction = when {
-    rawAmount.trim().startsWith("-") && isCreditCard -> "INFLOW"
-    rawAmount.trim().startsWith("-") -> "OUTFLOW"
-    rawAmount.trim().startsWith("+") && isCreditCard -> "OUTFLOW"
-    rawAmount.trim().startsWith("+") -> "INFLOW"
-    isCreditCard && listOf("refund", "payment", "credit", "cashback", "reversal").any { desc.contains(it, true) || type.contains(it, true) } -> "INFLOW"
-    isCreditCard -> "OUTFLOW"
-    inflow || listOf("payroll", "salary", "etransfer received", "e-transfer received", "refund", "interest", "cashback").any { desc.contains(it, true) } -> "INFLOW"
+    explicitSign && isCard -> if (negative) "INFLOW" else "OUTFLOW"
+    explicitSign -> if (negative) "OUTFLOW" else "INFLOW"
+    isCard && listOf("refund", "payment", "credit", "cashback", "reversal").any { rowText.contains(it) } -> "INFLOW"
+    isCard -> "OUTFLOW"
+    listOf("deposit", "payroll", "salary", "etransfer received", "e-transfer received", "refund", "interest", "cashback", "credit").any { rowText.contains(it) } -> "INFLOW"
     else -> "OUTFLOW"
    }
-   ImportedBankRow(date, type, desc, cents, direction, "$type · $desc · $rawAmount")
+   val kind = when {
+    rowText.contains("refund") || rowText.contains("reversal") -> "Refund"
+    rowText.contains("payment") -> "Bill Payment"
+    rowText.contains("transfer") -> "Transfer"
+    rowText.contains("deposit") || rowText.contains("payroll") || rowText.contains("salary") -> "Deposit"
+    rowText.contains("fee") || rowText.contains("interest") -> "Fee"
+    isCard -> "Card Purchase"
+    direction == "INFLOW" -> "Deposit"
+    else -> "Withdrawal"
+   }
+   val date = Calendar.getInstance().apply { timeInMillis = group.date; set(Calendar.HOUR_OF_DAY, 12); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+   results.add(ImportedBankRow(date, kind, description, amountMinor, direction, "Account type=$accountType · " + lines.joinToString(" | ") { it.text } + " · selected=" + selected.third))
   }
-   .distinctBy { "${it.date}|${it.description.lowercase(Locale.ROOT)}|${it.amountMinor}" }
+  return results.distinctBy { "${it.date}|${it.description.lowercase(Locale.ROOT)}|${it.amountMinor}|${it.direction}" }
  }
-
  private fun hash(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 }
