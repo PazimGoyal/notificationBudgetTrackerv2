@@ -971,7 +971,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        "All transactions are scanned. Amount, currency, date and description similarity are compared. Nothing is removed unless you choose an action.",
+                        "All unlinked transactions are scanned. Already-linked transfer pairs are skipped. Amount, currency, date and description similarity are compared; nothing is removed unless you choose an action.",
                         color = Color(0xFF92979D), fontSize = 11.sp
                     )
                     if (groups.isEmpty()) {
