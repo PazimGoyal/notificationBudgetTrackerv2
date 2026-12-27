@@ -345,7 +345,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         CategoryEngine.normalize(existing.merchant) == CategoryEngine.normalize(merchant)
                 }
         }
-        val proposedRunningBalance = if (selectedImportAccount != null && !selectedImportAccount.isLiability) {
+        val runningBalanceCurrencyMatches = selectedImportAccount != null &&
+            (csvCurrencyColumn == null || rows.mapNotNull { row -> cell(row, csvCurrencyColumn) }
+                .all { it.equals(selectedImportAccount.currency, ignoreCase = true) })
+        val proposedRunningBalance = if (selectedImportAccount != null && !selectedImportAccount.isLiability &&
+            runningBalanceCurrencyMatches) {
             rows.asReversed().firstNotNullOfOrNull { row -> amountAt(row, csvBalanceColumn) }
         } else null
         val closingBalance = csvClosingBalanceText.trim().replace(",", "").toDoubleOrNull()
@@ -425,6 +429,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                     color = Color(0xFF5EEAD4)
                                 )
                                 Text("The last valid running balance in the file will update this account's Portfolio balance.", style = MaterialTheme.typography.bodySmall)
+                            } else if (csvBalanceColumn != null && !runningBalanceCurrencyMatches) {
+                                Text("CSV currency does not match this account. Its Portfolio balance will be left unchanged.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
                             } else {
                                 Text("No running balance mapped. The account balance will remain unchanged.", style = MaterialTheme.typography.bodySmall)
                             }
@@ -465,7 +471,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         if (uri != null) scope.launch {
                             runCatching {
                                 val result = CsvManager.importTransactions(context, uri, dao, account, mapping)
-                                if (account != null && !account.isLiability && csvBalanceColumn != null) {
+                                if (account != null && !account.isLiability && csvBalanceColumn != null && runningBalanceCurrencyMatches) {
                                     val finalBalance = rows.asReversed().firstNotNullOfOrNull { row -> amountAt(row, csvBalanceColumn) }
                                     if (finalBalance != null && finalBalance >= 0.0) dao.saveAccount(account.copy(balanceMinor = (finalBalance * 100.0).toLong(), updatedAt = System.currentTimeMillis()))
                                 } else if (account?.type == "CREDIT_CARD" && closingBalance != null && closingBalance >= 0.0) {
