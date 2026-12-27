@@ -939,7 +939,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                     merchant = normalizedMerchant,
                                     amountMinor = amountMinor,
                                     currency = sourceAccount.currency,
-                                    occurredAt = timestamp,
+                                    occurredAt = occurredAt,
                                     rawText = "Paired manually with transaction #$newId",
                                     status = "POSTED",
                                     kind = kind,
@@ -1296,7 +1296,7 @@ private fun TransactionEditor(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "Add transaction" else "Edit transaction") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Merchant / description") }, singleLine = true)
                 Box {
                     OutlinedButton(onClick = { accountMenu = true }, modifier = Modifier.fillMaxWidth()) {
@@ -1304,6 +1304,7 @@ private fun TransactionEditor(
                     }
                     DropdownMenu(expanded = accountMenu, onDismissRequest = { accountMenu = false }) {
                         accounts.forEach { a -> DropdownMenuItem(text = { Text(a.name) }, onClick = { accountId = a.id; accountMenu = false }) }
+                        DropdownMenuItem(text = { Text("Unassigned") }, onClick = { accountId = null; accountMenu = false })
                     }
                 }
                 if (kind in setOf("TRANSFER", "CARD_PAYMENT")) {
