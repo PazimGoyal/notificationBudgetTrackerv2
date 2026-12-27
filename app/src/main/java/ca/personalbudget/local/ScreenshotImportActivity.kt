@@ -146,7 +146,14 @@ class ScreenshotImportActivity : ComponentActivity() {
   val ordered = input.sortedWith(compareBy<BankOcrLine> { it.top }.thenBy { it.left })
   val dateRegex = Regex("(?i)^(?:(?:MON|TUE|WED|THU|FRI|SAT|SUN)[, ]+)?(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\\s+\\d{1,2}(?:,?\\s+\\d{4})?$|^\\d{1,2}[/-]\\d{1,2}(?:[/-]\\d{2,4})?$")
   val moneyRegex = Regex("(?<![A-Za-z])[-+]?\\$?\\s*\\d[\\d,]*\\.\\d{2}(?!\\d)")
-  val excluded = listOf("total balance", "account balance", "available balance", "running balance", "current balance", "total value", "minimum payment", "payment due", "credit limit", "available credit", "opening balance", "closing balance", "balance")
+  val excluded = listOf(
+   "total balance", "account balance", "available balance", "running balance", "current balance",
+   "total value", "minimum payment", "payment due", "credit limit", "available credit",
+   "opening balance", "closing balance", "balance",
+   "cashback summary", "cash back summary", "cashback balance", "cash back balance",
+   "cashback earned", "cash back earned", "cashback available", "cash back available",
+   "rewards balance", "total rewards", "rewards summary", "cashback dollars"
+  )
   val todayYear = Calendar.getInstance().get(Calendar.YEAR)
   data class RowGroup(val date: Long, val lines: MutableList<BankOcrLine>)
   val groups = mutableListOf<RowGroup>()
