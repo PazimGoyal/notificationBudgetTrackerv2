@@ -458,15 +458,29 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             items(accounts, key = { "financial-account-" + it.id }) { account ->
                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF14161A)), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
-                    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(Modifier.weight(1f)) {
-                            Text(account.name, fontWeight = FontWeight.SemiBold)
-                            Text(listOf(account.institution, account.type.replace("_", " "), account.currency).filter { it.isNotBlank() }.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
-                            Text(moneyForCurrency(account.balanceMinor, account.currency), style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.padding(14.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val brandColor = when (account.institution.lowercase(Locale.ROOT)) {
+                            "scotia", "scotiabank" -> Color(0xFFE53935)
+                            "td", "td canada trust" -> Color(0xFF2E9B50)
+                            "cibc" -> Color(0xFFC62828)
+                            "rbc", "royal bank" -> Color(0xFF2874C8)
+                            "sbi", "state bank of india" -> Color(0xFF2874C8)
+                            "hdfc", "hdfc bank" -> Color(0xFF315A9B)
+                            else -> Color(0xFF56616B)
                         }
-                        Column {
-                            TextButton(onClick = { editingAccount = account; showAccountDialog = true }) { Text("Edit") }
-                            TextButton(onClick = { scope.launch { dao.deleteHoldingsForAccount(account.id); dao.deleteAccount(account.id) } }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                        Surface(color = brandColor, shape = RoundedCornerShape(13.dp)) {
+                            Box(Modifier.size(46.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                Text(account.institution.take(2).uppercase().ifBlank { "?" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(account.name, color = Color(0xFFF2F4F3), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text(listOf(account.institution.ifBlank { "Other" }, account.type.replace("_", " ").lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }, account.currency).joinToString(" · "), color = Color(0xFF92979D), fontSize = 10.sp)
+                            Text(moneyForCurrency(account.balanceMinor, account.currency), color = Color(0xFFF2F4F3), fontSize = 19.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                        }
+                        Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                            TextButton(onClick = { editingAccount = account; showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp)) { Text("Edit") }
+                            TextButton(onClick = { scope.launch { dao.deleteHoldingsForAccount(account.id); dao.deleteAccount(account.id) } }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 1.dp)) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                         }
                     }
                 }
@@ -1459,40 +1473,84 @@ private fun AccountEditor(
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, Long) -> Unit
 ) {
+    val banks = listOf("Scotia", "TD", "CIBC", "RBC", "SBI", "HDFC", "Other")
     var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
-    var institution by remember(existing?.id) { mutableStateOf(existing?.institution.orEmpty()) }
+    var institution by remember(existing?.id) { mutableStateOf(existing?.institution?.ifBlank { "Other" } ?: "Other") }
     var type by remember(existing?.id) { mutableStateOf(existing?.type ?: "CHEQUING") }
     var currency by remember(existing?.id) { mutableStateOf(existing?.currency ?: "CAD") }
     var balance by remember(existing?.id) { mutableStateOf(existing?.let { "%.2f".format(Locale.CANADA, it.balanceMinor / 100.0) } ?: "") }
-    var typeMenu by remember { mutableStateOf(false) }
+    var bankMenu by remember { mutableStateOf(false) }
+    var moreTypes by remember { mutableStateOf(false) }
     val parsed = balance.trim().replace(",", "").toDoubleOrNull()
+    val brand = when (institution) {
+        "Scotia" -> Color(0xFFE53935)
+        "TD" -> Color(0xFF2E9B50)
+        "CIBC" -> Color(0xFFC62828)
+        "RBC", "SBI" -> Color(0xFF2874C8)
+        "HDFC" -> Color(0xFF315A9B)
+        else -> Color(0xFF56616B)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Add financial account" else "Edit financial account") },
+        title = { Text(if (existing == null) "Add account" else "Edit account") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Account name") }, singleLine = true)
-                OutlinedTextField(institution, { institution = it }, label = { Text("Institution (optional)") }, singleLine = true)
+            Column(Modifier.heightIn(max = 550.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("BANK OR FINANCIAL INSTITUTION", color = Color(0xFF92979D), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
                 Box {
-                    OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Type: " + type.replace("_", " ")) }
-                    DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
-                        listOf("CHEQUING", "SAVINGS", "CASH", "INVESTMENT", "CREDIT_CARD", "LOAN", "MORTGAGE").forEach {
-                            DropdownMenuItem(text = { Text(it.replace("_", " ")) }, onClick = { type = it; typeMenu = false })
+                    Surface(Modifier.fillMaxWidth().clickable { bankMenu = true }, color = Color(0xFF171B20), shape = RoundedCornerShape(13.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .1f))) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(color = brand, shape = RoundedCornerShape(9.dp)) {
+                                Box(Modifier.size(36.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                    Text(institution.take(2).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(institution, color = Color(0xFFF2F4F3), fontWeight = FontWeight.SemiBold)
+                                Text("Choose institution", color = Color(0xFF92979D), fontSize = 10.sp)
+                            }
+                            Text("⌄", color = Color(0xFF5EEAD4), fontSize = 20.sp)
+                        }
+                    }
+                    DropdownMenu(expanded = bankMenu, onDismissRequest = { bankMenu = false }) {
+                        banks.forEach { bank ->
+                            DropdownMenuItem(text = { Text(bank) }, onClick = {
+                                institution = bank
+                                bankMenu = false
+                                if (name.isBlank()) name = bank + " " + type.replace("_", " ").lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }
+                                if (bank == "SBI" || bank == "HDFC") currency = "INR"
+                                else if (currency == "INR") currency = "CAD"
+                            })
                         }
                     }
                 }
-                OutlinedTextField(currency, { currency = it.uppercase(Locale.ROOT).filter { ch -> ch.isLetter() }.take(3) }, label = { Text("Currency code (CAD, USD)") }, singleLine = true)
-                OutlinedTextField(balance, { balance = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, label = { Text(if (type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")) "Amount owed" else "Current balance / cash balance") }, singleLine = true)
-                Text("Enter liabilities as positive amounts owed. For an investment account, enter cash only; add securities below.", style = MaterialTheme.typography.bodySmall)
+                Text("ACCOUNT TYPE", color = Color(0xFF92979D), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("CHEQUING", "SAVINGS", "CREDIT_CARD").forEach { option ->
+                        val selected = type == option
+                        Surface(Modifier.weight(1f).clickable { type = option }, color = if (selected) Color(0xFF17413B) else Color(0xFF171B20), shape = RoundedCornerShape(10.dp), border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) Color(0xFF5EEAD4) else Color.White.copy(alpha = .08f))) {
+                            Box(Modifier.padding(vertical = 11.dp, horizontal = 2.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                Text(option.replace("_", " "), color = if (selected) Color(0xFF5EEAD4) else Color(0xFFB6BFBB), fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+                TextButton(onClick = { moreTypes = !moreTypes }, contentPadding = PaddingValues(0.dp)) { Text(if (moreTypes) "Hide other types" else "Other types: cash, investment, loan, mortgage") }
+                if (moreTypes) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("CASH", "INVESTMENT", "LOAN", "MORTGAGE").forEach { option ->
+                            Surface(Modifier.clickable { type = option }, color = if (type == option) Color(0xFF17413B) else Color(0xFF171B20), shape = RoundedCornerShape(9.dp)) {
+                                Text(option, color = if (type == option) Color(0xFF5EEAD4) else Color(0xFFB6BFBB), fontSize = 9.sp, modifier = Modifier.padding(9.dp))
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Account name") }, singleLine = true)
+                OutlinedTextField(value = currency, onValueChange = { currency = it.uppercase(Locale.ROOT).filter { ch -> ch.isLetter() }.take(3) }, modifier = Modifier.fillMaxWidth(), label = { Text("Currency code") }, singleLine = true)
+                OutlinedTextField(value = balance, onValueChange = { balance = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, modifier = Modifier.fillMaxWidth(), label = { Text(if (type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")) "Amount owed" else "Current balance") }, singleLine = true)
+                Text("Balances are entered manually. Enter liabilities as positive amounts owed.", color = Color(0xFF92979D), fontSize = 10.sp)
             }
         },
-        confirmButton = {
-            TextButton(onClick = {
-                if (name.isNotBlank() && currency.length == 3 && parsed != null && parsed >= 0.0) {
-                    onSave(name.trim(), institution.trim(), type, currency, (parsed * 100.0).toLong())
-                }
-            }) { Text("Save") }
-        },
+        confirmButton = { TextButton(onClick = { if (name.isNotBlank() && currency.length == 3 && parsed != null && parsed >= 0.0) onSave(name.trim(), institution, type, currency, (parsed * 100.0).toLong()) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
