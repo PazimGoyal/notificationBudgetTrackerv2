@@ -1236,40 +1236,66 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     }
 
     if (showBulkCategoryDialog) {
+        var applyCategory by remember { mutableStateOf(false) }
         var bulkCategory by remember { mutableStateOf(categories.firstOrNull()?.name ?: "Other") }
+        var applyKind by remember { mutableStateOf(false) }
         var bulkKind by remember { mutableStateOf("PURCHASE") }
+        var applyAccount by remember { mutableStateOf(false) }
+        var selectedAccountId by remember { mutableStateOf<String?>(accounts.firstOrNull()?.id) }
+        var applyDirection by remember { mutableStateOf(false) }
+        var directionChoice by remember { mutableStateOf("OUTFLOW") }
+        var applyStatus by remember { mutableStateOf(false) }
+        var statusChoice by remember { mutableStateOf("REVIEW") }
+        var applyDate by remember { mutableStateOf(false) }
+        var bulkDateText by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date())) }
         var bulkMenu by remember { mutableStateOf(false) }
         var bulkKindMenu by remember { mutableStateOf(false) }
         var bulkAccountMenu by remember { mutableStateOf(false) }
         var bulkDirectionMenu by remember { mutableStateOf(false) }
         var bulkStatusMenu by remember { mutableStateOf(false) }
-        var applyAccount by remember { mutableStateOf(false) }
-        var selectedAccountId by remember { mutableStateOf<String?>(null) }
-        var directionChoice by remember { mutableStateOf("Keep existing") }
-        var statusChoice by remember { mutableStateOf("Automatic from type") }
+        val parsedBulkDate = runCatching {
+            SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).apply { isLenient = false }.parse(bulkDateText.trim())?.time
+        }.getOrNull()
+        val hasBulkChanges = applyCategory || applyKind || applyAccount || applyDirection || applyStatus || applyDate
         AlertDialog(
             onDismissRequest = { showBulkCategoryDialog = false },
             title = { Text("Update matching transactions") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("This changes the category and transaction type for all " + matchingTransactions.size + " matching records, including older transactions.")
-                    Box {
-                        OutlinedButton(onClick = { bulkMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("New category: " + bulkCategory) }
-                        DropdownMenu(expanded = bulkMenu, onDismissRequest = { bulkMenu = false }) {
-                            categories.forEach { option -> DropdownMenuItem(text = { Text(option.name) }, onClick = { bulkCategory = option.name; bulkMenu = false }) }
-                        }
+                Column(
+                    modifier = Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Text("Select only the fields you want to change. Every unchecked field stays exactly as it is for each transaction.")
+                    Text(matchingTransactions.size.toString() + " matching transactions", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = applyCategory, onCheckedChange = { applyCategory = it })
+                        Text("Change category")
                     }
-                    Box {
-                        OutlinedButton(onClick = { bulkKindMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Transaction type: " + bulkKind.replace("_", " ")) }
-                        DropdownMenu(expanded = bulkKindMenu, onDismissRequest = { bulkKindMenu = false }) {
-                            listOf("PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN").forEach { option ->
-                                DropdownMenuItem(text = { Text(option.replace("_", " ")) }, onClick = { bulkKind = option; bulkKindMenu = false })
+                    if (applyCategory) {
+                        Box {
+                            OutlinedButton(onClick = { bulkMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Category: " + bulkCategory) }
+                            DropdownMenu(expanded = bulkMenu, onDismissRequest = { bulkMenu = false }) {
+                                categories.forEach { option -> DropdownMenuItem(text = { Text(option.name) }, onClick = { bulkCategory = option.name; bulkMenu = false }) }
                             }
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = applyKind, onCheckedChange = { applyKind = it })
+                        Text("Change transaction type")
+                    }
+                    if (applyKind) {
+                        Box {
+                            OutlinedButton(onClick = { bulkKindMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Type: " + bulkKind.replace("_", " ")) }
+                            DropdownMenu(expanded = bulkKindMenu, onDismissRequest = { bulkKindMenu = false }) {
+                                listOf("PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN").forEach { option ->
+                                    DropdownMenuItem(text = { Text(option.replace("_", " ")) }, onClick = { bulkKind = option; bulkKindMenu = false })
+                                }
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Checkbox(checked = applyAccount, onCheckedChange = { applyAccount = it })
-                        Text("Change account for all")
+                        Text("Change account")
                     }
                     if (applyAccount) {
                         Box {
@@ -1282,17 +1308,43 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             }
                         }
                     }
-                    Box {
-                        OutlinedButton(onClick = { bulkDirectionMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Money direction: " + directionChoice) }
-                        DropdownMenu(expanded = bulkDirectionMenu, onDismissRequest = { bulkDirectionMenu = false }) {
-                            listOf("Keep existing", "OUTFLOW", "INFLOW").forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { directionChoice = option; bulkDirectionMenu = false }) }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = applyDirection, onCheckedChange = { applyDirection = it })
+                        Text("Change money direction")
+                    }
+                    if (applyDirection) {
+                        Box {
+                            OutlinedButton(onClick = { bulkDirectionMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Direction: " + directionChoice) }
+                            DropdownMenu(expanded = bulkDirectionMenu, onDismissRequest = { bulkDirectionMenu = false }) {
+                                listOf("OUTFLOW", "INFLOW").forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { directionChoice = option; bulkDirectionMenu = false }) }
+                            }
                         }
                     }
-                    Box {
-                        OutlinedButton(onClick = { bulkStatusMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Status: " + statusChoice) }
-                        DropdownMenu(expanded = bulkStatusMenu, onDismissRequest = { bulkStatusMenu = false }) {
-                            listOf("Automatic from type", "POSTED", "PENDING", "REVIEW").forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { statusChoice = option; bulkStatusMenu = false }) }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = applyStatus, onCheckedChange = { applyStatus = it })
+                        Text("Change status")
+                    }
+                    if (applyStatus) {
+                        Box {
+                            OutlinedButton(onClick = { bulkStatusMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Status: " + statusChoice) }
+                            DropdownMenu(expanded = bulkStatusMenu, onDismissRequest = { bulkStatusMenu = false }) {
+                                listOf("POSTED", "PENDING", "REVIEW").forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { statusChoice = option; bulkStatusMenu = false }) }
+                            }
                         }
+                    }
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = applyDate, onCheckedChange = { applyDate = it })
+                        Text("Change date")
+                    }
+                    if (applyDate) {
+                        OutlinedTextField(
+                            value = bulkDateText,
+                            onValueChange = { bulkDateText = it },
+                            label = { Text("New date (yyyy-MM-dd)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            isError = parsedBulkDate == null
+                        )
                     }
                     Divider(color = Color.White.copy(alpha = .08f))
                     TextButton(
@@ -1307,26 +1359,34 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val ids = matchingTransactions.map { it.id }
-                    scope.launch {
-                        dao.insertCategory(Category(bulkCategory))
-                        val automaticStatus = when (bulkKind) { "TRANSFER", "CARD_PAYMENT", "UNKNOWN" -> "REVIEW"; "HOLD" -> "PENDING"; else -> "POSTED" }
-                        val newStatus = if (statusChoice == "Automatic from type") automaticStatus else statusChoice
+                TextButton(
+                    enabled = hasBulkChanges && (!applyDate || parsedBulkDate != null) && matchingTransactions.isNotEmpty(),
+                    onClick = {
+                        val ids = matchingTransactions.map { it.id }
                         val targetAccount = accounts.firstOrNull { it.id == selectedAccountId }
-                        val accountName = if (applyAccount) targetAccount?.name ?: "Unassigned" else ""
-                        val accountIdToSave = if (applyAccount) selectedAccountId else null
-                        val directionToSave = if (directionChoice == "Keep existing") null else directionChoice
-                        if (ids.isNotEmpty()) {
-                            if (applyAccount || directionToSave != null) {
-                                dao.bulkUpdateTransactionDetails(ids, bulkCategory, bulkKind, newStatus, directionToSave, applyAccount, accountIdToSave, accountName)
-                            } else {
-                                dao.updateCategoryAndKindForIds(ids, bulkCategory, bulkKind, newStatus)
-                            }
+                        val newAccountName = targetAccount?.name ?: "Unassigned"
+                        scope.launch {
+                            if (applyCategory) dao.insertCategory(Category(bulkCategory))
+                            dao.bulkUpdateSelectedFields(
+                                ids = ids,
+                                applyCategory = applyCategory,
+                                category = bulkCategory,
+                                applyKind = applyKind,
+                                kind = bulkKind,
+                                applyStatus = applyStatus,
+                                status = statusChoice,
+                                applyDirection = applyDirection,
+                                direction = directionChoice,
+                                applyAccount = applyAccount,
+                                accountId = selectedAccountId,
+                                sourceAccount = newAccountName,
+                                applyDate = applyDate,
+                                occurredAt = parsedBulkDate ?: 0L
+                            )
                         }
+                        showBulkCategoryDialog = false
                     }
-                    showBulkCategoryDialog = false
-                }) { Text("Update all") }
+                ) { Text("Update selected fields") }
             },
             dismissButton = { TextButton(onClick = { showBulkCategoryDialog = false }) { Text("Cancel") } }
         )
