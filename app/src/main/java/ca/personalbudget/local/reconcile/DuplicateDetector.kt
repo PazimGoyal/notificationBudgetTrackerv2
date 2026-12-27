@@ -25,8 +25,7 @@ object DuplicateDetector {
     fun findCandidates(transactions: List<Transaction>): List<DuplicateCandidateGroup> {
         val rows = transactions.filter {
             it.matchedTransactionId == null &&
-                it.transferGroupId == null &&
-                it.kind !in setOf("TRANSFER", "CARD_PAYMENT")
+                it.transferGroupId == null
         }.sortedBy { it.occurredAt }
 
         if (rows.size < 2) return emptyList()
@@ -119,7 +118,7 @@ object DuplicateDetector {
         return value.uppercase(Locale.ROOT)
             .replace(Regex("[^A-Z0-9 ]"), " ")
             .split(Regex("\\s+"))
-            .filter { it.length > 1 && it !in ignored && it.none(Char::isDigit) }
+            .filter { token -> token.length > 1 && token !in ignored && token.none { ch -> ch.isDigit() } }
             .joinToString(" ")
     }
 
