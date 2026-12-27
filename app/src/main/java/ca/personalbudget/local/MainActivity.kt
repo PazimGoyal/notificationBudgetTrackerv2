@@ -902,10 +902,10 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             categories = categories.map { it.name },
             accounts = accounts,
             onDismiss = { showTransactionDialog = false },
-            onSave = { merchant, amountMinor, category, kind, remember, sourceAccountId, targetAccountId ->
+            onSave = { merchant, amountMinor, category, kind, remember, sourceAccountId, targetAccountId, direction, statusChoice, occurredAt ->
                 scope.launch {
                     dao.insertCategory(Category(category))
-                    val status = when (kind) { "TRANSFER", "CARD_PAYMENT", "UNKNOWN" -> "REVIEW"; "HOLD" -> "PENDING"; else -> "POSTED" }
+                    val status = if (statusChoice == "Automatic") when (kind) { "TRANSFER", "CARD_PAYMENT", "UNKNOWN" -> "REVIEW"; "HOLD" -> "PENDING"; else -> "POSTED" } else statusChoice
                     val normalizedMerchant = merchant.trim()
                     val current = editingTransaction
                     val sourceAccount = accounts.firstOrNull { it.id == sourceAccountId }
@@ -921,13 +921,14 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                 accountId = sourceAccount?.id,
                                 merchant = normalizedMerchant,
                                 amountMinor = amountMinor,
-                                occurredAt = timestamp,
+                                occurredAt = occurredAt,
                                 rawText = "Manually added",
                                 status = status,
                                 kind = kind,
                                 category = category,
                                 externalFingerprint = fingerprint,
-                                userConfirmed = true
+                                userConfirmed = true,
+                                direction = direction
                             )
                         ).let { newId ->
                             if (kind in setOf("TRANSFER", "CARD_PAYMENT") && sourceAccount != null && targetAccount != null && sourceAccount.id != targetAccount.id) {
@@ -952,8 +953,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             }
                         }
                     } else {
-                        dao.updateTransaction(current.id, normalizedMerchant, amountMinor, kind, status, category)
-                        dao.assignTransactionAccount(current.id, sourceAccount?.id, sourceAccount?.name ?: "Unassigned")
+                        dao.updateTransactionDetails(current.id, normalizedMerchant, amountMinor, kind, status, category, direction, occurredAt, sourceAccount?.id, sourceAccount?.name ?: "Unassigned")
                     }
                     if (remember) {
                         dao.saveMerchantRule(MerchantRule(CategoryEngine.normalize(normalizedMerchant), category))
@@ -1273,7 +1273,7 @@ private fun TransactionEditor(
     categories: List<String>,
     accounts: List<FinancialAccount>,
     onDismiss: () -> Unit,
-    onSave: (String, Long, String, String, Boolean, String?, String?) -> Unit,
+    onSave: (String, Long, String, String, Boolean, String?, String?, String, String, Long) -> Unit,
     onDelete: (() -> Unit)?
 ) {
     var merchant by remember(existing?.id) { mutableStateOf(existing?.merchant.orEmpty()) }
@@ -1281,6 +1281,10 @@ private fun TransactionEditor(
     var category by remember(existing?.id) { mutableStateOf(existing?.category ?: "Other") }
     var kind by remember(existing?.id) { mutableStateOf(existing?.kind ?: "PURCHASE") }
     var rememberRule by remember(existing?.id) { mutableStateOf(false) }
+    var direction by remember(existing?.id) { mutableStateOf(existing?.direction ?: "OUTFLOW") }
+    var statusChoice by remember(existing?.id) { mutableStateOf(existing?.status ?: "Automatic") }
+    var occurredAtText by remember(existing?.id) { mutableStateOf(existing?.occurredAt?.let { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(it)) } ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
+    var statusMenu by remember { mutableStateOf(false) }
     var accountId by remember(existing?.id, accounts) { mutableStateOf(existing?.accountId ?: accounts.firstOrNull()?.id) }
     var targetAccountId by remember(existing?.id, accounts) { mutableStateOf<String?>(null) }
     var accountMenu by remember { mutableStateOf(false) }
@@ -1314,6 +1318,20 @@ private fun TransactionEditor(
                     Text("Choose the destination to create both linked account entries. Leave it unselected to keep this side in Review.", style = MaterialTheme.typography.bodySmall)
                 }
                 OutlinedTextField(value = amount, onValueChange = { amount = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Amount (CAD)") }, singleLine = true)
+                OutlinedTextField(value = occurredAtText, onValueChange = { occurredAtText = it }, label = { Text("Date (YYYY-MM-DD)") }, singleLine = true)
+                Text("Money direction", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = direction == "OUTFLOW", onClick = { direction = "OUTFLOW" }, label = { Text("Money out") })
+                    FilterChip(selected = direction == "INFLOW", onClick = { direction = "INFLOW" }, label = { Text("Money in") })
+                }
+                Box {
+                    OutlinedButton(onClick = { statusMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Status: " + statusChoice) }
+                    DropdownMenu(expanded = statusMenu, onDismissRequest = { statusMenu = false }) {
+                        listOf("Automatic", "POSTED", "PENDING", "REVIEW").forEach { option ->
+                            DropdownMenuItem(text = { Text(option) }, onClick = { statusChoice = option; statusMenu = false })
+                        }
+                    }
+                }
                 Box {
                     OutlinedButton(onClick = { categoryMenu = true }, modifier = Modifier.fillMaxWidth()) {
                         Text("Category: " + category)
@@ -1347,8 +1365,11 @@ private fun TransactionEditor(
         confirmButton = {
             TextButton(onClick = {
                 val parsed = amount.toDoubleOrNull()
-                if (merchant.isNotBlank() && parsed != null && parsed > 0.0 && category.isNotBlank()) {
-                    onSave(merchant, (parsed * 100.0).toLong(), category, kind, rememberRule, accountId, targetAccountId)
+                val parsedDate = runCatching {
+                    LocalDate.parse(occurredAtText).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                }.getOrNull()
+                if (merchant.isNotBlank() && parsed != null && parsed > 0.0 && category.isNotBlank() && parsedDate != null) {
+                    onSave(merchant, (parsed * 100.0).toLong(), category, kind, rememberRule, accountId, targetAccountId, direction, statusChoice, parsedDate)
                 }
             }) { Text("Save") }
         },
