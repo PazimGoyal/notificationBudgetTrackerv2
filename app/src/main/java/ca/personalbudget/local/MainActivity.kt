@@ -325,7 +325,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         val closingBalance = csvClosingBalanceText.trim().replace(",", "").toDoubleOrNull()
         val canImport = preview != null && csvDateColumn != null && csvDescriptionColumn != null &&
             (csvAmountColumn != null || csvDebitColumn != null || csvCreditColumn != null) &&
-            (!selectedImportAccount.isLiability || selectedImportAccount.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0.0))
+            (selectedImportAccount?.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0.0))
         AlertDialog(
             onDismissRequest = { showImportAccountDialog = false; pendingCsvUri = null; csvPreview = null },
             title = { Text("Review CSV import") },
@@ -2069,6 +2069,43 @@ private fun HoldingEditor(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+
+@Composable
+private fun CsvColumnPicker(
+    label: String,
+    headers: List<String>,
+    selectedIndex: Int?,
+    onSelect: (Int?) -> Unit,
+    allowNone: Boolean = false
+) {
+    var expanded by remember(headers, label) { mutableStateOf(false) }
+    val selectedLabel = selectedIndex?.let { headers.getOrNull(it) } ?: if (allowNone) "Not mapped" else "Select a column"
+    Box {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("$label: $selectedLabel", maxLines = 1)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (allowNone) {
+                DropdownMenuItem(text = { Text("Not mapped") }, onClick = { onSelect(null); expanded = false })
+            }
+            headers.forEachIndexed { index, header ->
+                DropdownMenuItem(
+                    text = { Text((index + 1).toString() + ". " + header) },
+                    onClick = { onSelect(index); expanded = false }
+                )
+            }
+        }
+    }
+}
+
+private fun parseCsvPreviewAmount(value: String?): Double? {
+    if (value.isNullOrBlank()) return null
+    val cleaned = value.trim().replace("CAD", "", true).replace("USD", "", true)
+        .replace("C$", "").replace("$", "").replace(",", "")
+        .replace("(", "-").replace(")", "").trim()
+    return cleaned.toDoubleOrNull()
 }
 
 private fun convertMinorToCad(amountMinor: Long, currency: String, usdToCadRate: Double?): Long? {
