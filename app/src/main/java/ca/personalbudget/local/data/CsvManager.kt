@@ -158,7 +158,7 @@ object CsvManager {
                                 currency = currency,
                                 occurredAt = timestamp,
                                 rawText = raw,
-                                status = if (linkedAccount == null && kind in setOf("TRANSFER", "CARD_PAYMENT")) "REVIEW" else status,
+                                status = "REVIEW", // CSV imports always require explicit user approval.
                                 kind = kind,
                                 category = category,
                                 externalFingerprint = fingerprint,
