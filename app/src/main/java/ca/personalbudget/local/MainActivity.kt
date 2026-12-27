@@ -1041,10 +1041,10 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         val targetAccount = accounts.firstOrNull { it.id == selectedAccountId }
                         val accountName = if (applyAccount) targetAccount?.name ?: "Unassigned" else ""
                         val accountIdToSave = if (applyAccount) selectedAccountId else null
-                        val directionToSave = if (directionChoice == "Keep existing") matchingTransactions.firstOrNull()?.direction ?: "OUTFLOW" else directionChoice
+                        val directionToSave = if (directionChoice == "Keep existing") null else directionChoice
                         if (ids.isNotEmpty()) {
-                            if (applyAccount || directionChoice != "Keep existing") {
-                                dao.bulkUpdateTransactionDetails(ids, bulkCategory, bulkKind, newStatus, directionToSave, accountIdToSave, accountName)
+                            if (applyAccount || directionToSave != null) {
+                                dao.bulkUpdateTransactionDetails(ids, bulkCategory, bulkKind, newStatus, directionToSave, applyAccount, accountIdToSave, accountName)
                             } else {
                                 dao.updateCategoryAndKindForIds(ids, bulkCategory, bulkKind, newStatus)
                             }
