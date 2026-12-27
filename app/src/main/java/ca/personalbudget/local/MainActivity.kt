@@ -141,7 +141,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var captureDiagnosticsVersion by remember { mutableIntStateOf(0) }
     var showScreenPreview by remember { mutableStateOf(false) }
     var screenPreviewText by remember { mutableStateOf("") }
-    val bankingApps = listOf("Scotiabank" to "com.scotiabank.banking", "CIBC" to "com.cibc.android.mobi", "TD Canada" to "com.td", "Wealthsimple" to "com.wealthsimple.trade")
+    val bankingApps = listOf("Scotiabank" to "com.scotiabank.banking", "CIBC" to "com.cibc.android.mobi", "TD Canada" to "com.td", "Wealthsimple" to "com.wealthsimple.trade", "Google Wallet" to "com.google.android.apps.walletnfcrel")
     val listenerAccessGranted = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
         ?.split(":")
         ?.any { it == ComponentName(context, BankNotificationListener::class.java).flattenToString() } == true
@@ -537,68 +537,107 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
             if (selectedTab == "Settings") {
             item {
-                Text("SETTINGS", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
-                Text("Settings", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-.5).sp)
-                Text("Manage your data, accounts and app permissions.", color = Color(0xFF8B9490), fontSize = 13.sp)
+                Text("PERSONAL FINANCE  /  PREFERENCES", color=Color(0xFF7D8682), fontSize=10.sp, fontFamily=FontFamily.Monospace, letterSpacing=1.5.sp)
+                Text("Settings", color=Color(0xFFF2F4F3), fontSize=30.sp, fontWeight=FontWeight.SemiBold, letterSpacing=(-.7).sp)
+                Text("Manage your data, bank connections and app permissions.", color=Color(0xFF92979D), fontSize=13.sp)
+            }
+            item {
+                Surface(Modifier.fillMaxWidth(), color=Color(0xFF172522), shape=RoundedCornerShape(18.dp), border=androidx.compose.foundation.BorderStroke(1.dp,Color(0xFF5EEAD4).copy(alpha=.2f))) {
+                    Row(Modifier.padding(16.dp), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Surface(color=Color(0xFF5EEAD4).copy(alpha=.13f), shape=RoundedCornerShape(13.dp)) { Box(Modifier.size(44.dp),contentAlignment=androidx.compose.ui.Alignment.Center) { Icon(Icons.Filled.Settings,contentDescription=null,tint=Color(0xFF5EEAD4),modifier=Modifier.size(23.dp)) } }
+                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                            Text("Capture status",color=Color(0xFFF2F4F3),fontWeight=FontWeight.SemiBold)
+                            Text((if(listenerAccessGranted) "Notification access enabled" else "Notification access needs setup")+" · "+(if(listenerConnected) "Listener connected" else "Listener inactive"),color=Color(0xFFB6C3BE),fontSize=11.sp)
+                        }
+                        Text(if(listenerAccessGranted&&listenerConnected) "READY" else "CHECK",color=if(listenerAccessGranted&&listenerConnected) Color(0xFF5EEAD4) else Color(0xFFFFC078),fontSize=9.sp,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.Bold)
+                    }
+                }
+            }
+            item {
                 SettingsGroupLabel("DATA & BACKUP")
-
-                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF14161A)), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Backup & restore", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("A portable copy of your household finance setup, saved locally as one file.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Button(onClick = { backupExportLauncher.launch("PersonalBudget-backup.json") }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Export full backup") }
-                        OutlinedButton(onClick = { backupImportLauncher.launch(arrayOf("application/json","text/*","*/*")) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Restore from backup") }
-                        Text("Includes transactions, categories and budgets, accounts, holdings, merchant rules, monthly limit, exchange rate and selected capture apps. Restoring replaces current app data. Android permissions must be granted again after reinstall.", style = MaterialTheme.typography.bodySmall)
+                Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF14161A)),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))) {
+                    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            Surface(color=Color(0xFF5EEAD4).copy(alpha=.12f),shape=RoundedCornerShape(11.dp)) { Box(Modifier.size(38.dp),contentAlignment=androidx.compose.ui.Alignment.Center) { Icon(Icons.Filled.AccountBalanceWallet,contentDescription=null,tint=Color(0xFF5EEAD4)) } }
+                            Column { Text("Full backup",color=Color(0xFFF2F4F3),fontWeight=FontWeight.SemiBold); Text("Save or restore your complete finance setup",color=Color(0xFF92979D),fontSize=11.sp) }
+                        }
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Button(onClick={backupExportLauncher.launch("PersonalBudget-backup.json")},modifier=Modifier.weight(1f).heightIn(min=48.dp),shape=RoundedCornerShape(12.dp)){Text("Export backup")}
+                            OutlinedButton(onClick={backupImportLauncher.launch(arrayOf("application/json","text/*","*/*"))},modifier=Modifier.weight(1f).heightIn(min=48.dp),shape=RoundedCornerShape(12.dp)){Text("Restore")}
+                        }
+                        Text("Includes transactions, categories, budgets, accounts, holdings, merchant rules and preferences. Restoring replaces current app data.",color=Color(0xFF92979D),fontSize=10.sp)
                     }
                 }
-
+            }
+            item {
                 SettingsGroupLabel("IMPORT & EXPORT")
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { importLauncher.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel")) }, modifier = Modifier.weight(1f)) { Text("Import CSV") }
-                    OutlinedButton(onClick = { exportLauncher.launch("MyBudget-transactions.csv") }, modifier = Modifier.weight(1f)) { Text("Export CSV") }
-                }
-                OutlinedButton(onClick = { showBulkRenameDialog = true }, modifier = Modifier.fillMaxWidth()) { Text("Bulk find & replace transaction names") }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { editingTransaction = null; showTransactionDialog = true }, modifier = Modifier.weight(1f)) { Text("Add transaction") }
-                    OutlinedButton(onClick = { showCategoryDialog = true }, modifier = Modifier.weight(1f)) { Text("Add category") }
-                }
-                SettingsGroupLabel("PERMISSIONS & CAPTURE")
-                SettingsActionRow("Notification access", "Allow supported bank notifications to be read", onNotificationAccess)
-                Text("On-screen transaction reader", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Text("Open Scotia, TD or Wealthsimple yourself. A small Read transactions control appears over those apps. Tap it while the transaction list is visible, then return here to review the captured screen text.", style = MaterialTheme.typography.bodySmall)
-                SettingsActionRow("Accessibility permission", "Enable the manual on-screen reader", { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-                SettingsActionRow("Review captured screen", "View the latest extracted banking text", {
-                    screenPreviewText = context.getSharedPreferences("screen_reader", android.content.Context.MODE_PRIVATE)
-                        .getString("last_screen_text", "No screen has been captured yet.") ?: ""
-                    showScreenPreview = true
-                })
-                Text("Bank notification capture", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("Select only the banking apps you want this app to read. Android access alone does not select them.", style = MaterialTheme.typography.bodySmall)
-                bankingApps.forEach { (appName, packageName) ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Checkbox(
-                            checked = packageName in selectedCapturePackages,
-                            onCheckedChange = { checked ->
-                                val updated = selectedCapturePackages.toMutableSet().apply {
-                                    if (checked) add(packageName) else remove(packageName)
-                                }
-                                selectedCapturePackages = updated
-                                capturePrefs.edit().putStringSet("allowed_packages", updated).apply()
-                                captureDiagnosticsVersion++
-                            }
-                        )
-                        Text(appName, modifier = Modifier.padding(top = 12.dp))
+                Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF14161A)),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))) {
+                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        SettingsActionRow("Import transactions","Bring in a bank CSV file",{importLauncher.launch(arrayOf("text/*","application/csv","application/vnd.ms-excel"))})
+                        SettingsActionRow("Export transactions","Create a spreadsheet-compatible CSV",{exportLauncher.launch("MyBudget-transactions.csv")})
+                        SettingsActionRow("Bulk rename transactions","Find and replace merchant or description text",{showBulkRenameDialog=true})
                     }
                 }
-                Text(
-                    "Android access: " + (if (listenerAccessGranted) "Granted" else "Not granted") +
-                        " • Listener: " + (if (listenerConnected) "Connected" else "Not connected"),
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text("Latest capture event: " + lastCaptureEvent, style = MaterialTheme.typography.bodySmall)
-                if (lastCapturePackage.isNotBlank()) Text("Source package: " + lastCapturePackage, style = MaterialTheme.typography.bodySmall)
-                if (lastCaptureAt > 0L) Text("At: " + SimpleDateFormat("MMM d, h:mm a", Locale.CANADA).format(Date(lastCaptureAt)), style = MaterialTheme.typography.bodySmall)
-                SettingsActionRow("Refresh capture status", "Update Android permission and listener status", { captureDiagnosticsVersion++ })
+            }
+            item {
+                SettingsGroupLabel("QUICK ACTIONS")
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick={editingTransaction=null;showTransactionDialog=true},modifier=Modifier.weight(1f).heightIn(min=50.dp),shape=RoundedCornerShape(12.dp)){Text("+ Transaction")}
+                    OutlinedButton(onClick={showCategoryDialog=true},modifier=Modifier.weight(1f).heightIn(min=50.dp),shape=RoundedCornerShape(12.dp)){Text("+ Category")}
+                }
+            }
+            item {
+                SettingsGroupLabel("BANK CONNECTIONS & CAPTURE")
+                Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF14161A)),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))) {
+                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Text("Notification access",color=Color(0xFFF2F4F3),fontWeight=FontWeight.SemiBold)
+                        Text("Select only the apps whose transaction alerts you want this app to read.",color=Color(0xFF92979D),fontSize=11.sp)
+                        SettingsActionRow("Android notification access",if(listenerAccessGranted) "Permission granted" else "Tap to grant permission",onNotificationAccess)
+                        HorizontalDivider(color=Color.White.copy(alpha=.07f))
+                        bankingApps.forEach { (appName,packageName) ->
+                            Row(Modifier.fillMaxWidth().clickable {
+                                val updated=selectedCapturePackages.toMutableSet().apply { if(packageName in this) remove(packageName) else add(packageName) }
+                                selectedCapturePackages=updated;capturePrefs.edit().putStringSet("allowed_packages",updated).apply();captureDiagnosticsVersion++
+                            }.padding(vertical=4.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                                    Text(appName,color=Color(0xFFF2F4F3),fontSize=13.sp,fontWeight=FontWeight.Medium)
+                                    Text(if(packageName=="com.google.android.apps.walletnfcrel") "Purchase and payment alerts" else "Transaction notifications",color=Color(0xFF92979D),fontSize=10.sp)
+                                }
+                                Checkbox(checked=packageName in selectedCapturePackages,onCheckedChange={checked->
+                                    val updated=selectedCapturePackages.toMutableSet().apply { if(checked) add(packageName) else remove(packageName) }
+                                    selectedCapturePackages=updated;capturePrefs.edit().putStringSet("allowed_packages",updated).apply();captureDiagnosticsVersion++
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                SettingsGroupLabel("ON-SCREEN READER")
+                Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF14161A)),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))) {
+                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        Text("Read transactions from your banking app",color=Color(0xFFF2F4F3),fontWeight=FontWeight.SemiBold)
+                        Text("Open Scotia, TD or Wealthsimple, use the floating Read transactions control, then return here to review the extracted text.",color=Color(0xFF92979D),fontSize=11.sp)
+                        SettingsActionRow("Accessibility permission","Enable the manual on-screen reader",{context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))})
+                        SettingsActionRow("Review captured screen","View the latest extracted banking text",{
+                            screenPreviewText=context.getSharedPreferences("screen_reader",android.content.Context.MODE_PRIVATE).getString("last_screen_text","No screen has been captured yet.") ?: ""
+                            showScreenPreview=true
+                        })
+                    }
+                }
+            }
+            item {
+                SettingsGroupLabel("DIAGNOSTICS")
+                Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF14161A)),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))) {
+                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        Text("LATEST CAPTURE",color=Color(0xFF7D8682),fontSize=9.sp,fontFamily=FontFamily.Monospace,letterSpacing=1.1.sp)
+                        Text(lastCaptureEvent,color=Color(0xFFF2F4F3),fontSize=12.sp)
+                        if(lastCapturePackage.isNotBlank()) Text("Source: "+lastCapturePackage,color=Color(0xFF92979D),fontSize=10.sp)
+                        if(lastCaptureAt>0L) Text("Received: "+SimpleDateFormat("MMM d, h:mm a",Locale.CANADA).format(Date(lastCaptureAt)),color=Color(0xFF92979D),fontSize=10.sp)
+                        Text("Android access: "+(if(listenerAccessGranted) "Granted" else "Not granted")+" · Listener: "+(if(listenerConnected) "Connected" else "Not connected"),color=Color(0xFF92979D),fontSize=10.sp)
+                        SettingsActionRow("Refresh capture status","Recheck notification listener connection",{captureDiagnosticsVersion++})
+                    }
+                }
             }
             }
             if (selectedTab == "Budget") {

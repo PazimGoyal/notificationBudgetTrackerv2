@@ -42,11 +42,13 @@ class BankNotificationListener : NotificationListenerService() {
         val lines = extras.getCharSequenceArray("android.textLines")?.mapNotNull { it?.toString() }.orEmpty()
         // Scotia's "last five transactions" alert is a batch: each transaction is on its own line.
         // Prefer the richest notification field instead of flattening the whole alert into one string.
+        val isWallet = sbn.packageName == "com.google.android.apps.walletnfcrel"
+        val allText = listOf(title, big, lines.joinToString("\n"), body).filter { it.isNotBlank() }.joinToString(" ")
         val transactionText = listOf(big, lines.joinToString("\n"), body)
             .filter { it.isNotBlank() }
             .maxByOrNull { candidate -> transactionLineRegex.findAll(candidate).count() }
             .orEmpty()
-        val parsedRows = parseTransactionRows(transactionText)
+        val parsedRows = if (isWallet) parseWalletRows(allText) else parseTransactionRows(transactionText)
         if (parsedRows.isEmpty()) {
             recordEvent("Ignored: no transaction rows found in notification", sbn.packageName)
             return
@@ -108,6 +110,19 @@ class BankNotificationListener : NotificationListenerService() {
             val amount = match.groupValues[2].replace(",", "").toDoubleOrNull() ?: return@mapNotNull null
             if (description.isBlank()) null else ParsedNotificationRow(description, amount)
         }.toList()
+
+    private fun parseWalletRows(text: String): List<ParsedNotificationRow> {
+        val lower = text.lowercase(Locale.ROOT)
+        if (listOf("loyalty", "offer", "boarding pass", "transit pass", "added to wallet").any { lower.contains(it) }) return emptyList()
+        val amountMatch = Regex("(?i)(?:CAD|USD)?\\s*\\$\\s*(-?[0-9][0-9,]*\\.[0-9]{2})").find(text) ?: return emptyList()
+        val amount = amountMatch.groupValues[1].replace(",", "").toDoubleOrNull() ?: return emptyList()
+        val description = (text.substring(0, amountMatch.range.first) + " " + text.substring(amountMatch.range.last + 1))
+            .replace(Regex("(?i)google wallet|you used|purchase at|payment to|tap to pay|card ending in \\d+"), " ")
+            .replace(Regex("\\s+"), " ").trim(' ', '-', '·', ':', '.')
+        if (description.isBlank()) return emptyList()
+        val signedAmount = if (listOf("refund", "reversed", "reversal", "returned").any { lower.contains(it) }) -kotlin.math.abs(amount) else kotlin.math.abs(amount)
+        return listOf(ParsedNotificationRow(description.take(80), signedAmount))
+    }
 
     private fun capturePrefs() = getSharedPreferences("capture", MODE_PRIVATE)
 
