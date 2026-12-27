@@ -26,7 +26,8 @@ object CsvManager {
         val balanceColumn: Int? = null,
         val currencyColumn: Int? = null,
         val categoryColumn: Int? = null,
-        val typeColumn: Int? = null
+        val typeColumn: Int? = null,
+        val positiveAmountDirection: String = "OUTFLOW"
     )
 
     suspend fun readPreview(context: Context, uri: Uri): CsvPreview = withContext(Dispatchers.IO) {
@@ -113,13 +114,14 @@ object CsvManager {
                     val direction = when {
                         debit != null && debit != 0.0 -> "OUTFLOW"
                         credit != null && credit != 0.0 -> "INFLOW"
-                        generic != null && generic < 0.0 -> "INFLOW"
+                        generic != null && generic < 0.0 -> if (mapping.positiveAmountDirection == "INFLOW") "OUTFLOW" else "INFLOW"
+                        generic != null && generic > 0.0 -> mapping.positiveAmountDirection
                         else -> "OUTFLOW"
                     }
                     val explicitType = (value("kind", "type", "transaction type") ?: "").uppercase(Locale.CANADA)
                     val raw = listOfNotNull(merchant, value("notes", "memo", "raw text")).joinToString(" | ")
                     val combined = (merchant + " " + raw + " " + explicitType).uppercase(Locale.CANADA)
-                    val isCredit = (credit != null && credit != 0.0) ||
+                    val isCredit = (credit != null && credit != 0.0) || (generic != null && generic != 0.0 && direction == "INFLOW") ||
                         (explicitType.contains("INCOME") || explicitType.contains("DEPOSIT") || explicitType == "CREDIT" ||
                         listOf("PAYROLL", "SALARY", "CREDIT RECEIVED").any(combined::contains))
 
