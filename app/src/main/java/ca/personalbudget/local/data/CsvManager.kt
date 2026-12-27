@@ -54,7 +54,8 @@ object CsvManager {
         context: Context,
         uri: Uri,
         dao: TransactionDao,
-        selectedAccount: FinancialAccount?
+        selectedAccount: FinancialAccount?,
+        mapping: ImportMapping
     ): ImportResult =
         withContext(Dispatchers.IO) {
             var imported = 0
