@@ -130,6 +130,10 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var filterAccount by remember { mutableStateOf("All accounts") }
     var sortOrder by remember { mutableStateOf("Newest first") }
     var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    var bulkApplyAccount by remember { mutableStateOf(false) }
+    var bulkAccountId by remember { mutableStateOf<String?>(null) }
+    var bulkDirection by remember { mutableStateOf("Keep existing") }
+    var bulkStatus by remember { mutableStateOf("Automatic from type") }
     var showBulkRenameDialog by remember { mutableStateOf(false) }
     var showTransferMatchDialog by remember { mutableStateOf(false) }
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
@@ -971,6 +975,13 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         var bulkKind by remember { mutableStateOf("PURCHASE") }
         var bulkMenu by remember { mutableStateOf(false) }
         var bulkKindMenu by remember { mutableStateOf(false) }
+        var bulkAccountMenu by remember { mutableStateOf(false) }
+        var bulkDirectionMenu by remember { mutableStateOf(false) }
+        var bulkStatusMenu by remember { mutableStateOf(false) }
+        var applyAccount by remember { mutableStateOf(false) }
+        var selectedAccountId by remember { mutableStateOf<String?>(null) }
+        var directionChoice by remember { mutableStateOf("Keep existing") }
+        var statusChoice by remember { mutableStateOf("Automatic from type") }
         AlertDialog(
             onDismissRequest = { showBulkCategoryDialog = false },
             title = { Text("Update matching transactions") },
@@ -991,6 +1002,33 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             }
                         }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked = applyAccount, onCheckedChange = { applyAccount = it })
+                        Text("Change account for all")
+                    }
+                    if (applyAccount) {
+                        Box {
+                            OutlinedButton(onClick = { bulkAccountMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Account: " + (accounts.firstOrNull { it.id == selectedAccountId }?.name ?: "Unassigned"))
+                            }
+                            DropdownMenu(expanded = bulkAccountMenu, onDismissRequest = { bulkAccountMenu = false }) {
+                                accounts.forEach { a -> DropdownMenuItem(text = { Text(a.name) }, onClick = { selectedAccountId = a.id; bulkAccountMenu = false }) }
+                                DropdownMenuItem(text = { Text("Unassigned") }, onClick = { selectedAccountId = null; bulkAccountMenu = false })
+                            }
+                        }
+                    }
+                    Box {
+                        OutlinedButton(onClick = { bulkDirectionMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Money direction: " + directionChoice) }
+                        DropdownMenu(expanded = bulkDirectionMenu, onDismissRequest = { bulkDirectionMenu = false }) {
+                            listOf("Keep existing", "OUTFLOW", "INFLOW").forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { directionChoice = option; bulkDirectionMenu = false }) }
+                        }
+                    }
+                    Box {
+                        OutlinedButton(onClick = { bulkStatusMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Status: " + statusChoice) }
+                        DropdownMenu(expanded = bulkStatusMenu, onDismissRequest = { bulkStatusMenu = false }) {
+                            listOf("Automatic from type", "POSTED", "PENDING", "REVIEW").forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { statusChoice = option; bulkStatusMenu = false }) }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -998,8 +1036,19 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     val ids = matchingTransactions.map { it.id }
                     scope.launch {
                         dao.insertCategory(Category(bulkCategory))
-                        val newStatus = when (bulkKind) { "TRANSFER", "UNKNOWN" -> "REVIEW"; "HOLD" -> "PENDING"; else -> "POSTED" }
-                        if (ids.isNotEmpty()) dao.updateCategoryAndKindForIds(ids, bulkCategory, bulkKind, newStatus)
+                        val automaticStatus = when (bulkKind) { "TRANSFER", "CARD_PAYMENT", "UNKNOWN" -> "REVIEW"; "HOLD" -> "PENDING"; else -> "POSTED" }
+                        val newStatus = if (statusChoice == "Automatic from type") automaticStatus else statusChoice
+                        val targetAccount = accounts.firstOrNull { it.id == selectedAccountId }
+                        val accountName = if (applyAccount) targetAccount?.name ?: "Unassigned" else ""
+                        val accountIdToSave = if (applyAccount) selectedAccountId else null
+                        val directionToSave = if (directionChoice == "Keep existing") matchingTransactions.firstOrNull()?.direction ?: "OUTFLOW" else directionChoice
+                        if (ids.isNotEmpty()) {
+                            if (applyAccount || directionChoice != "Keep existing") {
+                                dao.bulkUpdateTransactionDetails(ids, bulkCategory, bulkKind, newStatus, directionToSave, accountIdToSave, accountName)
+                            } else {
+                                dao.updateCategoryAndKindForIds(ids, bulkCategory, bulkKind, newStatus)
+                            }
+                        }
                     }
                     showBulkCategoryDialog = false
                 }) { Text("Update all") }
