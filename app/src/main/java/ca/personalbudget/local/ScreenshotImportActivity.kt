@@ -44,6 +44,7 @@ class ScreenshotImportActivity : ComponentActivity() {
  @Composable private fun ImportScreen(uri: Uri?) {
   val dao = remember { BudgetDatabase.get(this).transactions() }
   var account by remember { mutableStateOf("") }
+  var accountType by remember { mutableStateOf("CHEQUING") }
   var ocrText by remember { mutableStateOf("") }
   var parsed by remember { mutableStateOf<List<ImportedBankRow>>(emptyList()) }
   var selectedRows by remember { mutableStateOf<Set<Int>>(emptySet()) }
@@ -60,7 +61,7 @@ class ScreenshotImportActivity : ComponentActivity() {
       val rows = parseBankRows(result.textBlocks.flatMap { block -> block.lines }.map { line ->
        val bounds = line.boundingBox
        BankOcrLine(line.text, bounds?.top ?: 0, bounds?.left ?: 0, bounds?.right ?: 0)
-      })
+      }, accountType)
       parsed = rows
       selectedRows = rows.indices.toSet()
       status = if (rows.isEmpty()) "Text was read, but transaction rows could not be matched confidently. Review the extracted text below." else "Review the matched transactions before importing."
@@ -74,6 +75,12 @@ class ScreenshotImportActivity : ComponentActivity() {
    Text("Import bank screenshot", style = MaterialTheme.typography.headlineSmall)
    Text(status, style = MaterialTheme.typography.bodyMedium)
    OutlinedTextField(account, { account = it }, Modifier.fillMaxWidth(), label = { Text("Account name (e.g. CIBC Chequing)") }, singleLine = true)
+   Text("ACCOUNT TYPE", style = MaterialTheme.typography.labelSmall)
+   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    FilterChip(selected = accountType == "CHEQUING", onClick = { accountType = "CHEQUING" }, label = { Text("Chequing / Savings") })
+    FilterChip(selected = accountType == "CREDIT_CARD", onClick = { accountType = "CREDIT_CARD" }, label = { Text("Credit card") })
+   }
+   Text(if (accountType == "CHEQUING") "Chequing screenshots may include a running or total balance; those figures are not transactions." else "Credit-card purchases are charges. Negative credits, refunds and payments are money received by the card.", style = MaterialTheme.typography.bodySmall)
    if (parsed.isNotEmpty()) {
     Text("Matched transactions · ${parsed.size}", style = MaterialTheme.typography.titleMedium)
     Text("Select only the rows you want to import. Uncheck any incorrect OCR matches. Running balances should not be imported as transactions.", style = MaterialTheme.typography.bodySmall)
@@ -134,7 +141,7 @@ class ScreenshotImportActivity : ComponentActivity() {
   }
  }
 
- private fun parseBankRows(input: List<BankOcrLine>): List<ImportedBankRow> {
+ private fun parseBankRows(input: List<BankOcrLine>, accountType: String): List<ImportedBankRow> {
   if (input.isEmpty()) return emptyList()
   val ordered = input.sortedWith(compareBy<BankOcrLine> { it.top }.thenBy { it.left })
   val dateRegex = Regex("(?i)^(MON|TUE|WED|THU|FRI|SAT|SUN)?\\s*(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\\s+\\d{1,2}(?:,?\\s+\\d{4})?$")
@@ -198,7 +205,17 @@ class ScreenshotImportActivity : ComponentActivity() {
    val (top, cents, rawAmount) = amount
    val inflow = type.equals("Deposit", true) || type.equals("Income", true)
    val signed = rawAmount.trim().startsWith("-")
-   val direction = if (inflow && !signed) "INFLOW" else "OUTFLOW"
+   val isCreditCard = accountType == "CREDIT_CARD"
+   val direction = when {
+    rawAmount.trim().startsWith("-") && isCreditCard -> "INFLOW"
+    rawAmount.trim().startsWith("-") -> "OUTFLOW"
+    rawAmount.trim().startsWith("+") && isCreditCard -> "OUTFLOW"
+    rawAmount.trim().startsWith("+") -> "INFLOW"
+    isCreditCard && listOf("refund", "payment", "credit", "cashback", "reversal").any { desc.contains(it, true) || type.contains(it, true) } -> "INFLOW"
+    isCreditCard -> "OUTFLOW"
+    inflow || listOf("payroll", "salary", "etransfer received", "e-transfer received", "refund", "interest", "cashback").any { desc.contains(it, true) } -> "INFLOW"
+    else -> "OUTFLOW"
+   }
    ImportedBankRow(date, type, desc, cents, direction, "$type · $desc · $rawAmount")
   }
    .distinctBy { "${it.date}|${it.description.lowercase(Locale.ROOT)}|${it.amountMinor}" }
