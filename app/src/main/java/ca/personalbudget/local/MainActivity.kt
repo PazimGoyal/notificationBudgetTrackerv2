@@ -119,6 +119,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var csvCurrencyColumn by remember { mutableStateOf<Int?>(null) }
     var csvCategoryColumn by remember { mutableStateOf<Int?>(null) }
     var csvTypeColumn by remember { mutableStateOf<Int?>(null) }
+    var csvPositiveDirection by remember { mutableStateOf("OUTFLOW") }
+    var csvDirectionMenu by remember { mutableStateOf(false) }
     var csvClosingBalanceText by remember { mutableStateOf("") }
     var editingAccount by remember { mutableStateOf<FinancialAccount?>(null) }
     val settingsPrefs = remember { context.getSharedPreferences("wealth_settings", android.content.Context.MODE_PRIVATE) }
@@ -285,6 +287,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         csvCurrencyColumn = guess("currency")
                         csvCategoryColumn = guess("category")
                         csvTypeColumn = guess("type", "kind", "transaction type")
+                        csvPositiveDirection = if (accounts.firstOrNull { it.id == importAccountId }?.type == "CREDIT_CARD") "OUTFLOW" else "INFLOW"
                     }
                     .onFailure { dialogMessage = "Could not read CSV: " + (it.message ?: "Unknown error"); showImportAccountDialog = false }
                 csvPreviewLoading = false
@@ -302,7 +305,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             val amount = amountAt(row, csvAmountColumn)
             when {
                 credit != null && credit != 0.0 -> kotlin.math.abs(credit)
-                amount != null && amount < 0.0 -> kotlin.math.abs(amount)
+                amount != null && ((amount > 0.0 && csvPositiveDirection == "INFLOW") || (amount < 0.0 && csvPositiveDirection == "OUTFLOW")) -> kotlin.math.abs(amount)
                 else -> 0.0
             }
         }
@@ -311,7 +314,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             val amount = amountAt(row, csvAmountColumn)
             when {
                 debit != null && debit != 0.0 -> kotlin.math.abs(debit)
-                amount != null && amount > 0.0 -> amount
+                amount != null && ((amount > 0.0 && csvPositiveDirection == "OUTFLOW") || (amount < 0.0 && csvPositiveDirection == "INFLOW")) -> kotlin.math.abs(amount)
                 else -> 0.0
             }
         }
@@ -362,6 +365,17 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         CsvColumnPicker("Date *", preview.headers, csvDateColumn, { csvDateColumn = it })
                         CsvColumnPicker("Description / merchant *", preview.headers, csvDescriptionColumn, { csvDescriptionColumn = it })
                         CsvColumnPicker("Amount (signed)", preview.headers, csvAmountColumn, { csvAmountColumn = it }, allowNone = true)
+                        if (csvAmountColumn != null) {
+                            Box {
+                                OutlinedButton(onClick = { csvDirectionMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Positive amount means: " + if (csvPositiveDirection == "INFLOW") "Money in / credit" else "Money out / debit")
+                                }
+                                DropdownMenu(expanded = csvDirectionMenu, onDismissRequest = { csvDirectionMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Money out / debit") }, onClick = { csvPositiveDirection = "OUTFLOW"; csvDirectionMenu = false })
+                                    DropdownMenuItem(text = { Text("Money in / credit") }, onClick = { csvPositiveDirection = "INFLOW"; csvDirectionMenu = false })
+                                }
+                            }
+                        }
                         Text("Or use separate debit / credit columns:", style = MaterialTheme.typography.bodySmall)
                         CsvColumnPicker("Debit / money out", preview.headers, csvDebitColumn, { csvDebitColumn = it }, allowNone = true)
                         CsvColumnPicker("Credit / money in", preview.headers, csvCreditColumn, { csvCreditColumn = it }, allowNone = true)
@@ -424,7 +438,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             balanceColumn = csvBalanceColumn,
                             currencyColumn = csvCurrencyColumn,
                             categoryColumn = csvCategoryColumn,
-                            typeColumn = csvTypeColumn
+                            typeColumn = csvTypeColumn,
+                            positiveAmountDirection = csvPositiveDirection
                         )
                         showImportAccountDialog = false
                         pendingCsvUri = null
