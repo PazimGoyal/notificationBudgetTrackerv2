@@ -104,6 +104,10 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var accounts by remember { mutableStateOf<List<FinancialAccount>>(emptyList()) }
     var holdings by remember { mutableStateOf<List<AssetHolding>>(emptyList()) }
     var showAccountDialog by remember { mutableStateOf(false) }
+    var pendingCsvUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showImportAccountDialog by remember { mutableStateOf(false) }
+    var importAccountId by remember { mutableStateOf<String?>(null) }
+    var importAccountMenu by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<FinancialAccount?>(null) }
     val settingsPrefs = remember { context.getSharedPreferences("wealth_settings", android.content.Context.MODE_PRIVATE) }
     var monthlyBudgetMinor by remember { mutableLongStateOf(settingsPrefs.getLong("monthly_budget_minor", 250000L)) }
@@ -244,12 +248,57 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) scope.launch {
-            runCatching { CsvManager.importTransactions(context, uri, dao) }
-                .onSuccess { dialogMessage = "CSV import complete\n\n" + it.summary() }
-                .onFailure { dialogMessage = "CSV import failed: " + (it.message ?: "Unknown error") }
+        if (uri != null) {
+            pendingCsvUri = uri
+            importAccountId = accounts.firstOrNull()?.id
+            showImportAccountDialog = true
         }
     }
+    if (showImportAccountDialog) {
+        val selectedImportAccount = accounts.firstOrNull { it.id == importAccountId }
+        AlertDialog(
+            onDismissRequest = { showImportAccountDialog = false; pendingCsvUri = null },
+            title = { Text("Choose import account") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("All transactions in this CSV will be assigned to the selected account.")
+                    Box {
+                        OutlinedButton(onClick = { importAccountMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Account: " + (selectedImportAccount?.name ?: "Unassigned"))
+                        }
+                        DropdownMenu(expanded = importAccountMenu, onDismissRequest = { importAccountMenu = false }) {
+                            accounts.forEach { account ->
+                                DropdownMenuItem(text = { Text(account.name) }, onClick = {
+                                    importAccountId = account.id
+                                    importAccountMenu = false
+                                })
+                            }
+                            DropdownMenuItem(text = { Text("Unassigned") }, onClick = {
+                                importAccountId = null
+                                importAccountMenu = false
+                            })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val uri = pendingCsvUri
+                    showImportAccountDialog = false
+                    pendingCsvUri = null
+                    if (uri != null) scope.launch {
+                        runCatching { CsvManager.importTransactions(context, uri, dao, selectedImportAccount) }
+                            .onSuccess { dialogMessage = "CSV import complete\n\n" + it.summary() }
+                            .onFailure { dialogMessage = "CSV import failed: " + (it.message ?: "Unknown error") }
+                    }
+                }) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportAccountDialog = false; pendingCsvUri = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->

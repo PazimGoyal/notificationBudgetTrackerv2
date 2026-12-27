@@ -25,7 +25,12 @@ object CsvManager {
                 if (errors.isEmpty()) "" else "\n\n" + errors.take(5).joinToString("\n")
     }
 
-    suspend fun importTransactions(context: Context, uri: Uri, dao: TransactionDao): ImportResult =
+    suspend fun importTransactions(
+        context: Context,
+        uri: Uri,
+        dao: TransactionDao,
+        selectedAccount: FinancialAccount?
+    ): ImportResult =
         withContext(Dispatchers.IO) {
             var imported = 0
             var duplicates = 0
@@ -111,8 +116,8 @@ object CsvManager {
                         else -> CategoryEngine.categorize(merchant + " " + raw, rules)
                     }
                     if (categoryNames.add(category)) dao.insertCategory(Category(category))
-                    val source = value("account", "source", "bank", "account name") ?: "CSV Import"
-                    val linkedAccount = dao.findAccountByName(source)
+                    val source = selectedAccount?.name ?: "CSV Import"
+                    val linkedAccount = selectedAccount
                     val currency = (value("currency") ?: "CAD").uppercase(Locale.CANADA)
                     val normalizedMerchant = CategoryEngine.normalize(merchant)
                     val amountMinor = (amount * 100.0).toLong()
