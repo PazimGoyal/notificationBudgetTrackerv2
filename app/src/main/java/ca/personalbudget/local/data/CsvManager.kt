@@ -27,7 +27,8 @@ object CsvManager {
         val currencyColumn: Int? = null,
         val categoryColumn: Int? = null,
         val typeColumn: Int? = null,
-        val positiveAmountDirection: String = "OUTFLOW"
+        val positiveAmountDirection: String = "OUTFLOW",
+        dateFormat: String = "AUTO"
     )
 
     suspend fun readPreview(context: Context, uri: Uri): CsvPreview = withContext(Dispatchers.IO) {
@@ -93,7 +94,7 @@ object CsvManager {
                         ?: throw IllegalArgumentException("Missing description")
                     val dateText = mapped(mapping.dateColumn)
                         ?: throw IllegalArgumentException("Missing date")
-                    val timestamp = parseDate(dateText)
+                    val timestamp = parseDate(dateText, mapping.dateFormat)
                         ?: throw IllegalArgumentException("Unrecognized date: " + dateText)
                     val debit = parseAmount(mapped(mapping.debitColumn))
                     val credit = parseAmount(mapped(mapping.creditColumn))
@@ -274,22 +275,35 @@ object CsvManager {
         return cleaned.toDoubleOrNull()
     }
 
-    private fun parseDate(value: String): Long? {
-        val patterns = listOf(
-            "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd", "MM/dd/yyyy", "M/d/yyyy",
-            "dd/MM/yyyy", "d/M/yyyy", "MMM d, yyyy", "MMMM d, yyyy", "yyyyMMdd"
-        )
-        for (pattern in patterns) {
-            try {
-                val format = SimpleDateFormat(pattern, Locale.CANADA).apply { isLenient = false }
-                format.parse(value.trim())?.let { return it.time }
-            } catch (_: Exception) { }
+    fun parseDateForPreview(value: String, dateFormat: String): Long? = parseDate(value, dateFormat)
+
+    private fun parseDate(value: String, dateFormat: String): Long? {
+        val text = value.trim()
+        val slashParts = Regex("""^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ T](\d{1,2}:\d{2}(?::\d{2})?))?$""").matchEntire(text)
+        if (slashParts != null) {
+            val first = slashParts.groupValues[1].toIntOrNull() ?: return null
+            val second = slashParts.groupValues[2].toIntOrNull() ?: return null
+            val time = slashParts.groupValues[4]
+            val pattern = when (dateFormat) {
+                "DD/MM/YYYY" -> "dd/MM/yyyy"
+                "MM/DD/YYYY" -> "MM/dd/yyyy"
+                "AUTO" -> when { first > 12 && second in 1..12 -> "dd/MM/yyyy"; second > 12 && first in 1..12 -> "MM/dd/yyyy"; else -> return null }
+                else -> return null
+            } + when { time.isBlank() -> ""; time.count { it == ':' } == 1 -> " HH:mm"; else -> " HH:mm:ss" }
+            return parseStrict(text, pattern)
         }
-        return value.trim().toLongOrNull()?.let { raw ->
-            if (raw < 10_000_000_000L) raw * 1000L else raw
+        val patterns = when (dateFormat) {
+            "YYYY-MM-DD" -> listOf("yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm")
+            "YYYYMMDD" -> listOf("yyyyMMdd")
+            else -> listOf("yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd", "MMM d, yyyy", "MMMM d, yyyy", "yyyyMMdd")
         }
+        for (pattern in patterns) parseStrict(text, pattern)?.let { return it }
+        return text.toLongOrNull()?.let { raw -> if (raw < 10_000_000_000L) raw * 1000L else raw }
     }
 
+    private fun parseStrict(value: String, pattern: String): Long? = try {
+        SimpleDateFormat(pattern, Locale.CANADA).apply { isLenient = false }.parse(value)?.time
+    } catch (_: Exception) { null }
     private fun quote(value: String): String =
         "\"" + value.replace("\"", "\"\"") + "\""
 

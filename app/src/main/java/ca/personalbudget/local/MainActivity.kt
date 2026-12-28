@@ -111,6 +111,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var csvPreview by remember { mutableStateOf<CsvManager.CsvPreview?>(null) }
     var csvPreviewLoading by remember { mutableStateOf(false) }
     var csvDateColumn by remember { mutableStateOf<Int?>(null) }
+    var csvDateFormat by remember { mutableStateOf("AUTO") }
+    var csvDateFormatMenu by remember { mutableStateOf(false) }
     var csvDescriptionColumn by remember { mutableStateOf<Int?>(null) }
     var csvAmountColumn by remember { mutableStateOf<Int?>(null) }
     var csvDebitColumn by remember { mutableStateOf<Int?>(null) }
@@ -136,6 +138,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
     var showTransactionDialog by remember { mutableStateOf(false) }
     var showCategoryDialog by remember { mutableStateOf(false) }
+    var showManageCategoryDialog by remember { mutableStateOf(false) }
     var budgetCategory by remember { mutableStateOf<Category?>(null) }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var searchText by remember { mutableStateOf("") }
@@ -270,6 +273,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             csvPreview = null
             csvPreviewLoading = true
             csvClosingBalanceText = ""
+            csvDateFormat = "AUTO"
             showImportAccountDialog = true
             scope.launch {
                 runCatching { CsvManager.readPreview(context, uri) }
@@ -318,7 +322,12 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 else -> 0.0
             }
         }
-        val previewDates = rows.mapNotNull { row -> cell(row, csvDateColumn)?.let { parseFilterDate(it, false) } }.sorted()
+        val previewDates = rows.mapNotNull { row -> cell(row, csvDateColumn)?.let { CsvManager.parseDateForPreview(it, csvDateFormat) } }.sorted()
+        val ambiguousDateRows = rows.count { row ->
+            val rawDate = cell(row, csvDateColumn)
+            rawDate != null && CsvManager.parseDateForPreview(rawDate, csvDateFormat) == null &&
+                rawDate.matches(Regex("""\d{1,2}[/-]\d{1,2}[/-]\d{4}.*"""))
+        }
         val previewDateRange = if (previewDates.isNotEmpty()) {
             SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.first())) + " → " +
                 SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.last()))
@@ -328,8 +337,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 (amountAt(row, csvAmountColumn) == null && amountAt(row, csvDebitColumn) == null && amountAt(row, csvCreditColumn) == null)
         }
         val potentialDuplicates = rows.count { row ->
-            val dateStart = cell(row, csvDateColumn)?.let { parseFilterDate(it, false) }
-            val dateEnd = cell(row, csvDateColumn)?.let { parseFilterDate(it, true) }
+            val parsedDate = cell(row, csvDateColumn)?.let { CsvManager.parseDateForPreview(it, csvDateFormat) }
+            val dateStart = parsedDate
+            val dateEnd = parsedDate?.plus(24L * 60L * 60L * 1000L - 1L)
             val merchant = cell(row, csvDescriptionColumn)
             val debit = amountAt(row, csvDebitColumn)
             val credit = amountAt(row, csvCreditColumn)
@@ -355,6 +365,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         val closingBalance = csvClosingBalanceText.trim().replace(",", "").toDoubleOrNull()
         val canImport = preview != null && csvDateColumn != null && csvDescriptionColumn != null &&
             (csvAmountColumn != null || csvDebitColumn != null || csvCreditColumn != null) &&
+            ambiguousDateRows == 0 &&
             (selectedImportAccount?.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0.0))
         AlertDialog(
             onDismissRequest = { showImportAccountDialog = false; pendingCsvUri = null; csvPreview = null },
@@ -385,6 +396,16 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         Text("2 · MAP CSV COLUMNS", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
                         Text("Choose which columns contain each value. The import will not guess after you confirm these mappings.")
                         CsvColumnPicker("Date *", preview.headers, csvDateColumn, { csvDateColumn = it })
+                        Box {
+                            OutlinedButton(onClick = { csvDateFormatMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Date format: " + if (csvDateFormat == "AUTO") "Auto (reject ambiguous dates)" else csvDateFormat)
+                            }
+                            DropdownMenu(expanded = csvDateFormatMenu, onDismissRequest = { csvDateFormatMenu = false }) {
+                                listOf("AUTO", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "YYYYMMDD").forEach { option ->
+                                    DropdownMenuItem(text = { Text(if (option == "AUTO") "Auto (reject ambiguous dates)" else option) }, onClick = { csvDateFormat = option; csvDateFormatMenu = false })
+                                }
+                            }
+                        }
                         CsvColumnPicker("Description / merchant *", preview.headers, csvDescriptionColumn, { csvDescriptionColumn = it })
                         CsvColumnPicker("Amount (signed)", preview.headers, csvAmountColumn, { csvAmountColumn = it }, allowNone = true)
                         if (csvAmountColumn != null) {
@@ -410,6 +431,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         Text("Rows found: " + rows.size + "   ·   Rows needing attention: " + invalidRows)
                         Text("Potential duplicates: " + potentialDuplicates, style = MaterialTheme.typography.bodySmall)
                         Text("Date range: " + previewDateRange, style = MaterialTheme.typography.bodySmall)
+                        if (ambiguousDateRows > 0) {
+                            Text("$ambiguousDateRows ambiguous date(s). Select DD/MM/YYYY or MM/DD/YYYY above before importing.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
+                        }
                         Text("Money in: " + moneyForCurrency((previewIn * 100).toLong(), selectedImportAccount?.currency ?: "CAD") +
                             "   ·   Money out: " + moneyForCurrency((previewOut * 100).toLong(), selectedImportAccount?.currency ?: "CAD"))
                         if (rows.isNotEmpty()) {
@@ -464,7 +488,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             currencyColumn = csvCurrencyColumn,
                             categoryColumn = csvCategoryColumn,
                             typeColumn = csvTypeColumn,
-                            positiveAmountDirection = csvPositiveDirection
+                            positiveAmountDirection = csvPositiveDirection,
+                            dateFormat = csvDateFormat
                         )
                         showImportAccountDialog = false
                         pendingCsvUri = null
@@ -907,6 +932,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     OutlinedButton(onClick={editingTransaction=null;showTransactionDialog=true},modifier=Modifier.weight(1f).heightIn(min=50.dp),shape=RoundedCornerShape(12.dp)){Text("+ Transaction")}
                     OutlinedButton(onClick={showCategoryDialog=true},modifier=Modifier.weight(1f).heightIn(min=50.dp),shape=RoundedCornerShape(12.dp)){Text("+ Category")}
                 }
+            }
+            item {
+                SettingsActionRow("Manage categories", "Rename, merge, reassign or delete categories", { showManageCategoryDialog = true })
             }
             item {
                 SettingsGroupLabel("BANK CONNECTIONS & CAPTURE")
@@ -1684,6 +1712,26 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         )
     }
 
+    if (showManageCategoryDialog) {
+        CategoryManagementDialog(
+            categories = categories,
+            transactionCounts = transactions.groupingBy { it.category }.eachCount(),
+            onRename = { source, target ->
+                scope.launch {
+                    dao.renameCategory(source, target)
+                    dialogMessage = "Category renamed. Transactions and merchant rules were moved."
+                }
+            },
+            onMoveDelete = { sources, target ->
+                scope.launch {
+                    dao.moveAndDeleteCategories(sources, target)
+                    dialogMessage = "Deleted ${sources.size} category/categories. Transactions and merchant rules were reassigned to $target."
+                }
+            },
+            onDismiss = { showManageCategoryDialog = false }
+        )
+    }
+
     if (showMonthlyBudgetDialog) {
         var budgetText by remember(monthlyBudgetMinor) { mutableStateOf((monthlyBudgetMinor / 100.0).toString()) }
         AlertDialog(
@@ -1771,6 +1819,118 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
 }
 
 
+
+@Composable
+private fun CategoryManagementDialog(
+    categories: List<Category>,
+    transactionCounts: Map<String, Int>,
+    onRename: (String, String) -> Unit,
+    onMoveDelete: (List<String>, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var target by remember { mutableStateOf("Uncategorized") }
+    var targetMenu by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf("") }
+    var confirmMove by remember { mutableStateOf(false) }
+    val selectedNames = categories.map { it.name }.filter { it in selected && !it.equals("Uncategorized", ignoreCase = true) }
+    val targetOptions = (listOf("Uncategorized") + categories.map { it.name }).distinct()
+        .filterNot { candidate -> selectedNames.any { it.equals(candidate, ignoreCase = true) } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Manage categories") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Text("Select one or more categories. Moving/deleting reassigns their transactions and merchant rules, so history is preserved.", color = Color(0xFF92979D), fontSize = 11.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { selected = categories.map { it.name }.filterNot { it.equals("Uncategorized", ignoreCase = true) }.toSet() }) { Text("Select all") }
+                    TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
+                }
+                categories.forEach { category ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable(enabled = !category.name.equals("Uncategorized", ignoreCase = true)) {
+                            selected = if (category.name in selected) selected - category.name else selected + category.name
+                        }.padding(vertical = 3.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = category.name in selected || category.name.equals("Uncategorized", ignoreCase = true),
+                            enabled = !category.name.equals("Uncategorized", ignoreCase = true),
+                            onCheckedChange = { checked ->
+                                selected = if (checked) selected + category.name else selected - category.name
+                            }
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(category.name, color = Color(0xFFF2F4F3), fontSize = 13.sp)
+                            Text("${transactionCounts[category.name] ?: 0} transactions", color = Color(0xFF92979D), fontSize = 10.sp)
+                        }
+                        if (category.monthlyBudgetMinor > 0L) {
+                            Text(moneyForCurrency(category.monthlyBudgetMinor, "CAD") + "/mo", color = Color(0xFF5EEAD4), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                }
+                HorizontalDivider(color = Color.White.copy(alpha = .08f))
+                if (selectedNames.size == 1) {
+                    Text("RENAME CATEGORY", color = Color(0xFF5EEAD4), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("New category name") },
+                        singleLine = true
+                    )
+                    TextButton(
+                        onClick = {
+                            val newName = renameText.trim()
+                            if (newName.isNotBlank()) {
+                                onRename(selectedNames.first(), newName)
+                                onDismiss()
+                            }
+                        },
+                        enabled = renameText.isNotBlank() && !renameText.trim().equals(selectedNames.first(), ignoreCase = true)
+                    ) { Text("Rename selected category") }
+                }
+                Text("MERGE / DELETE SELECTED", color = Color(0xFF5EEAD4), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                Box {
+                    OutlinedButton(onClick = { targetMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Reassign to: $target", maxLines = 1)
+                    }
+                    DropdownMenu(expanded = targetMenu, onDismissRequest = { targetMenu = false }) {
+                        targetOptions.forEach { option ->
+                            DropdownMenuItem(text = { Text(option) }, onClick = { target = option; targetMenu = false })
+                        }
+                    }
+                }
+                Text("This removes the selected category labels after moving their transactions and merchant rules to the destination. Uncategorized is kept as a safe destination. Select all to remove every other category.", color = Color(0xFF92979D), fontSize = 10.sp)
+                Button(
+                    onClick = { confirmMove = true },
+                    enabled = selectedNames.isNotEmpty() && targetOptions.isNotEmpty() && selectedNames.none { it.equals(target, ignoreCase = true) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Move & delete ${selectedNames.size} selected") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+    if (confirmMove) {
+        AlertDialog(
+            onDismissRequest = { confirmMove = false },
+            title = { Text("Confirm category deletion") },
+            text = { Text("Delete ${selectedNames.size} selected category/categories and move all their transactions and merchant rules to $target? This cannot be undone except by restoring a backup.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onMoveDelete(selectedNames, target)
+                    confirmMove = false
+                    onDismiss()
+                }) { Text("Move & delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmMove = false }) { Text("Cancel") } }
+        )
+    }
+}
 
 @Composable
 private fun SettingsGroupLabel(label: String) {
