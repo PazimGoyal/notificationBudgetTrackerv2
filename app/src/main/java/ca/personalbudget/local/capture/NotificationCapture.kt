@@ -27,7 +27,8 @@ object CaptureSources {
 
 data class NotificationRow(
     val description:String, val signedMinor:Long, val kindHint:String?=null,
-    val evidence:String="", val requiresReview:Boolean=false
+    val evidence:String="", val requiresReview:Boolean=false,
+    val currency:String?=null, val rawAlert:String=""
 ) {
     val amountMinor get()=abs(signedMinor)
     val direction get()=if(signedMinor<0)"INFLOW" else "OUTFLOW"
@@ -56,44 +57,117 @@ object NotificationCapture {
     private val receivedTransfer=Regex("(?i)\\b(?:received|deposited|credited|autodeposit(?:ed)?)\\b")
     private val genericLabel=Regex("(?i)^(?:(?:td\\s+)?myspend|new transaction|transaction alert|transaction notification|new purchase|purchase alert|purchase|transaction|debit|credit|refund|deposit|payment|spending|receipt|virtual receipt|your account|your card|td)$")
 
-    fun parse(packageName:String,title:String,body:String,big:String="",lines:List<String> = emptyList()):List<NotificationRow> {
+    // Extract money independently of wording. Currency-marked whole numbers, one/two
+    // decimal places, comma-separated amounts and currency codes on either side work.
+    // Unmarked numbers need a money label or an amount-only field; never parse dates,
+    // times, percentages, balances' account numbers or verification codes as money.
+    private val numberPattern = """(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?"""
+    private val currencyPrefix = """(?:CAD\s*\$?|USD\s*\$?|EUR\s*€?|GBP\s*£?|INR\s*₹?|C\$|US\$|CA\$|\$|€|£|₹)"""
+    private val prefixMoney = Regex("""(?i)(?<![\p{L}\d])([+-]?)\s*($currencyPrefix)\s*([+-]?)($numberPattern)(?![\d,]|\.\d|\s*%)""")
+    private val suffixMoney = Regex("""(?i)(?<![\d.,:/-])([+-]?$numberPattern)\s*(CAD|USD|EUR|GBP|INR|dollars?)\b""")
+    private val labelledMoney = Regex("""(?i)\b(?:amount|total|debited|credited|debit|credit|charged|paid|spent|deposit|withdrawal|refund|purchase|payment|transfer|received|sent)\s*(?:of\s+|for\s+|:\s*|=\s*|is\s+)?([+-]?$numberPattern)(?![\d,/:]|\.\d|\s*%)""")
+    private val unmarkedDecimal = Regex("""(?<![\p{L}\d.,:/])([+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\.[0-9]{2})(?![\d:/]|\.\d|\s*%)""")
+    private val onlyMoney = Regex("""^\s*([+-]?$numberPattern)\s*$""")
+    private val failure = Regex("""(?i)\b(?:declined|failed|cancelled|canceled|expired|not completed|not sent|not received|could not|unable to|payment due|payment request|transfer request)\b""")
+    private val nonTransaction = Regex("""(?i)\b(?:loyalty|boarding pass|transit pass|added to wallet|verification code|one.time passcode|security alert|sign.in|log.in|password|offer|cashback offer|promotion)\b""")
+    private data class Monetary(val signed:Long,val currency:String?,val range:IntRange)
+    private fun currencyOf(marker:String):String? = when(marker.uppercase(Locale.ROOT).replace(" ","").trimEnd('$','€','£','₹')) {
+        "CAD","C","CA","DOLLAR","DOLLARS"->"CAD"
+        "USD","US"->"USD"
+        "EUR"->"EUR"
+        "GBP"->"GBP"
+        "INR"->"INR"
+        else->when(marker){"€"->"EUR";"£"->"GBP";"₹"->"INR";else->null}
+    }
+    private fun money(value:String, allowUnmarked:Boolean):List<Monetary> {
+        val out=mutableListOf<Monetary>()
+        fun add(raw:String,code:String?,range:IntRange) {
+            val minor=Money.parse(raw)?.takeIf{it!=0L}?:return
+            if(out.none{it.range.first<=range.last&&range.first<=it.range.last})
+                out.add(Monetary(minor,code,range))
+        }
+        // A suffix code can explicitly specify currency even when preceded by "$".
+        suffixMoney.findAll(value).forEach{m->add(m.groupValues[1],currencyOf(m.groupValues[2]),m.range)}
+        prefixMoney.findAll(value).forEach{m->
+            add((m.groupValues[3].ifBlank{m.groupValues[1]})+m.groupValues[4],currencyOf(m.groupValues[2]),m.range)
+        }
+        if(allowUnmarked) {
+            labelledMoney.findAll(value).forEach{m->add(m.groupValues[1],null,m.range)}
+            unmarkedDecimal.findAll(value).forEach{m->add(m.groupValues[1],null,m.range)}
+            // An unlabelled integer could be an account number or verification code.
+            onlyMoney.matchEntire(value)?.takeIf{it.groupValues[1].contains('.')||it.groupValues[1].contains(',')}?.let{m->add(m.groupValues[1],null,m.range)}
+        }
+        return out.sortedBy{it.range.first}
+    }
+    private fun uniqueMoney(values:List<Monetary>):List<Monetary> =
+        values.sortedByDescending{it.currency!=null}.fold(mutableListOf<Monetary>()){acc,m->
+            if(acc.none{abs(it.signed)==abs(m.signed)&&(it.currency==m.currency||it.currency==null||m.currency==null)})acc.add(m)
+            acc
+        }
+
+    fun parse(packageName:String,title:String,body:String,big:String="",lines:List<String> = emptyList(),additionalFields:List<String> = emptyList()):List<NotificationRow> {
         val fields=listOf(big,lines.joinToString("\n"),body).filter{it.isNotBlank()}.distinct()
-        if(packageName==CaptureSources.TD_MYSPEND) {
-            // Daily digests and aggregate balance/spend messages must never become transactions.
-            if(summary.containsMatchIn(title))return emptyList()
-            val candidates=(fields+title).filter{it.isNotBlank()}.distinct()
-            val direct=candidates.mapNotNull{tdRow(title,it)}
-            // A title may hold the amount while the description is in the body, or vice versa.
+        val representations=(fields+additionalFields+title).filter{it.isNotBlank()}.distinct()
+        val context=(listOf(title)+fields+additionalFields).filter{it.isNotBlank()}.distinct().joinToString("\n")
+        if(summary.containsMatchIn(title)||nonTransaction.containsMatchIn(title)||failure.containsMatchIn(title))return emptyList()
+        // Legacy Last Five Transactions notifications are a true list, not a summary
+        // or separate representations of the same alert.
+        val batch=fields.map{legacyRows(it)}.maxByOrNull{it.size}.orEmpty()
+        val batchField=fields.firstOrNull{legacyRows(it)==batch}.orEmpty()
+        if(packageName!=CaptureSources.TD_MYSPEND&&packageName!=CaptureSources.WALLET&&(batch.size>1||batch.size==1&&Regex("(?i)\\b(?:last|recent)\\s+(?:five\\s+|5\\s+)?transactions?\\b").containsMatchIn(title))&&
+            batchField.lineSequence().filter{it.isNotBlank()}.count()==batch.size&&
+            !summary.containsMatchIn(batchField)&&!failure.containsMatchIn(batchField)&&
+            batchField.lineSequence().all{line->money(line,false).singleOrNull()?.let{it.currency in listOf(null,"CAD")}==true})return batch
+        // Skip clearly non-financial/security or aggregate alerts, not unfamiliar descriptions.
+        val primary=fields.firstOrNull().orEmpty()
+        if(nonTransaction.containsMatchIn(primary)||failure.containsMatchIn(primary)||
+            (summary.containsMatchIn(primary)&&!transactionWord.containsMatchIn(primary.replace(summaryTail,""))))return emptyList()
+        if(summary.containsMatchIn(primary.replace(summaryTail,""))&&
+            Regex("(?i)^\\s*(?:your\\s+)?(?:daily|monthly|spending|total spending|budget|available balance|account balance|balance alert)").containsMatchIn(primary))return emptyList()
+        val amounts=uniqueMoney(representations.flatMap{field->money(field,true)+field.lineSequence().filter{it!=field}.flatMap{money(it,true).asSequence()}.toList()})
+        if(amounts.isEmpty())return emptyList()
+        val raw=redact(context)
+        val transferAlert=scotiaTransfer.containsMatchIn(context)
+        if(transferAlert&&rejectedTransfer.containsMatchIn(context))return emptyList()
+        val single=amounts.singleOrNull()
+        if(single!=null&&single.currency in listOf(null,"CAD")) {
+            if(packageName==CaptureSources.SCOTIA&&transferAlert) {
+                val candidates=fields.mapNotNull{scotiaTransferRow(title,it)}+listOfNotNull(scotiaTransferRow(title,title))
+                if(candidates.isNotEmpty()&&candidates.map{it.signedMinor}.distinct().size==1&&candidates.first().amountMinor==abs(single.signed))
+                    return listOf(candidates.first().copy(currency=single.currency,rawAlert=raw))
+            }
+            if(packageName==CaptureSources.WALLET) {
+                val row=walletRow(listOf(title,primary).filter{it.isNotBlank()}.distinct().joinToString(" "))
+                if(row!=null&&row.amountMinor==abs(single.signed))return listOf(row.copy(currency=single.currency,rawAlert=raw))
+            }
+            // Try the established typed parser for every source, not just TD.
+            val direct=representations.mapNotNull{tdRow(title,it)}
             val combined=fields.filterNot{it.equals(title,true)||it.contains(title,true)&&title.isNotBlank()}
                 .mapNotNull{tdRow(title,listOf(title,it).filter{v->v.isNotBlank()}.joinToString(" "))}
-            val rows=(direct+combined).distinct()
-            if(rows.isEmpty())return emptyList()
-            // Different monetary amounts in different text representations are ambiguous.
-            if(rows.map{it.amountMinor}.distinct().size!=1)return emptyList()
-            return listOf(rows.firstOrNull{!it.requiresReview&&it.kindHint!=null} ?: rows.firstOrNull{it.kindHint!=null} ?: rows.first())
-        }
-        if(packageName==CaptureSources.SCOTIA) {
-            // Scotia sends individual Interac alerts as sentences; they are not the
-            // merchant/amount lines used by the Last Five Transactions alert.
-            val transferAlert=scotiaTransfer.containsMatchIn(title)||fields.any{scotiaTransfer.containsMatchIn(it)}
-            if(transferAlert) {
-                val candidates=fields.mapNotNull{scotiaTransferRow(title,it)}+listOfNotNull(scotiaTransferRow(title,title))
-                if(candidates.isNotEmpty()) {
-                    if(candidates.map{it.signedMinor}.distinct().size!=1)return emptyList()
-                    return listOf(candidates.first())
-                }
-                // A failed/request/aggregate transfer alert must not fall through
-                // to the generic parser. Preserve genuine legacy batches below.
-                val batch=fields.map{legacyRows(it)}.maxByOrNull{it.size}.orEmpty()
-                return if(batch.isNotEmpty()&&!scotiaTransfer.containsMatchIn(title)&&fields.none{rejectedTransfer.containsMatchIn(it)})batch else emptyList()
+            val rows=(direct+combined).distinct().filter{it.amountMinor==abs(single.signed)}
+            if(rows.isNotEmpty()&&rows.map{it.signedMinor}.distinct().size==1) {
+                val row=rows.firstOrNull{!it.requiresReview&&it.kindHint!=null} ?: rows.firstOrNull{it.kindHint!=null} ?: rows.first()
+                return listOf(row.copy(currency=single.currency,rawAlert=raw))
             }
         }
-        if(packageName==CaptureSources.WALLET) {
-            return walletRow(listOf(title,fields.firstOrNull().orEmpty()).filter{it.isNotBlank()}.distinct().joinToString(" "))?.let(::listOf).orEmpty()
+        // No known template is required. Uncertain direction, foreign-currency
+        // amounts, or multiple values are review candidates, never booked movements.
+        return amounts.map{m->
+            val reason=if(amounts.size>1)"Multiple amounts — confirm this amount" else "Unrecognized monetary alert — confirm details"
+            val description=redact(listOf(title,primary).filter{it.isNotBlank()}.distinct().joinToString(" · "))
+                .replace(Regex("\\s+")," ").take(100).ifBlank{"Monetary alert"}
+            val inflow=m.signed<0||inflowWord.containsMatchIn(context)||creditOf.containsMatchIn(context)
+            NotificationRow(description,if(inflow)-abs(m.signed)else abs(m.signed),null,reason,true,m.currency,raw)
         }
-        // Parse each field and select the richest actual batch. No multiline-regex counting bug.
-        return (fields+title).map{legacyRows(it)}.maxByOrNull{it.size}.orEmpty()
     }
+
+    // Keep original notification context for review but don't retain long account/card IDs.
+    private fun redact(value:String):String=value.replace(Regex("""(?<!\d)\d{7,}(?!\d)"""),"[redacted]").take(1200)
+
+    /** Stable alias in addition to the pre-existing receipt key. Independent of mapping,
+     * description and inferred direction, even if the notification parser changes. */
+    fun alertIdentity(packageName:String,notificationKey:String,postTime:Long,currency:String,amountMinor:Long,ordinal:Int):String =
+        "notification-alert:"+ImportReconciler.hash(listOf(packageName,notificationKey,postTime.toString(),currency.uppercase(Locale.ROOT),amountMinor.toString(),ordinal.toString()).joinToString("|"))
 
     /** Preserve old keys for other sources. MySpend replay identity does not change when the user maps an account. */
     fun receiptKey(packageName:String,notificationKey:String,postTime:Long,accountIdentity:String,description:String,signedMinor:Long,ordinal:Int):String =
@@ -125,10 +199,11 @@ object NotificationCapture {
     private fun tdRow(title:String,raw:String):NotificationRow? {
         val text=raw.replace(summaryTail,"").replace(Regex("\\s+")," ").trim()
         if(text.isEmpty()||summary.containsMatchIn(text)||Regex("(?i)\\b(?:USD|EUR|GBP|INR)\\s*\\$|US\\$").containsMatchIn(text))return null
-        val monetary=amount.findAll(text).toList()
+        val monetary=money(text,true)
         if(monetary.size!=1)return null
         val match=monetary.single()
-        val number=Money.parse(match.groupValues[1])?.takeIf{it!=0L}?:return null
+        if(match.currency !in listOf(null,"CAD"))return null
+        val number=match.signed
         val context=title+" "+text
         val before=text.substring(0,match.range.first).trim()
         val after=text.substring(match.range.last+1).trim()
@@ -144,7 +219,7 @@ object NotificationCapture {
             merchant=when {
                 leading.isNotBlank()&&!transactionWord.containsMatchIn(leading)&&!genericLabel.matches(leading)->leading
                 trailing.isNotBlank()&&!transactionWord.containsMatchIn(trailing)&&!genericLabel.matches(trailing)->trailing
-                title.isNotBlank()&&!transactionWord.containsMatchIn(title)&&!genericLabel.matches(title)&&!amount.containsMatchIn(title)->title
+                title.isNotBlank()&&!transactionWord.containsMatchIn(title)&&!genericLabel.matches(title)&&money(title,true).isEmpty()->title
                 else->null
             }
         }
