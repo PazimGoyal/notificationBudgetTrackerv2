@@ -1,0 +1,263 @@
+package ca.personalbudget.local
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import ca.personalbudget.local.data.*
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+private val mint=Color(0xFF5EEAD4)
+private val muted=Color(0xFF92979D)
+private val rose=Color(0xFFFB7185)
+private fun cad(value:Long)=moneyForCurrency(value,"CAD")
+private fun delta(value:Long)=(if(value>0)"+" else "")+cad(value)
+private fun pct(value:Double)="%.1f%%".format(Locale.CANADA,value)
+
+@Composable
+internal fun HomeEditor(current:List<String>,onDismiss:()->Unit,onSave:(List<String>)->Unit){
+    var selected by remember { mutableStateOf(HomeDashboard.normalize(current)) }
+    val byId=HomeDashboard.options.associateBy{it.id}
+    AlertDialog(onDismissRequest=onDismiss,title={Text("Customize Home")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("${selected.size} of ${HomeDashboard.options.size} cards selected. Choose as many as you want; arrows set the display order.",color=muted,fontSize=12.sp)
+            LazyColumn(Modifier.heightIn(max=440.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                item{Text("YOUR CARDS",color=mint,fontSize=10.sp,fontFamily=FontFamily.Monospace)}
+                if(selected.isEmpty())item{Text("Select cards below to build your dashboard.",color=muted,fontSize=12.sp)}
+                items(selected,key={"selected-"+it}){id->
+                    val option=byId.getValue(id)
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(checked=true,onCheckedChange={selected=selected.filterNot{it==id}})
+                        Column(Modifier.weight(1f)){
+                            Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
+                            Text(option.subtitle,color=muted,fontSize=10.sp)
+                        }
+                        IconButton(onClick={selected=HomeDashboard.move(selected,id,-1)},enabled=selected.indexOf(id)>0,modifier=Modifier.size(36.dp)){
+                            Icon(Icons.Filled.KeyboardArrowUp,"Move ${option.title} up",tint=if(selected.indexOf(id)>0)mint else muted)
+                        }
+                        IconButton(onClick={selected=HomeDashboard.move(selected,id,1)},enabled=selected.indexOf(id)<selected.lastIndex,modifier=Modifier.size(36.dp)){
+                            Icon(Icons.Filled.KeyboardArrowDown,"Move ${option.title} down",tint=if(selected.indexOf(id)<selected.lastIndex)mint else muted)
+                        }
+                    }
+                    HorizontalDivider(color=Color.White.copy(alpha=.05f))
+                }
+                item{Text("AVAILABLE CARDS",color=mint,fontSize=10.sp,fontFamily=FontFamily.Monospace,modifier=Modifier.padding(top=8.dp))}
+                items(HomeDashboard.options.filterNot{it.id in selected},key={"available-"+it.id}){option->
+                    Row(Modifier.fillMaxWidth().clickable{selected=selected+option.id},verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(checked=false,onCheckedChange={selected=selected+option.id})
+                        Column(Modifier.weight(1f)){
+                            Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
+                            Text(option.subtitle,color=muted,fontSize=10.sp)
+                        }
+                    }
+                    HorizontalDivider(color=Color.White.copy(alpha=.05f))
+                }
+            }
+            TextButton(onClick={selected=HomeDashboard.defaults}){Text("Restore default layout")}
+        }
+    },confirmButton={TextButton(onClick={onSave(selected)}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+}
+
+/** Per-dashboard immutable metrics; account and month selection are resolved once by the parent. */
+internal data class HomeCardData(
+    val month:YearMonth,val rows:List<Transaction>,val householdRows:List<Transaction>,val data:BudgetData,
+    val summary:MonthlySummary,val prior:MonthlySummary,val cardSummary:MonthlySummary,
+    val portfolio:PortfolioPresentation.Overview,val balances:Map<String,Long>,
+    val spending:List<SpendingByAccount.Row>,val usd:Double?,val inr:Double?,
+    val defaultCardLimit:Long
+)
+
+@Composable
+private fun MetricValue(value:String,subtitle:String?=null,color:Color=Color(0xFFF2F4F3)){
+    Text(value,fontSize=27.sp,fontFamily=FontFamily.Monospace,color=color,fontWeight=FontWeight.Medium)
+    if(subtitle!=null)Text(subtitle,color=muted,fontSize=11.sp)
+}
+@Composable
+private fun AmountRow(label:String,value:String,color:Color=Color(0xFFF2F4F3)){
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+        Text(label,Modifier.weight(1f),fontSize=13.sp,color=muted)
+        Text(value,fontFamily=FontFamily.Monospace,fontSize=13.sp,color=color)
+    }
+}
+@Composable
+private fun BarRows(values:List<Pair<String,Long>>,empty:String="No posted data for this period."){
+    if(values.isEmpty()){Text(empty,color=muted,fontSize=12.sp);return}
+    val max=values.maxOf{ kotlin.math.abs(it.second.toDouble()) }.coerceAtLeast(1.0)
+    values.forEach{(label,amount)->
+        AmountRow(label,cad(amount),if(amount<0)mint else Color(0xFFF2F4F3))
+        LinearProgressIndicator(progress={(kotlin.math.abs(amount.toDouble())/max).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp),color=if(amount<0)Color(0xFFB4BDB9)else mint,trackColor=Color(0xFF30363B))
+    }
+}
+@Composable
+private fun RateNotice(missing:Int){if(missing>0)Text("$missing foreign-currency entries excluded from CAD totals.",color=Color(0xFFFFD18A),fontSize=11.sp)}
+
+@Composable
+internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)->Unit,onAccount:(FinancialAccount)->Unit,onBudget:()->Unit,onPortfolio:()->Unit){
+    val title=HomeDashboard.options.firstOrNull{it.id==id}?.title ?: return
+    val posted=c.householdRows.filter{it.status=="POSTED"}
+    val expenses=posted.filter{it.kind in setOf("PURCHASE","FEE","REFUND")}
+    fun convert(tx:Transaction)=Money.cad(tx.amountMinor,tx.currency,c.usd,c.inr)
+    fun spend(tx:Transaction)=convert(tx)?.let{if(tx.kind=="REFUND")-it else it}
+    val plan=c.data.planning.plans.firstOrNull{it.month==c.month.toString()}
+    val income=c.summary.income
+    val net=c.summary.expenses
+    val today=LocalDate.now()
+    if(id=="account_spending"){
+        AccountSpendingPanel(c.spending,c.month.toString(),onTransaction);return
+    }
+    FinanceCard(title){
+        when(id){
+            "income"->{MetricValue(cad(income),c.month.toString(),mint);RateNotice(c.summary.unconverted)}
+            "expenses"->{MetricValue(cad(net),c.month.toString());RateNotice(c.summary.unconverted)}
+            "savings"->{MetricValue(cad(c.summary.savings),c.month.toString(),if(c.summary.savings>=0)mint else rose);RateNotice(c.summary.unconverted)}
+            "savings_rate"->{
+                MetricValue(if(income>0)pct(c.summary.savings.toDouble()/income*100) else "—","Income minus expenses, divided by income")
+                RateNotice(c.summary.unconverted)
+            }
+            "household_budget"->{
+                val priorPlan=c.data.planning.plans.firstOrNull{it.month==c.month.minusMonths(1).toString()}
+                val rollover=if(plan?.rollover==true&&priorPlan!=null&&priorPlan.householdLimit>0&&c.prior.unconverted==0)
+                    (priorPlan.householdLimit-c.prior.expenses.coerceAtLeast(0)).coerceAtLeast(0) else 0L
+                val limit=plan?.householdLimit?:0L
+                if(limit>0){val total=limit+rollover;MetricValue(cad(total-net),"Remaining of "+cad(total),if(total>=net)mint else rose)
+                    LinearProgressIndicator(progress={(net.toDouble()/total).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth())
+                }else Text("Monthly household limit not set.",color=muted)
+                RateNotice(c.summary.unconverted);TextButton(onClick=onBudget){Text("Open budget")}
+            }
+            "cash_flow"->{BarRows(listOf("Income" to income,"Expenses" to net));AmountRow("Net savings",cad(c.summary.savings),if(c.summary.savings>=0)mint else rose);RateNotice(c.summary.unconverted)}
+            "category_spending"->{BarRows(c.summary.categories.toList().filter{it.second!=0L}.sortedByDescending{it.second}.take(10));RateNotice(c.summary.unconverted)}
+            "merchant_spending"->{
+                val totals=expenses.groupBy{CategoryEngine.normalize(it.merchant)}.values.mapNotNull{group->
+                    val values=group.mapNotNull(::spend);if(values.isEmpty())null else group.first().merchant to values.sum()
+                }.filter{it.second!=0L}.sortedByDescending{it.second}.take(8)
+                BarRows(totals);RateNotice(expenses.count{convert(it)==null})
+            }
+            "daily_trend"->{
+                val days=if(c.month==YearMonth.from(today))today.dayOfMonth else c.month.lengthOfMonth()
+                val byDay=expenses.groupBy{StatementDates.localDay(it.occurredAt).dayOfMonth}
+                val values=(1..days).map{day->byDay[day].orEmpty().mapNotNull(::spend).sum()}
+                MetricValue(cad(values.sum()),"Daily net expenses · ${c.month}")
+                if(values.size>=2&&values.any{it!=0L}){
+                    MiniLedgerLine(values,mint,Modifier.fillMaxWidth().height(70.dp))
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("Day 1",color=muted,fontSize=10.sp);Text("Day $days",color=muted,fontSize=10.sp)}
+                }else Text("Not enough posted expense data for a trend.",color=muted,fontSize=11.sp)
+                RateNotice(expenses.count{convert(it)==null})
+            }
+            "monthly_comparison"->{Text("${c.month} vs ${c.month.minusMonths(1)}",color=muted,fontSize=11.sp);AmountRow("Income",delta(income-c.prior.income));AmountRow("Expenses",delta(net-c.prior.expenses));AmountRow("Savings",delta(c.summary.savings-c.prior.savings));RateNotice(c.summary.unconverted+c.prior.unconverted)}
+            "largest_expenses"->{
+                val top=expenses.filter{it.kind!="REFUND"}.mapNotNull{tx->convert(tx)?.let{tx to it}}.sortedByDescending{it.second}.take(5)
+                if(top.isEmpty())Text("No posted purchases or fees.",color=muted,fontSize=12.sp)
+                top.forEach{(tx,amount)->Column(Modifier.fillMaxWidth().clickable{onTransaction(tx)}.padding(vertical=4.dp)){AmountRow(tx.merchant,cad(amount));Text(StatementDates.localDay(tx.occurredAt).toString(),color=muted,fontSize=10.sp)}}
+                RateNotice(expenses.count{convert(it)==null})
+            }
+            "assets_debt"->{AmountRow("Assets",cad(c.portfolio.assets),mint);AmountRow("Debt",cad(c.portfolio.liabilities),rose);AmountRow("Net worth",cad(c.portfolio.assets-c.portfolio.liabilities));if(c.portfolio.missingRates)Text("Some balances excluded: missing FX rate.",color=muted,fontSize=11.sp)}
+            "liquid_balances"->{
+                val cash=c.portfolio.accounts.filter{it.account.type in setOf("CHEQUING","SAVINGS","CASH")}
+                val converted=cash.map{Money.cad(c.balances[it.account.id]?:it.account.balanceMinor,it.account.currency,c.usd,c.inr)}
+                MetricValue(cad(converted.filterNotNull().sum()),"Current cash, chequing and savings")
+                cash.take(8).forEach{v->AmountRow(v.account.name,moneyForCurrency(c.balances[v.account.id]?:v.account.balanceMinor,v.account.currency))}
+                RateNotice(converted.count{it==null})
+            }
+            "investments"->{
+                val value=c.portfolio.allocation.firstOrNull{it.label=="Investments"}?.value?:0L
+                MetricValue(cad(value),"Current reported values and confirmed cash movements")
+                c.portfolio.accounts.filter{it.account.type=="INVESTMENT"}.forEach{v->AmountRow(v.account.name,moneyForCurrency(v.value,v.currency))}
+                if(c.portfolio.missingRates)Text("Some portfolio amounts may be excluded from CAD totals.",color=muted,fontSize=11.sp)
+                TextButton(onClick=onPortfolio){Text("Open Portfolio")}
+            }
+            "investment_funding"->{
+                val tracked=c.data.accounts.filter{it.valueTracked&&InvestmentTracking.validAccount(it)}
+                if(tracked.isEmpty())Text("Enable total-value tracking in an investment account.",color=muted,fontSize=12.sp)
+                tracked.forEach{a->
+                    val s=InvestmentTracking.summarize(a,c.data.transactions)
+                    Text(a.name,fontWeight=FontWeight.Medium,fontSize=13.sp)
+                    AmountRow("Net contributed",moneyForCurrency(s.netContributions,a.currency))
+                    AmountRow("Estimated gain / loss",moneyForCurrency(s.gain,a.currency),if(s.gain>=0)mint else rose)
+                }
+                TextButton(onClick=onPortfolio){Text("Open Portfolio")}
+            }
+            "account_balances","card_balances"->{
+                val list=c.portfolio.accounts.filter{!it.account.archived&&(id!="card_balances"||it.account.type=="CREDIT_CARD")}
+                if(list.isEmpty())Text("No matching accounts yet.",color=muted,fontSize=12.sp)
+                list.forEach{v->Column(Modifier.fillMaxWidth().clickable{onAccount(v.account)}.padding(vertical=3.dp)){
+                    AmountRow(v.account.name,moneyForCurrency(v.value,v.currency),if(v.account.isLiability)rose else Color(0xFFF2F4F3))
+                    if(v.partial)Text("Partial · missing FX rate",color=muted,fontSize=10.sp)
+                }}
+            }
+            "bills"->{
+                val bills=c.data.planning.bills.flatMap{b->FinancePlanning.dueDates(b,c.month.atEndOfMonth(),c.month.atDay(1)).map{b to it}}
+                    .filter{(bill,day)->bill.lastPaidDue.isBlank()||day>LocalDate.parse(bill.lastPaidDue)}.sortedBy{it.second}
+                val conversions=bills.map{(b,_)->Money.cad(b.amount,b.currency,c.usd,c.inr)}
+                MetricValue(cad(conversions.filterNotNull().sum()),"Unconfirmed bills · ${c.month}")
+                bills.take(6).forEach{(bill,day)->AmountRow(bill.name+" · "+day.dayOfMonth,moneyForCurrency(bill.amount,bill.currency))}
+                RateNotice(conversions.count{it==null})
+            }
+            "goals"->{
+                if(c.data.planning.goals.isEmpty())Text("No savings goals yet.",color=muted,fontSize=12.sp)
+                c.data.planning.goals.take(6).forEach{goal->
+                    val saved=FinancePlanning.goalSaved(goal,c.data.accounts,c.balances,c.usd,c.inr)
+                    AmountRow(goal.name,if(saved==null)"—" else cad(saved)+" / "+cad(goal.target))
+                    if(saved!=null&&goal.target>0)LinearProgressIndicator(progress={(saved.toDouble()/goal.target).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp))
+                }
+            }
+            "recurring"->{
+                val list=BudgetAnalytics.recurring(InvestmentTracking.householdRows(c.data.transactions,c.data.accounts)).take(6)
+                if(list.isEmpty())Text("No repeated merchants detected yet.",color=muted,fontSize=12.sp)
+                list.forEach{m->AmountRow(m.merchant,moneyForCurrency(m.averageMinor,m.currency));Text("${m.count} payments · ${m.months} months",fontSize=10.sp,color=muted)}
+            }
+            "worth_history"->{
+                val history=c.data.planning.worth.sortedBy{it.day}.takeLast(30)
+                if(history.size>=2){
+                    MetricValue(cad(history.last().netWorth),"Change "+delta(history.last().netWorth-history.first().netWorth))
+                    MiniLedgerLine(history.map{it.netWorth},mint,Modifier.fillMaxWidth().height(64.dp))
+                    Text("${history.first().day} to ${history.last().day}",color=muted,fontSize=11.sp)
+                }else Text("Save at least two daily snapshots in Portfolio to see a real trend.",color=muted,fontSize=12.sp)
+                TextButton(onClick=onPortfolio){Text("Open Portfolio")}
+            }
+            "activity_review"->{AmountRow("Posted",c.rows.count{it.status=="POSTED"}.toString());AmountRow("Pending",c.rows.count{it.status=="PENDING"}.toString());AmountRow("Review",c.rows.count{it.status=="REVIEW"}.toString());AmountRow("Possible duplicates",c.rows.count{it.status=="DUPLICATE_REVIEW"}.toString())}
+            "refunds"->{
+                val gross=expenses.filter{it.kind!="REFUND"}.mapNotNull(::convert).sum()
+                val refunds=expenses.filter{it.kind=="REFUND"}.mapNotNull(::convert).sum()
+                AmountRow("Purchases and fees",cad(gross));AmountRow("Refunds",cad(refunds),mint);AmountRow("Net expenses",cad(gross-refunds));RateNotice(expenses.count{convert(it)==null})
+            }
+            "income_sources"->{
+                val entries=posted.filter{it.kind=="INCOME"}
+                BarRows(entries.groupBy{CategoryEngine.normalize(it.merchant)}.values.mapNotNull{group->
+                    val values=group.mapNotNull(::convert);if(values.isEmpty())null else group.first().merchant to values.sum()
+                }.sortedByDescending{it.second}.take(8));RateNotice(entries.count{convert(it)==null})
+            }
+            "category_limits"->{
+                val limits=c.data.categories.map{cat->cat.name to (c.data.planning.limits.firstOrNull{it.month==c.month.toString()&&it.category==cat.name}?.amount?:cat.monthlyBudgetMinor)}
+                    .filter{it.second>0}.sortedByDescending{it.second}
+                if(limits.isEmpty())Text("No category limits set.",color=muted,fontSize=12.sp)
+                limits.take(8).forEach{(name,limit)->
+                    val actual=c.summary.categories[name]?:0L
+                    AmountRow(name,cad(actual)+" / "+cad(limit),if(actual>limit)rose else Color(0xFFF2F4F3))
+                    LinearProgressIndicator(progress={(actual.toDouble()/limit).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp),color=if(actual>limit)rose else mint)
+                }
+                TextButton(onClick=onBudget){Text("Open budget")}
+            }
+            "spending_pace"->{
+                val days=if(c.month==YearMonth.from(today))today.dayOfMonth else c.month.lengthOfMonth()
+                MetricValue(cad(net/days),"Average net expenses per day")
+                if(c.month==YearMonth.from(today))AmountRow("Projected month total",cad(BudgetAnalytics.spendingProjection(net,today)))
+                RateNotice(c.summary.unconverted)
+            }
+        }
+    }
+}

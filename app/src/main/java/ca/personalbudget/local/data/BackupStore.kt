@@ -35,7 +35,7 @@ object BackupStore {
             "oldStatus" to e.oldStatus,"oldDirection" to e.oldDirection,"oldDate" to e.oldDate,"oldAccountId" to e.oldAccountId,
             "oldSource" to e.oldSource,"oldConfirmed" to e.oldConfirmed,"afterSignature" to e.afterSignature,"undoneAt" to e.undoneAt))}})
         val prefs=context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE)
-        root.put("settings",item("monthly_budget_minor" to prefs.getLong("monthly_budget_minor",250000L),"usd_to_cad_rate" to prefs.getString("usd_to_cad_rate",null),"inr_to_cad_rate" to prefs.getString("inr_to_cad_rate",null)))
+        root.put("settings",item("monthly_budget_minor" to prefs.getLong("monthly_budget_minor",250000L),"usd_to_cad_rate" to prefs.getString("usd_to_cad_rate",null),"inr_to_cad_rate" to prefs.getString("inr_to_cad_rate",null),"home_card_order" to prefs.getString("home_card_order",null)))
         root.put("csvProfiles",JSONObject().apply { prefs.all.filter { (k,v) -> k.startsWith("csv_profile_") || k.startsWith("csv_date_") || k.startsWith("csv_direction_") }.forEach { (k,v) -> if(v is String) put(k,v) } })
         val capture=context.getSharedPreferences("capture",Context.MODE_PRIVATE)
         root.put("capture",item("allowed_packages" to JSONArray(capture.getStringSet("allowed_packages",emptySet<String>())?.toList() ?: emptyList<String>())))
@@ -111,7 +111,7 @@ object BackupStore {
             PlanningBackup.replace(BudgetDatabase.get(context).planning(),planning)
             dao.restoreManualEdits(edits)
         }
-        root.optJSONObject("settings")?.let { p -> context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE).edit().putLong("monthly_budget_minor",p.n("monthly_budget_minor",250000L)).apply { if(p.isNull("usd_to_cad_rate")) remove("usd_to_cad_rate") else putString("usd_to_cad_rate",p.s("usd_to_cad_rate")); if(p.isNull("inr_to_cad_rate")) remove("inr_to_cad_rate") else putString("inr_to_cad_rate",p.s("inr_to_cad_rate")) }.apply() }
+        root.optJSONObject("settings")?.let { p -> context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE).edit().putLong("monthly_budget_minor",p.n("monthly_budget_minor",250000L)).apply { if(p.isNull("usd_to_cad_rate")) remove("usd_to_cad_rate") else putString("usd_to_cad_rate",p.s("usd_to_cad_rate")); if(p.isNull("inr_to_cad_rate")) remove("inr_to_cad_rate") else putString("inr_to_cad_rate",p.s("inr_to_cad_rate")); if(p.has("home_card_order")) { if(p.isNull("home_card_order")) remove("home_card_order") else putString("home_card_order",HomeDashboard.load(p.s("home_card_order")).joinToString(",")) } }.apply() }
         val profiles=context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE)
         val edit=profiles.edit()
         profiles.all.keys.filter{it.startsWith("csv_profile_")||it.startsWith("csv_date_")||it.startsWith("csv_direction_")}.forEach{edit.remove(it)}
