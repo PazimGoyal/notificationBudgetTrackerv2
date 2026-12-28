@@ -265,9 +265,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
     var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
     var captureDiagnosticsVersion by remember { mutableIntStateOf(0) }
+    DisposableEffect(capturePrefs) {
+        val observer=android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
+            if(key=="last_event"||key=="last_event_at"||key=="listener_connected")captureDiagnosticsVersion++
+        }
+        capturePrefs.registerOnSharedPreferenceChangeListener(observer)
+        onDispose{capturePrefs.unregisterOnSharedPreferenceChangeListener(observer)}
+    }
     var showScreenPreview by remember { mutableStateOf(false) }
     var screenPreviewText by remember { mutableStateOf("") }
-    val bankingApps = listOf("Scotiabank" to "com.scotiabank.banking", "CIBC" to "com.cibc.android.mobi", "TD Canada" to "com.td", "Wealthsimple" to "com.wealthsimple.trade", "Google Wallet" to "com.google.android.apps.walletnfcrel")
+    val bankingApps = ca.personalbudget.local.capture.CaptureSources.options
     val listenerAccessGranted = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
         ?.split(":")
         ?.any { it == ComponentName(context, BankNotificationListener::class.java).flattenToString() } == true
@@ -1219,7 +1226,11 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             }.padding(vertical=4.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                                     Text(appName,color=Color(0xFFF2F4F3),fontSize=13.sp,fontWeight=FontWeight.Medium)
-                                    Text(if(packageName=="com.google.android.apps.walletnfcrel") "Purchase and payment alerts" else "Transaction notifications",color=Color(0xFF92979D),fontSize=10.sp)
+                                    Text(when(packageName){
+                                        ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND->"MySpend companion-app purchase notifications"
+                                        ca.personalbudget.local.capture.CaptureSources.WALLET->"Purchase and payment alerts"
+                                        else->"Transaction notifications"
+                                    },color=Color(0xFF92979D),fontSize=10.sp)
                                 }
                                 Checkbox(checked=packageName in selectedCapturePackages,onCheckedChange={checked->
                                     val updated=selectedCapturePackages.toMutableSet().apply { if(checked) add(packageName) else remove(packageName) }
@@ -1234,7 +1245,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                         Text("Capture account: " + (accounts.firstOrNull { it.id == mappedId }?.name ?: "Unassigned / Review"), fontSize = 11.sp)
                                     }
                                     DropdownMenu(expanded = accountMenu,onDismissRequest = { accountMenu = false }) {
-                                        accounts.forEach { account -> DropdownMenuItem(text = { Text(account.name + " · " + account.currency) }, onClick = {
+                                        accounts.filter{!it.archived&&(packageName!=ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND||it.currency.equals("CAD",true))}.forEach { account -> DropdownMenuItem(text = { Text(account.name + " · " + account.currency) }, onClick = {
                                             mappedId = account.id; capturePrefs.edit().putString("account_id_" + packageName,account.id).apply(); accountMenu = false
                                         }) }
                                         DropdownMenuItem(text = { Text("Unassigned / Review") }, onClick = {
@@ -1242,6 +1253,21 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                         })
                                     }
                                 }
+                                if(packageName in setOf(ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND,ca.personalbudget.local.capture.CaptureSources.SCOTIA)) {
+                                    Text("Select an account only if these alerts are for that account. If the source tracks several accounts, leave it unassigned and review.",color=Color(0xFF92979D),fontSize=10.sp)
+                                    TextButton(onClick={
+                                        val count=BankNotificationListener.replayActive(packageName)
+                                        dialogMessage=when(count){
+                                            null->"Notification listener not connected. Check Android notification access."
+                                            0->"No active $appName notifications. New alerts will be captured as they arrive."
+                                            else->"Rechecking $count active $appName notifications. See Diagnostics for the result."
+                                        }
+                                    }){Text("Recheck active $appName alerts")}
+                                }
+                                val sourceEvent=remember(captureDiagnosticsVersion,packageName){capturePrefs.getString("source_event_"+packageName,null)}
+                                val sourceAt=remember(captureDiagnosticsVersion,packageName){capturePrefs.getLong("source_at_"+packageName,0L)}
+                                Text(sourceEvent?:"No alerts seen from this source yet",color=Color(0xFF92979D),fontSize=10.sp)
+                                if(sourceAt>0L)Text(SimpleDateFormat("MMM d, h:mm a",Locale.CANADA).format(Date(sourceAt)),color=Color(0xFF92979D),fontSize=10.sp)
                             }
                         }
                     }
