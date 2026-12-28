@@ -323,6 +323,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             }
         }
         val previewDates = rows.mapNotNull { row -> cell(row, csvDateColumn)?.let { CsvManager.parseDateForPreview(it, csvDateFormat) } }.sorted()
+        val ambiguousDateRows = rows.count { row ->
+            val rawDate = cell(row, csvDateColumn)
+            rawDate != null && CsvManager.parseDateForPreview(rawDate, csvDateFormat) == null &&
+                rawDate.matches(Regex("""\d{1,2}[/-]\d{1,2}[/-]\d{4}.*"""))
+        }
         val previewDateRange = if (previewDates.isNotEmpty()) {
             SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.first())) + " → " +
                 SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.last()))
@@ -360,6 +365,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         val closingBalance = csvClosingBalanceText.trim().replace(",", "").toDoubleOrNull()
         val canImport = preview != null && csvDateColumn != null && csvDescriptionColumn != null &&
             (csvAmountColumn != null || csvDebitColumn != null || csvCreditColumn != null) &&
+            ambiguousDateRows == 0 &&
             (selectedImportAccount?.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0.0))
         AlertDialog(
             onDismissRequest = { showImportAccountDialog = false; pendingCsvUri = null; csvPreview = null },
@@ -425,6 +431,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         Text("Rows found: " + rows.size + "   ·   Rows needing attention: " + invalidRows)
                         Text("Potential duplicates: " + potentialDuplicates, style = MaterialTheme.typography.bodySmall)
                         Text("Date range: " + previewDateRange, style = MaterialTheme.typography.bodySmall)
+                        if (ambiguousDateRows > 0) {
+                            Text("$ambiguousDateRows ambiguous date(s). Select DD/MM/YYYY or MM/DD/YYYY above before importing.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
+                        }
                         Text("Money in: " + moneyForCurrency((previewIn * 100).toLong(), selectedImportAccount?.currency ?: "CAD") +
                             "   ·   Money out: " + moneyForCurrency((previewOut * 100).toLong(), selectedImportAccount?.currency ?: "CAD"))
                         if (rows.isNotEmpty()) {
