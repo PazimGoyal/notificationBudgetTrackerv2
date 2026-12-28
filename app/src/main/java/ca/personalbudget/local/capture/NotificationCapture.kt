@@ -9,11 +9,12 @@ import kotlin.math.abs
 
 /** The notification allow-list is explicit. TD Canada and TD MySpend are different Android apps. */
 object CaptureSources {
+    const val SCOTIA = "com.scotiabank.banking"
     const val TD_CANADA = "com.td"
     const val TD_MYSPEND = "com.td.myspend"
     const val WALLET = "com.google.android.apps.walletnfcrel"
     val options = listOf(
-        "Scotiabank" to "com.scotiabank.banking",
+        "Scotiabank" to SCOTIA,
         "CIBC" to "com.cibc.android.mobi",
         "TD Canada" to TD_CANADA,
         "TD MySpend" to TD_MYSPEND,
@@ -46,6 +47,13 @@ object NotificationCapture {
     private val inflowWord=Regex("(?i)\\b(received|credited|deposit(?:ed)?|refund(?:ed)?|reversed|reversal|returned|transfer from)\\b")
     private val holdWord=Regex("(?i)\\b(pre[- ]?authori[sz](?:ation|ed)|authori[sz]ation|temporary hold|pending hold)\\b")
     private val accountTail=Regex("(?i)\\s+(?:on|using|from|to)\\s+(?:your\\s+)?(?:TD\\s+)?(?:chequing|checking|savings|credit card|debit card|bank account|account ending|account\\s+\\*+|visa|mastercard)\\b.*$")
+    private val tdTransferDescriptor=Regex("(?i)^(?:E[- ]?TFR|E[- ]?TRANSFER|INTERAC(?:\\s+E[- ]?TRANSFER)?)\\b")
+    private val creditOf=Regex("(?i)\\bcredit\\s+of\\b|\\b(?:credit|deposited|received)\\s*:")
+    private val debitOf=Regex("(?i)\\bdebit\\s+of\\b|\\b(?:debit|withdrawal|sent)\\s*:")
+    private val scotiaTransfer=Regex("(?i)\\binterac\\s+e[- ]?transfer\\b")
+    private val rejectedTransfer=Regex("(?i)\\b(?:cancelled|canceled|expired|failed|declined|request(?:ed)?|not sent|not received|could not|unable to|pending|scheduled)\\b")
+    private val sentTransfer=Regex("(?i)\\b(?:sent|debited|withdrawn)\\b")
+    private val receivedTransfer=Regex("(?i)\\b(?:received|deposited|credited|autodeposit(?:ed)?)\\b")
     private val genericLabel=Regex("(?i)^(?:(?:td\\s+)?myspend|new transaction|transaction alert|transaction notification|new purchase|purchase alert|purchase|transaction|debit|credit|refund|deposit|payment|spending|receipt|virtual receipt|your account|your card|td)$")
 
     fun parse(packageName:String,title:String,body:String,big:String="",lines:List<String> = emptyList()):List<NotificationRow> {
@@ -63,6 +71,22 @@ object NotificationCapture {
             // Different monetary amounts in different text representations are ambiguous.
             if(rows.map{it.amountMinor}.distinct().size!=1)return emptyList()
             return listOf(rows.firstOrNull{!it.requiresReview&&it.kindHint!=null} ?: rows.firstOrNull{it.kindHint!=null} ?: rows.first())
+        }
+        if(packageName==CaptureSources.SCOTIA) {
+            // Scotia sends individual Interac alerts as sentences; they are not the
+            // merchant/amount lines used by the Last Five Transactions alert.
+            val transferAlert=scotiaTransfer.containsMatchIn(title)||fields.any{scotiaTransfer.containsMatchIn(it)}
+            if(transferAlert) {
+                val candidates=fields.mapNotNull{scotiaTransferRow(title,it)}+listOfNotNull(scotiaTransferRow(title,title))
+                if(candidates.isNotEmpty()) {
+                    if(candidates.map{it.signedMinor}.distinct().size!=1)return emptyList()
+                    return listOf(candidates.first())
+                }
+                // A failed/request/aggregate transfer alert must not fall through
+                // to the generic parser. Preserve genuine legacy batches below.
+                val batch=fields.map{legacyRows(it)}.maxByOrNull{it.size}.orEmpty()
+                return if(batch.isNotEmpty()&&!scotiaTransfer.containsMatchIn(title)&&fields.none{rejectedTransfer.containsMatchIn(it)})batch else emptyList()
+            }
         }
         if(packageName==CaptureSources.WALLET) {
             return walletRow(listOf(title,fields.firstOrNull().orEmpty()).filter{it.isNotBlank()}.distinct().joinToString(" "))?.let(::listOf).orEmpty()
@@ -82,6 +106,21 @@ object NotificationCapture {
         val valueMinor=Money.parse(match.groupValues[2])?:return@mapNotNull null
         if(valueMinor==0L||merchant.isBlank())null else NotificationRow(merchant,valueMinor)
     }.toList()
+
+    private fun scotiaTransferRow(title:String,raw:String):NotificationRow? {
+        // Strip fraud-advice footer; keep only the event itself, never account numbers.
+        val text=raw.split(Regex("(?i)\\s*if\\s+you\\s+didn['’]?t\\s+do\\s+this")).first()
+        val context=title+" "+text
+        if(!scotiaTransfer.containsMatchIn(context)||rejectedTransfer.containsMatchIn(context)||summary.containsMatchIn(title))return null
+        val amounts=amount.findAll(text).toList()
+        if(amounts.size!=1)return null
+        val magnitude=Money.parse(amounts.single().groupValues[1])?.let(::abs)?.takeIf{it>0}?:return null
+        val sent=sentTransfer.containsMatchIn(context)
+        val received=receivedTransfer.containsMatchIn(context)
+        if(sent==received)return null
+        return NotificationRow("Interac e-Transfer",if(received)-magnitude else magnitude,"TRANSFER",
+            if(received)"Interac e-Transfer received" else "Interac e-Transfer sent",true)
+    }
 
     private fun tdRow(title:String,raw:String):NotificationRow? {
         val text=raw.replace(summaryTail,"").replace(Regex("\\s+")," ").trim()
@@ -116,8 +155,12 @@ object NotificationCapture {
         // A merchant can contain terms such as "Deposit", "Transfer" or "Refund".
         // Infer the event type from the notification wording, not the merchant name.
         val eventContext=context.replace(Regex(Regex.escape(cleaned),RegexOption.IGNORE_CASE)," ")
+        val credited=creditOf.containsMatchIn(eventContext)||inflowWord.containsMatchIn(eventContext)
+        val debited=debitOf.containsMatchIn(eventContext)||sentTransfer.containsMatchIn(eventContext)||purchaseWord.containsMatchIn(eventContext)
+        val taggedTransfer=tdTransferDescriptor.containsMatchIn(cleaned)
         val hint=when {
             holdWord.containsMatchIn(eventContext)->"HOLD"
+            taggedTransfer -> if(credited!=debited)"TRANSFER" else null
             transferWord.containsMatchIn(eventContext)->"TRANSFER"
             refundWord.containsMatchIn(eventContext)->"REFUND"
             incomeWord.containsMatchIn(eventContext)->"INCOME"
@@ -127,7 +170,8 @@ object NotificationCapture {
         val signed=when {
             hint in setOf("REFUND","INCOME")->-abs(number)
             hint=="PURCHASE"||hint=="HOLD"->abs(number)
-            inflowWord.containsMatchIn(eventContext)->-abs(number)
+            credited&&!debited->-abs(number)
+            debited&&!credited->abs(number)
             else->number
         }
         // For an amount-only or untyped native alert, preserve it for review instead of guessing.

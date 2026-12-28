@@ -79,7 +79,8 @@ class BankNotificationListener : NotificationListenerService() {
             runCatching {
                 val dao = BudgetDatabase.get(applicationContext).transactions()
                 val matchedAccount = (accountId?.let { dao.accountById(it) } ?: if(sbn.packageName!=CaptureSources.TD_MYSPEND)dao.findAccountByName(label)else null)
-                    ?.takeUnless { it.archived || (sbn.packageName==CaptureSources.TD_MYSPEND&&!it.currency.equals("CAD",true)) }
+                    ?.takeUnless { it.archived || (sbn.packageName==CaptureSources.TD_MYSPEND&&!it.currency.equals("CAD",true)) ||
+                        (it.type=="CREDIT_CARD"&&parsedRows.any{row->row.kindHint=="TRANSFER"&&(row.description.contains("E-Transfer",true)||row.description.startsWith("E-TFR",true))}) }
                 val account = matchedAccount?.name ?: label
                 val merchantRules = dao.getMerchantRules()
                 var inserted = 0

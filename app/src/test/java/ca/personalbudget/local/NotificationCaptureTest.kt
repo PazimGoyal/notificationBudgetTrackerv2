@@ -3,6 +3,10 @@ package ca.personalbudget.local
 import ca.personalbudget.local.capture.CaptureSources
 import ca.personalbudget.local.capture.NotificationCapture
 import ca.personalbudget.local.reconcile.ImportReconciler
+import ca.personalbudget.local.reconcile.TransactionMatcher
+import ca.personalbudget.local.data.Transaction
+import ca.personalbudget.local.data.BudgetAnalytics
+import ca.personalbudget.local.data.StatementDates
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -94,6 +98,51 @@ class NotificationCaptureTest {
             lines=listOf("SAMPLE STORE \$3.00","OTHER STORE \$5.25","OTHER STORE \$-1.00"))
         assertEquals(listOf(300L,525L,-100L),rows.map{it.signedMinor})
         assertEquals(1,NotificationCapture.parse(CaptureSources.WALLET,"Google Wallet","Purchase at SAMPLE STORE \$4.20").size)
+    }
+
+    @Test fun actualMySpendCreditAndScotiaSentAlertsFormOppositeTransferLegs() {
+        // User-provided notification templates, with the masked reference/account
+        // identifiers replaced by synthetic placeholders.
+        val td=single("TD MySpend","Credit of \$1,000.00 from E-TFR ***ABC EPAY")
+        val scotia=NotificationCapture.parse(CaptureSources.SCOTIA,"Interac e-Transfer sent",
+            "An Interac e-Transfer for \$1,000.00 was sent using account *****00*0000 at 12:55 pm ET. If you didn't do this, call the bank.").single()
+        assertEquals(100000L,td.amountMinor)
+        assertEquals(100000L,scotia.amountMinor)
+        assertEquals("INFLOW",td.direction)
+        assertEquals("OUTFLOW",scotia.direction)
+        assertEquals("E-TFR ***ABC EPAY",td.description)
+        assertEquals("Interac e-Transfer",scotia.description)
+        val time=StatementDates.parse("2026-12-28","YYYY-MM-DD")!!
+        fun transaction(row:ca.personalbudget.local.capture.NotificationRow,id:Long,account:String):Transaction {
+            val c=NotificationCapture.classification(row)
+            assertEquals("TRANSFER",c.kind)
+            assertEquals("REVIEW",c.status)
+            return Transaction(id=id,sourceAccount=account,accountId=account,merchant=row.description,amountMinor=row.amountMinor,
+                currency="CAD",occurredAt=time,rawText="",status=c.status,kind=c.kind,category=c.category,externalFingerprint="alert$id",direction=row.direction)
+        }
+        val legs=listOf(transaction(scotia,1,"scotia"),transaction(td,2,"td"))
+        assertTrue(TransactionMatcher.canLink(legs[0],legs[1]))
+        assertEquals(1,TransactionMatcher.suggestions(legs).size)
+        val summary=BudgetAnalytics.summarize(legs.map{it.copy(status="POSTED")},null,null)
+        assertEquals(0L,summary.income)
+        assertEquals(0L,summary.expenses)
+    }
+
+    @Test fun debitTransferAndOtherCreditAreNotMisclassified() {
+        val debit=single("TD MySpend","Debit of \$1,000.00 from E-TFR ***ABC EPAY")
+        assertEquals("OUTFLOW",debit.direction)
+        assertEquals("TRANSFER",NotificationCapture.classification(debit).kind)
+        val credit=single("TD MySpend","Credit of \$100.00 from SAMPLE STORE")
+        assertEquals("INFLOW",credit.direction)
+        assertEquals("REVIEW",NotificationCapture.classification(credit).status)
+        assertTrue(NotificationCapture.parse(CaptureSources.SCOTIA,"Interac e-Transfer failed",
+            "An Interac e-Transfer for \$50.00 could not be sent.").isEmpty())
+        assertTrue(NotificationCapture.parse(CaptureSources.SCOTIA,"Interac e-Transfer request",
+            "An Interac e-Transfer for \$50.00 was requested.").isEmpty())
+        val received=NotificationCapture.parse(CaptureSources.SCOTIA,"Interac e-Transfer received",
+            "An Interac e-Transfer for \$50.00 was deposited into your account.").single()
+        assertEquals("INFLOW",received.direction)
+        assertEquals("TRANSFER",NotificationCapture.classification(received).kind)
     }
 
     @Test fun receiptIdentitySurvivesMappingChangesAndPreservesExistingKeys() {

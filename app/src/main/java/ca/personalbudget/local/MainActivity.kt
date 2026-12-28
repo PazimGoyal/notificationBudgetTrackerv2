@@ -1253,16 +1253,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                         })
                                     }
                                 }
-                                if(packageName==ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND) {
-                                    Text("Select an account only if these alerts are for that account. If MySpend tracks several accounts, leave it unassigned and review.",color=Color(0xFF92979D),fontSize=10.sp)
+                                if(packageName in setOf(ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND,ca.personalbudget.local.capture.CaptureSources.SCOTIA)) {
+                                    Text("Select an account only if these alerts are for that account. If the source tracks several accounts, leave it unassigned and review.",color=Color(0xFF92979D),fontSize=10.sp)
                                     TextButton(onClick={
                                         val count=BankNotificationListener.replayActive(packageName)
                                         dialogMessage=when(count){
                                             null->"Notification listener not connected. Check Android notification access."
-                                            0->"No active TD MySpend notifications. New alerts will be captured as they arrive."
-                                            else->"Rechecking $count active TD MySpend notifications. See Diagnostics for the result."
+                                            0->"No active $appName notifications. New alerts will be captured as they arrive."
+                                            else->"Rechecking $count active $appName notifications. See Diagnostics for the result."
                                         }
-                                    }){Text("Recheck active MySpend alerts")}
+                                    }){Text("Recheck active $appName alerts")}
                                 }
                                 val sourceEvent=remember(captureDiagnosticsVersion,packageName){capturePrefs.getString("source_event_"+packageName,null)}
                                 val sourceAt=remember(captureDiagnosticsVersion,packageName){capturePrefs.getLong("source_at_"+packageName,0L)}
