@@ -19,6 +19,8 @@ object StatementDates {
     fun endOfDay(millis: Long): Long = localDay(millis).plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() - 1
     fun daysApart(a: Long, b: Long): Long = kotlin.math.abs(ChronoUnit.DAYS.between(localDay(a), localDay(b)))
 
+    fun hasNumericOrder(value: String): Boolean = numeric.matches(value.trim())
+
     /** Infer *one* numeric format for the file, never flip date order per row. */
     fun infer(values: List<String>): String? {
         val orders = values.mapNotNull { value ->
@@ -26,8 +28,8 @@ object StatementDates {
             val first = m.groupValues[1].toInt()
             val second = m.groupValues[3].toInt()
             when {
-                first > 12 && second in 1..12 -> "DD/MM/YYYY"
-                second > 12 && first in 1..12 -> "MM/DD/YYYY"
+                first > 12 && second in 1..12 && parse(value, "DD/MM/YYYY") != null -> "DD/MM/YYYY"
+                second > 12 && first in 1..12 && parse(value, "MM/DD/YYYY") != null -> "MM/DD/YYYY"
                 else -> null
             }
         }.distinct()
@@ -35,7 +37,8 @@ object StatementDates {
         if (orders.size == 1) return orders.single()
         val ambiguous = values.any { v ->
             val m = numeric.matchEntire(v.trim()) ?: return@any false
-            m.groupValues[1].toInt() != m.groupValues[3].toInt()
+            m.groupValues[1].toInt() != m.groupValues[3].toInt() &&
+                parse(v, "DD/MM/YYYY") != null && parse(v, "MM/DD/YYYY") != null
         }
         return if (ambiguous) null else "AUTO"
     }

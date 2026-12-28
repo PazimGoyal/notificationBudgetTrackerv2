@@ -124,4 +124,42 @@ class StabilityTest {
         val d = b.copy(id = 4, direction = "OUTFLOW", accountId = "d", amountMinor = 999)
         assertEquals(listOf(a to b), TransactionMatcher.suggestions(listOf(a, b, c, d)))
     }
+
+    @Test fun csvValidationReportsOriginalRowNumbersAndAllReasons() {
+        val headers = listOf("Date", "Merchant", "Debit", "Credit", "Currency")
+        val valid = listOf("2026-12-27", "Grocery", "22.50", "", "CAD")
+        val invalid = listOf("2026-02-30", "", "broken", "", "USD")
+        val doubleAmount = listOf("2026-12-26", "Shop", "1", "2", "CAD")
+        val preview = CsvManager.CsvPreview(headers, listOf(headers, valid, emptyList(), invalid, doubleAmount))
+        val account = FinancialAccount("a", "Chequing", type = "CHEQUING", balanceMinor = 0)
+        val result = CsvManager.validate(preview, CsvManager.ImportMapping(0, 1, debitColumn = 2,
+            creditColumn = 3, currencyColumn = 4, dateFormat = "AUTO"), account)
+        assertEquals(listOf(2), result.validRows.map { it.number })
+        assertEquals(setOf(4, 5), result.skippedNumbers)
+        assertEquals(4, result.invalidRows.first().issues.size)
+        assertTrue(result.invalidRows.first().issues.any { it.contains("Date") })
+        assertTrue(result.invalidRows.first().issues.any { it.contains("Description") })
+        assertTrue(result.invalidRows.first().issues.any { it.contains("Debit") })
+        assertTrue(result.invalidRows.first().issues.any { it.contains("Currency") })
+        assertTrue(result.invalidRows.last().issues.any { it.contains("Both debit and credit") })
+    }
+
+    @Test fun csvAmbiguousDatesNeverInventMonthDayOrder() {
+        val headers = listOf("Date", "Merchant", "Amount")
+        val rows = listOf(headers, listOf("04/08/2026", "Shop", "10"),
+            listOf("2026-12-27", "Groceries", "25"), listOf("99/12/2026", "Bad date", "2"))
+        val mapping = CsvManager.ImportMapping(0, 1, amountColumn = 2)
+        val preview = CsvManager.CsvPreview(headers, rows)
+        val auto = CsvManager.validate(preview, mapping, null)
+        assertNull(auto.effectiveFormat)
+        assertEquals(setOf(2,4), auto.skippedNumbers)
+        assertEquals(listOf(3), auto.validRows.map { it.number })
+        val chosen = CsvManager.validate(preview, mapping.copy(dateFormat = "DD/MM/YYYY"), null)
+        assertEquals(setOf(4), chosen.skippedNumbers)
+        assertEquals(LocalDate.of(2026,8,4), StatementDates.localDay(chosen.validRows.first().transaction!!.occurredAt))
+    }
+
+    @Test fun invalidDateDoesNotOverrideValidFormatEvidence() {
+        assertEquals("DD/MM/YYYY", StatementDates.infer(listOf("13/08/2026", "08/99/2026")))
+    }
 }

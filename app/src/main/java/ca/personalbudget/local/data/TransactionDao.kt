@@ -20,6 +20,9 @@ interface TransactionDao {
     @Query("SELECT * FROM accounts ORDER BY type, name COLLATE NOCASE")
     fun observeAccounts(): Flow<List<FinancialAccount>>
 
+    @Query("SELECT * FROM accounts ORDER BY id")
+    suspend fun allAccounts(): List<FinancialAccount>
+
 
     @Query("SELECT * FROM accounts WHERE lower(name)=lower(:name) ORDER BY id LIMIT 1")
     suspend fun findAccountByName(name: String): FinancialAccount?

@@ -19,7 +19,8 @@ data class ImportBatch(
     val previousAsOf: Long?,
     val previousRecordedAt: Long?,
     val appliedSnapshotSignature: String?,
-    val undoneAt: Long? = null
+    val undoneAt: Long? = null,
+    @androidx.room.ColumnInfo(defaultValue = "0") val skipped: Int = 0
 )
 
 @Entity(tableName = "import_batch_items", primaryKeys = ["batchId", "transactionId"])

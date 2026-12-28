@@ -36,6 +36,107 @@ object CsvManager {
         val dateFormat: String = "AUTO"
     )
 
+    /** The header is record 1; blank records are counted but not imported. */
+    data class RowCheck(
+        val number: Int,
+        val cells: List<String>,
+        val issues: List<String>,
+        val transaction: Transaction?,
+        val originalMerchant: String?,
+        val bankId: String?
+    )
+    data class Validation(val effectiveFormat: String?, val rows: List<RowCheck>) {
+        val invalidRows get() = rows.filter { it.issues.isNotEmpty() }
+        val validRows get() = rows.filter { it.transaction != null }
+        val skippedNumbers get() = invalidRows.mapTo(mutableSetOf()) { it.number }
+    }
+
+    /** A single validation path for both the wizard and the committed import. */
+    fun validate(preview: CsvPreview, mapping: ImportMapping, selectedAccount: FinancialAccount?,
+                 accounts: List<FinancialAccount> = emptyList(), rules: List<MerchantRule> = emptyList()): Validation {
+        val headers = preview.headers.map(::header)
+        val dates = preview.transactionRows.mapNotNull { it.getOrNull(mapping.dateColumn)?.trim()?.takeIf(String::isNotBlank) }
+        val effectiveFormat = if (mapping.dateFormat == "AUTO") StatementDates.infer(dates) else mapping.dateFormat
+        val accountsByName = accounts.sortedBy { it.id }.groupBy { it.name.lowercase(Locale.ROOT) }
+        val rows = preview.rows.drop(1).mapIndexedNotNull { index, cells ->
+            if (cells.all { it.isBlank() }) return@mapIndexedNotNull null
+            val issues = mutableListOf<String>()
+            fun mapped(column: Int?): String? = column?.let { cells.getOrNull(it)?.trim()?.takeIf(String::isNotBlank) }
+            fun auto(vararg names: String): String? = mapped(names.firstNotNullOfOrNull { name -> headers.indexOf(header(name)).takeIf { it >= 0 } })
+            val originalMerchant = mapped(mapping.descriptionColumn)
+            if (originalMerchant == null) issues.add("Description is missing")
+            val merchant = originalMerchant?.let(CategoryEngine::cleanMerchant).orEmpty()
+            val dateText = mapped(mapping.dateColumn)
+            val timestamp = when {
+                dateText == null -> { issues.add("Date is missing"); null }
+                effectiveFormat == null && StatementDates.hasNumericOrder(dateText) -> {
+                    if (StatementDates.parse(dateText, "DD/MM/YYYY") == null && StatementDates.parse(dateText, "MM/DD/YYYY") == null)
+                        issues.add("Date '$dateText' is not a valid calendar date")
+                    else issues.add("Numeric date '$dateText' needs an explicit DD/MM/YYYY or MM/DD/YYYY format")
+                    null
+                }
+                else -> StatementDates.parse(dateText, effectiveFormat ?: "AUTO").also {
+                    if (it == null) issues.add("Date '$dateText' is invalid for ${effectiveFormat ?: "AUTO"}")
+                }
+            }
+            fun amountAt(column: Int?, label: String): Long? {
+                val text = mapped(column) ?: return null
+                return Money.parse(text).also { if (it == null) issues.add("$label '$text' is not a valid amount") }
+            }
+            val debit = amountAt(mapping.debitColumn, "Debit")
+            val credit = amountAt(mapping.creditColumn, "Credit")
+            val generic = amountAt(mapping.amountColumn, "Amount")
+            if (debit != null && credit != null && debit != 0L && credit != 0L) issues.add("Both debit and credit are nonzero")
+            val amount = listOfNotNull(debit, credit, generic).firstOrNull { it != 0L }?.let { kotlin.math.abs(it) }
+            if (amount == null && issues.none { it.contains("valid amount") }) issues.add("Amount is missing or zero")
+            val rawDirection = auto("direction")?.uppercase(Locale.ROOT)
+            if (rawDirection != null && rawDirection !in setOf("INFLOW", "OUTFLOW")) issues.add("Direction '$rawDirection' must be INFLOW or OUTFLOW")
+            val direction = rawDirection ?: when {
+                debit != null && debit != 0L -> "OUTFLOW"
+                credit != null && credit != 0L -> "INFLOW"
+                generic != null && generic < 0L -> if (mapping.positiveAmountDirection == "INFLOW") "OUTFLOW" else "INFLOW"
+                else -> mapping.positiveAmountDirection
+            }
+            val explicitType = (mapped(mapping.typeColumn) ?: auto("kind", "type", "transaction type") ?: "").uppercase(Locale.CANADA)
+            val raw = listOfNotNull(originalMerchant, auto("notes", "memo", "raw text"), dateText?.let { "Original date: $it" }).joinToString(" | ")
+            val combined = (merchant + " " + raw + " " + explicitType).uppercase(Locale.CANADA)
+            val isCredit = direction == "INFLOW" || explicitType.contains("INCOME") || explicitType.contains("DEPOSIT") ||
+                explicitType == "CREDIT" || listOf("PAYROLL", "SALARY", "CREDIT RECEIVED").any(combined::contains)
+            val kind = when {
+                explicitType in setOf("PURCHASE","HOLD","TRANSFER","CARD_PAYMENT","REFUND","INCOME","FEE","UNKNOWN") -> explicitType
+                listOf("CREDIT CARD PAYMENT", "CARD PAYMENT", "PAYMENT RECEIVED", "THANK YOU FOR YOUR PAYMENT", "BILL PAYMENT", "PAYMENT TO CREDIT CARD").any(combined::contains) -> "CARD_PAYMENT"
+                listOf("E-TRANSFER", "ETRANSFER", "INTERAC", "ACCOUNT TRANSFER", "TRANSFER TO", "TRANSFER FROM").any(combined::contains) || explicitType.contains("TRANSFER") -> "TRANSFER"
+                listOf("REFUND", "REVERSAL", "RETURNED").any(combined::contains) || explicitType.contains("REFUND") -> "REFUND"
+                listOf("INTEREST", "ANNUAL FEE", "SERVICE FEE", "OVERLIMIT FEE", "BANK FEE").any(combined::contains) || explicitType.contains("FEE") -> "FEE"
+                isCredit -> "INCOME"
+                else -> "PURCHASE"
+            }
+            val category = mapped(mapping.categoryColumn) ?: auto("category") ?: when (kind) {
+                "INCOME" -> "Income"
+                "TRANSFER" -> "Transfers"
+                "FEE" -> "Bank fees / interest"
+                else -> CategoryEngine.categorize(merchant, rules)
+            }
+            val accountName = auto("account", "source", "source account")
+            val matchingAccounts = accountName?.let { accountsByName[it.lowercase(Locale.ROOT)] }.orEmpty()
+            if (selectedAccount == null && matchingAccounts.size > 1) issues.add("Multiple accounts named '$accountName'; select the destination account")
+            val linkedAccount = selectedAccount ?: matchingAccounts.firstOrNull()
+            val source = linkedAccount?.name ?: accountName ?: "CSV Import"
+            val currency = (mapped(mapping.currencyColumn) ?: auto("currency") ?: linkedAccount?.currency ?: "CAD").uppercase(Locale.ROOT)
+            if (!Money.validCurrency(currency)) issues.add("Unsupported currency '$currency'")
+            else if (linkedAccount != null && !linkedAccount.currency.equals(currency, true))
+                issues.add("Currency '$currency' does not match ${linkedAccount.name} (${linkedAccount.currency})")
+            val transaction = if (issues.isEmpty() && amount != null && timestamp != null)
+                Transaction(sourceAccount = source, accountId = linkedAccount?.id, merchant = merchant,
+                    amountMinor = amount, currency = currency, occurredAt = timestamp, rawText = raw,
+                    status = "REVIEW", kind = kind, category = category, externalFingerprint = "",
+                    userConfirmed = false, direction = direction) else null
+            RowCheck(index + 2, cells, issues, transaction, originalMerchant,
+                auto("transaction id", "reference number", "reference id", "transaction reference"))
+        }
+        return Validation(effectiveFormat, rows)
+    }
+
     suspend fun readPreview(context: Context, uri: Uri): CsvPreview = withContext(Dispatchers.IO) {
         val text = context.contentResolver.openInputStream(uri)?.use { input ->
             BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
@@ -57,7 +158,8 @@ object CsvManager {
         fun summary(): String =
             "Imported: " + imported + "\nDuplicates skipped: " + duplicates + "\nRows skipped: " + skipped + "\nCross-account pairs linked: " + linked + "\nPossible duplicates in Review: " + duplicateReview +
                 "\nAccount balance snapshot: " + (if (snapshotUpdated) "Updated" else "Unchanged") +
-                (if (errors.isEmpty()) "" else "\n\n" + errors.take(5).joinToString("\n"))
+                (if (errors.isEmpty()) "" else "\n\n" + errors.take(5).joinToString("\n") +
+                    if (errors.size > 5) "\n… and ${errors.size - 5} more skipped rows." else "")
     }
 
     suspend fun importTransactions(
@@ -65,7 +167,8 @@ object CsvManager {
         preview: CsvPreview,
         selectedAccount: FinancialAccount?,
         mapping: ImportMapping,
-        snapshot: StatementSnapshot? = null
+        snapshot: StatementSnapshot? = null,
+        approvedSkippedRows: Set<Int> = emptySet()
     ): ImportResult = withContext(Dispatchers.IO) {
         // Use the exact data approved in the preview; no second read of the external file.
         database.withTransaction {
@@ -77,121 +180,32 @@ object CsvManager {
             }
             var imported = 0
             var duplicates = 0
-            var skipped = 0
-            val errors = mutableListOf<String>()
-            val records = preview.rows
-            require(records.size >= 2) { "CSV has no transaction rows." }
-
-            val headers = records.first().map(::header)
-            val rules = dao.getMerchantRules()
+            val validation = validate(preview, mapping, account, dao.allAccounts(), dao.getMerchantRules())
+            val invalid = validation.invalidRows
+            require(validation.skippedNumbers == approvedSkippedRows) {
+                "CSV needs attention: " + invalid.take(5).joinToString("; ") { "Row ${it.number}: ${it.issues.joinToString(", ")}" } +
+                    ". Reopen the preview and confirm the rows to skip. No rows or balance changes were saved."
+            }
+            require(validation.validRows.isNotEmpty()) { "CSV has no valid transaction rows." }
+            val skipped = invalid.size
+            val errors = invalid.map { "Row ${it.number}: ${it.issues.joinToString("; ")}" }
             dao.seedCategories()
-            val dates = records.drop(1).mapNotNull { it.getOrNull(mapping.dateColumn)?.trim()?.takeIf(String::isNotBlank) }
-            val effectiveFormat = if (mapping.dateFormat == "AUTO") StatementDates.infer(dates)
-                ?: throw IllegalArgumentException("Choose one date format before importing.")
-                else mapping.dateFormat
             val batchIds = mutableListOf<Long>()
             val createdIds = mutableListOf<Long>()
             val occurrences = mutableMapOf<String,Int>()
             var duplicateReview = 0
 
-            records.drop(1).forEachIndexed { index, cells ->
-                if (cells.all { it.isBlank() }) return@forEachIndexed
+            validation.validRows.forEach { row ->
                 try {
-                    fun mapped(index: Int?): String? =
-                        index?.let { cells.getOrNull(it)?.trim()?.takeIf(String::isNotBlank) }
-                    fun auto(vararg names: String): String? {
-                        val position = names.firstNotNullOfOrNull { name ->
-                            headers.indexOf(header(name)).takeIf { it >= 0 }
-                        }
-                        return mapped(position)
-                    }
-                    val originalMerchant = mapped(mapping.descriptionColumn)
-                        ?: throw IllegalArgumentException("Missing description")
-                    val merchant = CategoryEngine.cleanMerchant(originalMerchant)
-                    val dateText = mapped(mapping.dateColumn)
-                        ?: throw IllegalArgumentException("Missing date")
-                    val timestamp = StatementDates.parse(dateText, effectiveFormat)
-                        ?: throw IllegalArgumentException("Unrecognized date: " + dateText)
-                    val debit = Money.parse(mapped(mapping.debitColumn))
-                    val credit = Money.parse(mapped(mapping.creditColumn))
-                    val generic = Money.parse(mapped(mapping.amountColumn))
-                    fun value(vararg names: String): String? = when (names.firstOrNull()) {
-                        "currency" -> mapped(mapping.currencyColumn) ?: auto(*names)
-                        "category" -> mapped(mapping.categoryColumn) ?: auto(*names)
-                        "kind" -> mapped(mapping.typeColumn) ?: auto(*names)
-                        "notes" -> auto(*names)
-                        else -> auto(*names)
-                    }
-                    val amount = when {
-                        debit != null && debit != 0L -> kotlin.math.abs(debit)
-                        credit != null && credit != 0L -> kotlin.math.abs(credit)
-                        generic != null && generic != 0L -> kotlin.math.abs(generic)
-                        else -> throw IllegalArgumentException("Missing or invalid amount")
-                    }
-                    require(debit == null || credit == null || debit == 0L || credit == 0L) { "Both debit and credit are nonzero" }
-                    val explicitDirection = auto("direction")?.uppercase(Locale.ROOT)?.takeIf { it in setOf("INFLOW","OUTFLOW") }
-                    val direction = explicitDirection ?: when {
-                        debit != null && debit != 0L -> "OUTFLOW"
-                        credit != null && credit != 0L -> "INFLOW"
-                        generic != null && generic < 0L -> if (mapping.positiveAmountDirection == "INFLOW") "OUTFLOW" else "INFLOW"
-                        generic != null && generic > 0L -> mapping.positiveAmountDirection
-                        else -> "OUTFLOW"
-                    }
-                    val explicitType = (value("kind", "type", "transaction type") ?: "").uppercase(Locale.CANADA)
-                    val raw = listOfNotNull(originalMerchant, value("notes", "memo", "raw text"), "Original date: " + dateText).joinToString(" | ")
-                    val combined = (merchant + " " + raw + " " + explicitType).uppercase(Locale.CANADA)
-                    val isCredit = (credit != null && credit != 0L) || (generic != null && generic != 0L && direction == "INFLOW") ||
-                        (explicitType.contains("INCOME") || explicitType.contains("DEPOSIT") || explicitType == "CREDIT" ||
-                        listOf("PAYROLL", "SALARY", "CREDIT RECEIVED").any(combined::contains))
-
-                    val kind: String
-                    val status: String
-                    when {
-                        explicitType in setOf("PURCHASE","HOLD","TRANSFER","CARD_PAYMENT","REFUND","INCOME","FEE","UNKNOWN") -> {
-                            kind = explicitType; status = "REVIEW"
-                        }
-                        listOf("CREDIT CARD PAYMENT", "CARD PAYMENT", "PAYMENT RECEIVED", "THANK YOU FOR YOUR PAYMENT", "BILL PAYMENT", "PAYMENT TO CREDIT CARD").any(combined::contains) -> {
-                            kind = "CARD_PAYMENT"; status = "POSTED"
-                        }
-                        listOf("E-TRANSFER", "ETRANSFER", "INTERAC", "ACCOUNT TRANSFER", "TRANSFER TO", "TRANSFER FROM").any(combined::contains) || explicitType.contains("TRANSFER") -> {
-                            kind = "TRANSFER"; status = "REVIEW"
-                        }
-                        listOf("REFUND", "REVERSAL", "RETURNED").any(combined::contains) || explicitType.contains("REFUND") -> {
-                            kind = "REFUND"; status = "POSTED"
-                        }
-                        listOf("INTEREST", "ANNUAL FEE", "SERVICE FEE", "OVERLIMIT FEE", "BANK FEE").any(combined::contains) || explicitType.contains("FEE") -> {
-                            kind = "FEE"; status = "POSTED"
-                        }
-                        isCredit -> { kind = "INCOME"; status = "POSTED" }
-                        else -> { kind = "PURCHASE"; status = "POSTED" }
-                    }
-
-                    val category = value("category") ?: when (kind) {
-                        "INCOME" -> "Income"
-                        "TRANSFER" -> "Transfers"
-                        "REFUND" -> CategoryEngine.categorize(merchant, rules)
-                        "FEE" -> "Bank fees / interest"
-                        else -> CategoryEngine.categorize(merchant, rules)
-                    }
-                    val accountName = auto("account", "source", "source account")
-                    val linkedAccount = account ?: accountName?.let { dao.findAccountByName(it) }
-                    val source = linkedAccount?.name ?: accountName ?: "CSV Import"
-                    val currency = (value("currency") ?: linkedAccount?.currency ?: "CAD").uppercase(Locale.ROOT)
-                    require(Money.validCurrency(currency)) { "Unsupported currency: " + currency }
-                    require(linkedAccount == null || linkedAccount.currency.equals(currency,true)) { "Currency differs from selected account" }
-                    val amountMinor = amount
-                    val legacyFingerprint = sha256(listOf(source.trim().lowercase(Locale.CANADA), timestamp.toString(),
-                        amountMinor.toString(), currency, CategoryEngine.normalize(originalMerchant), kind, direction).joinToString("|"))
-                    val tx = Transaction(sourceAccount = source, accountId = linkedAccount?.id, merchant = merchant,
-                        amountMinor = amountMinor, currency = currency, occurredAt = timestamp, rawText = raw,
-                        status = "REVIEW", kind = kind, category = category, externalFingerprint = "",
-                        userConfirmed = false, direction = direction)
+                    val tx = requireNotNull(row.transaction)
+                    val legacyFingerprint = sha256(listOf(tx.sourceAccount.trim().lowercase(Locale.CANADA), tx.occurredAt.toString(),
+                        tx.amountMinor.toString(), tx.currency, CategoryEngine.normalize(row.originalMerchant.orEmpty()), tx.kind, tx.direction).joinToString("|"))
                     val identity = ImportReconciler.rowIdentity(tx)
                     val ordinal = (occurrences[identity] ?: 0) + 1
                     occurrences[identity] = ordinal
-                    val bankId = auto("transaction id", "reference number", "reference id", "transaction reference")
+                    val bankId = row.bankId
                     val key = "csv:" + ImportReconciler.hash(
-                        if (bankId != null) listOf(linkedAccount?.id ?: source, bankId, currency, direction).joinToString("|")
+                        if (bankId != null) listOf(tx.accountId ?: tx.sourceAccount, bankId, tx.currency, tx.direction).joinToString("|")
                         else identity + "|" + ordinal)
                     // Without a bank reference, identical rows on one statement cannot be distinguished
                     // from an accidental doubled CSV line. Keep the extra occurrence out of normal posting.
@@ -206,13 +220,13 @@ object CsvManager {
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     // Fail the whole batch rather than leaving a partially committed statement.
-                    throw IllegalArgumentException("Row " + (index + 2) + ": " + (e.message ?: "Invalid row") +
+                    throw IllegalArgumentException("Row " + row.number + ": " + (e.message ?: "Invalid row") +
                         ". No rows or balance changes were saved.", e)
                 }
             }
             require(imported + duplicates > 0) { "CSV has no valid transaction rows." }
             // Only advance a snapshot which is newer than the stored one; equal dates are not overwritten.
-            val before = account?.takeIf { snapshot != null && snapshot.asOf > it.updatedAt }
+            val before = account?.takeIf { skipped == 0 && snapshot != null && snapshot.asOf > it.updatedAt }
             val applied = if (before != null && snapshot != null) {
                 require(!before.isLiability || snapshot.balance >= 0L) { "Liability balance cannot be negative." }
                 dao.updateAccountSnapshotIfNewer(before.id, snapshot.balance, snapshot.asOf)
@@ -223,13 +237,27 @@ object CsvManager {
                 accountName = account?.name ?: "From CSV / Unassigned", importedAt = System.currentTimeMillis(),
                 added = imported, matched = duplicates, duplicateReview = duplicateReview, linked = linked,
                 previousBalance = before?.balanceMinor, previousAsOf = before?.updatedAt,
-                previousRecordedAt = before?.snapshotRecordedAt, appliedSnapshotSignature = applied?.let(ImportAudit::account)))
+                previousRecordedAt = before?.snapshotRecordedAt, appliedSnapshotSignature = applied?.let(ImportAudit::account), skipped = skipped))
             dao.addImportBatchItems(createdIds.map { id ->
                 ImportBatchItem(batch, id, ImportAudit.transaction(requireNotNull(dao.transactionById(id))))
             })
             ImportResult(imported, duplicates, skipped, linked, errors, duplicateReview, applied != null)
         }
     }
+
+    suspend fun exportProblemRows(context: Context, uri: Uri, preview: CsvPreview, rows: List<RowCheck>) =
+        withContext(Dispatchers.IO) {
+            context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { writer ->
+                val width = maxOf(preview.headers.size, rows.maxOfOrNull { it.cells.size } ?: 0)
+                val headers = List(width) { preview.headers.getOrNull(it) ?: "Extra column ${it + 1}" }
+                writer.appendLine((headers + listOf("Original CSV record", "Validation issues")).joinToString(",") { quote(it) })
+                rows.forEach { row ->
+                    val values = List(width) { row.cells.getOrNull(it).orEmpty() } +
+                        listOf(row.number.toString(), row.issues.joinToString("; "))
+                    writer.appendLine(values.joinToString(",") { quote(it) })
+                }
+            } ?: throw IllegalStateException("Could not create the problem rows CSV.")
+        }
 
     suspend fun exportTransactions(context: Context, uri: Uri, dao: TransactionDao) =
         withContext(Dispatchers.IO) {

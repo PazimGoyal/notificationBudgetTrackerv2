@@ -39,8 +39,8 @@ class BudgetRepository(private val database: BudgetDatabase) {
     }
 
     suspend fun importCsv(preview: CsvManager.CsvPreview, account: FinancialAccount?,
-                          mapping: CsvManager.ImportMapping, snapshot: StatementSnapshot?) =
-        CsvManager.importTransactions(database, preview, account, mapping, snapshot)
+                          mapping: CsvManager.ImportMapping, snapshot: StatementSnapshot?, approvedSkippedRows: Set<Int>) =
+        CsvManager.importTransactions(database, preview, account, mapping, snapshot, approvedSkippedRows)
 
     suspend fun undoImport(id: Long) = dao.undoCsvBatch(id)
 }
@@ -61,11 +61,12 @@ class BudgetViewModel(application: Application) : AndroidViewModel(application) 
     fun clearMessage() { _message.value = null }
 
     fun importCsv(preview: CsvManager.CsvPreview, account: FinancialAccount?,
-                  mapping: CsvManager.ImportMapping, snapshot: StatementSnapshot?) {
+                  mapping: CsvManager.ImportMapping, snapshot: StatementSnapshot?, approvedSkippedRows: Set<Int>) {
         runOperation("CSV import failed") {
-            val result = repository.importCsv(preview, account, mapping, snapshot)
+            val result = repository.importCsv(preview, account, mapping, snapshot, approvedSkippedRows)
             "CSV import complete\n\n" + result.summary() +
-                "\n\nNew unlinked rows are in Review. Recent imports are available in Settings → Import history."
+                "\n\nNew unlinked rows are in Review. Recent imports are available in Settings → Import history." +
+                if (result.skipped > 0) "\n\nSkipped rows were not saved. Correct those rows in the original file and import again; the account balance snapshot was left unchanged." else ""
         }
     }
 

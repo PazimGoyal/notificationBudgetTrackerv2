@@ -373,61 +373,54 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         val selectedImportAccount = accounts.firstOrNull { it.id == importAccountId }
         val rows = preview?.transactionRows.orEmpty()
         fun cell(row: List<String>, column: Int?): String? = column?.let { row.getOrNull(it)?.trim()?.takeIf(String::isNotBlank) }
-        fun amountAt(row: List<String>, column: Int?): Long? = Money.parse(cell(row, column))
-        val effectiveFormat = if (csvDateFormat == "AUTO") StatementDates.infer(rows.mapNotNull { cell(it,csvDateColumn) }) else csvDateFormat
-        fun dateAt(row: List<String>): Long? = effectiveFormat?.let { format -> cell(row,csvDateColumn)?.let { StatementDates.parse(it,format) } }
-        val explicitDirectionColumn = preview?.headers?.indexOfFirst { it.trim().equals("direction",true) }?.takeIf { it >= 0 }
-        fun signedAmount(row: List<String>): Long? {
-            val debit = amountAt(row,csvDebitColumn); val credit = amountAt(row,csvCreditColumn); val amount = amountAt(row,csvAmountColumn)
-            if (debit != null && debit != 0L && credit != null && credit != 0L) return null
-            val magnitude = listOfNotNull(debit,credit,amount).firstOrNull { it != 0L }?.let { kotlin.math.abs(it) } ?: return null
-            val explicit = cell(row, explicitDirectionColumn)?.uppercase(Locale.ROOT)
-            return when {
-                explicit == "INFLOW" -> magnitude
-                explicit == "OUTFLOW" -> -magnitude
-                debit != null && debit != 0L -> -magnitude
-                credit != null && credit != 0L -> magnitude
-                amount != null && ((amount > 0L && csvPositiveDirection == "INFLOW") || (amount < 0L && csvPositiveDirection == "OUTFLOW")) -> magnitude
-                else -> -magnitude
+        val mapping = if (csvDateColumn != null && csvDescriptionColumn != null &&
+            (csvAmountColumn != null || csvDebitColumn != null || csvCreditColumn != null))
+            CsvManager.ImportMapping(csvDateColumn!!, csvDescriptionColumn!!, csvAmountColumn,
+                csvDebitColumn, csvCreditColumn, csvBalanceColumn, csvCurrencyColumn, csvCategoryColumn,
+                csvTypeColumn, csvPositiveDirection, csvDateFormat)
+            else null
+        val validation = remember(preview, mapping, selectedImportAccount, accounts) {
+            if (preview != null && mapping != null) CsvManager.validate(preview, mapping, selectedImportAccount, accounts) else null
+        }
+        val issues = validation?.invalidRows.orEmpty()
+        val validRows = validation?.validRows.orEmpty()
+        val validTransactions = validRows.mapNotNull { it.transaction }
+        val invalidRows = issues.size
+        var showProblemRows by remember(preview, mapping, selectedImportAccount?.id) { mutableStateOf(false) }
+        var skipConfirmed by remember(preview, mapping, selectedImportAccount?.id, issues) { mutableStateOf(false) }
+        val problemExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+            if (uri != null && preview != null) scope.launch {
+                runCatching { CsvManager.exportProblemRows(context, uri, preview, issues) }
+                    .onSuccess { dialogMessage = "Problem rows exported. Correct them in the CSV and import again." }
+                    .onFailure { dialogMessage = "Export failed: " + (it.message ?: "Unknown error") }
             }
         }
-        val previewIn = rows.sumOf { signedAmount(it)?.coerceAtLeast(0L) ?: 0L }
-        val previewOut = rows.sumOf { -(signedAmount(it)?.coerceAtMost(0L) ?: 0L) }
-        val previewDates = rows.mapNotNull(::dateAt).sorted()
-        val ambiguousDateRows = rows.count { dateAt(it) == null }
+        val previewDates = validTransactions.map { it.occurredAt }.sorted()
         val previewDateRange = if (previewDates.isNotEmpty()) StatementDates.localDay(previewDates.first()).toString() + " → " +
             StatementDates.localDay(previewDates.last()).toString() else "Date range unavailable"
-        val invalidRows = rows.count { dateAt(it) == null || cell(it,csvDescriptionColumn) == null || signedAmount(it) == null }
-        val potentialDuplicates = rows.count { row ->
-            val parsedDate = dateAt(row)
-            val merchant = cell(row,csvDescriptionColumn)
-            val amount = signedAmount(row)
-            val currency = cell(row,csvCurrencyColumn) ?: selectedImportAccount?.currency ?: "CAD"
-            parsedDate != null && merchant != null && amount != null && transactions.any { existing ->
-                (if (selectedImportAccount != null) existing.accountId == selectedImportAccount.id else existing.sourceAccount == "CSV Import") &&
-                    existing.currency.equals(currency,true) && existing.amountMinor == kotlin.math.abs(amount) &&
-                    existing.direction == (if (amount > 0L) "INFLOW" else "OUTFLOW") &&
-                    StatementDates.daysApart(existing.occurredAt, parsedDate) <= 2 &&
-                    ImportReconciler.similarity(existing.merchant,merchant) >= 0.4
+        val potentialDuplicates = remember(validation, transactions) {
+            val indexed = transactions.groupBy { Triple(it.currency.uppercase(Locale.ROOT), it.amountMinor, it.direction) }
+            validTransactions.count { candidate ->
+                indexed[Triple(candidate.currency.uppercase(Locale.ROOT), candidate.amountMinor, candidate.direction)].orEmpty()
+                    .any { existing -> ImportReconciler.possible(existing, candidate) }
             }
         }
-        val runningBalanceCurrencyMatches = selectedImportAccount != null &&
-            (csvCurrencyColumn == null || rows.mapNotNull { row -> cell(row, csvCurrencyColumn) }
-                .all { it.equals(selectedImportAccount.currency, ignoreCase = true) })
-        val datedBalances = rows.mapNotNull { row -> dateAt(row)?.let { date -> amountAt(row,csvBalanceColumn)?.let { date to it } } }
+        val runningBalanceCurrencyMatches = selectedImportAccount != null && invalidRows == 0 &&
+            validTransactions.all { it.currency.equals(selectedImportAccount.currency, ignoreCase = true) }
+        val datedBalances = validRows.mapNotNull { row -> row.transaction?.occurredAt?.let { date ->
+            Money.parse(cell(row.cells,csvBalanceColumn))?.let { date to it }
+        } }
         val chronological = datedBalances.zipWithNext().all { (a,b) -> a.first <= b.first }
         val reverseChronological = datedBalances.zipWithNext().all { (a,b) -> a.first >= b.first }
-        // Same-day ambiguous balance order must be verified manually; do not guess.
-        val balanceSnapshot = if (datedBalances.isNotEmpty() && (chronological || reverseChronological) &&
+        val balanceSnapshot = if (invalidRows == 0 && datedBalances.isNotEmpty() && (chronological || reverseChronological) &&
             !(chronological && reverseChronological && datedBalances.map { it.second }.distinct().size > 1))
             if (reverseChronological && !chronological) datedBalances.first() else datedBalances.last() else null
         val proposedRunningBalance = if (selectedImportAccount != null && !selectedImportAccount.isLiability &&
             runningBalanceCurrencyMatches) balanceSnapshot?.second else null
         val closingBalance = Money.parse(csvClosingBalanceText)
-        val canImport = preview != null && csvDateColumn != null && csvDescriptionColumn != null &&
-            (csvAmountColumn != null || csvDebitColumn != null || csvCreditColumn != null) &&
-            invalidRows == 0 && rows.isNotEmpty() && (importAccountId == null || selectedImportAccount != null) &&
-            (selectedImportAccount?.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0L))
+        val canImport = preview != null && mapping != null && validRows.isNotEmpty() &&
+            (invalidRows == 0 || skipConfirmed) && (importAccountId == null || selectedImportAccount != null) &&
+            (invalidRows > 0 || selectedImportAccount?.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0L))
         AlertDialog(
             onDismissRequest = { showImportAccountDialog = false; pendingCsvUri = null; csvPreview = null },
             title = { Text("Review CSV import") },
@@ -442,6 +435,34 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     } else if (preview == null) {
                         Text("Could not load the CSV preview.", color = MaterialTheme.colorScheme.error)
                     } else {
+                        if (validation == null) {
+                            Text("Choose the date, description and amount columns to validate the rows.", color = Color(0xFFFFD18A))
+                        } else {
+                            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1B1E23))) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("${validRows.size} ready · $invalidRows need attention",
+                                        color = if (invalidRows > 0) Color(0xFFFFD18A) else Color(0xFF5EEAD4),
+                                        fontWeight = FontWeight.SemiBold)
+                                    if (invalidRows > 0) {
+                                        Text("Check the exact rows below, adjust the mappings, or explicitly skip them. Nothing is silently discarded.",
+                                            style = MaterialTheme.typography.bodySmall)
+                                        OutlinedButton(onClick = { showProblemRows = true }, modifier = Modifier.fillMaxWidth()) {
+                                            Text("View $invalidRows problem rows")
+                                        }
+                                        if (validRows.isNotEmpty()) {
+                                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                                Checkbox(checked = skipConfirmed, onCheckedChange = { skipConfirmed = it })
+                                                Text("Import ${validRows.size} valid rows and skip $invalidRows problem rows",
+                                                    modifier = Modifier.clickable { skipConfirmed = !skipConfirmed })
+                                            }
+                                        } else Text("No valid rows yet. Correct the mappings or the CSV file.", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                        if (importAccountId != null && selectedImportAccount == null) {
+                            Text("The selected account is unavailable. Choose another account.", color = MaterialTheme.colorScheme.error)
+                        }
                         Text("1 · DESTINATION ACCOUNT", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
                         Text("Choose a destination account, or use the CSV Account column when present.")
                         Box {
@@ -494,24 +515,32 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         CsvColumnPicker("Transaction type", preview.headers, csvTypeColumn, { csvTypeColumn = it }, allowNone = true)
                         Divider(color = Color.White.copy(alpha = .08f))
                         Text("3 · IMPORT PREVIEW", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
-                        Text("Rows found: " + rows.size + "   ·   Rows needing attention: " + invalidRows)
-                        Text("Potential duplicates: " + potentialDuplicates, style = MaterialTheme.typography.bodySmall)
-                        Text("Date range: " + previewDateRange, style = MaterialTheme.typography.bodySmall)
-                        if (ambiguousDateRows > 0) {
-                            Text("$ambiguousDateRows invalid or ambiguous date(s). Choose the correct format; check the original and parsed dates below.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text("Money in: " + moneyForCurrency(previewIn, selectedImportAccount?.currency ?: "CAD") +
-                            "   ·   Money out: " + moneyForCurrency(previewOut, selectedImportAccount?.currency ?: "CAD"))
-                        if (rows.isNotEmpty()) {
-                            Text("Sample rows", fontWeight = FontWeight.SemiBold)
-                            rows.take(5).forEach { row ->
-                                val date = cell(row, csvDateColumn) ?: "—"
-                                val merchant = cell(row, csvDescriptionColumn) ?: "Missing description"
-                                val amount = cell(row, csvAmountColumn) ?: listOfNotNull(cell(row, csvDebitColumn), cell(row, csvCreditColumn)).joinToString(" / ").ifBlank { "Missing amount" }
-                                Text("$date → ${dateAt(row)?.let { StatementDates.localDay(it).toString() } ?: "INVALID"}  ·  ${CategoryEngine.cleanMerchant(merchant)}  ·  $amount", style = MaterialTheme.typography.bodySmall, color = Color(0xFFC7CDCA))
+                        Text("Rows found: " + rows.size + " · Valid: " + validRows.size + " · Needs attention: " + invalidRows)
+                        if (validation != null) {
+                            Text("Potential duplicates: " + potentialDuplicates, style = MaterialTheme.typography.bodySmall)
+                            Text("Date range of valid rows: " + previewDateRange, style = MaterialTheme.typography.bodySmall)
+                            if (validation.effectiveFormat == null && csvDateFormat == "AUTO") {
+                                Text("Numeric dates have an ambiguous or mixed order. Select DD/MM/YYYY or MM/DD/YYYY above.",
+                                    color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
                             }
+                            validTransactions.groupBy { it.currency }.forEach { (currency, entries) ->
+                                Text("Money in: " + moneyForCurrency(entries.filter { it.direction == "INFLOW" }.sumOf { it.amountMinor }, currency) +
+                                    " · Money out: " + moneyForCurrency(entries.filter { it.direction == "OUTFLOW" }.sumOf { it.amountMinor }, currency) + " $currency")
+                            }
+                            if (validRows.isNotEmpty()) {
+                                Text("Sample valid rows", fontWeight = FontWeight.SemiBold)
+                                validRows.take(5).forEach { row ->
+                                    val tx = requireNotNull(row.transaction)
+                                    Text("Row ${row.number} · ${cell(row.cells, csvDateColumn)} → ${StatementDates.localDay(tx.occurredAt)} · ${tx.merchant} · ${moneyForCurrency(tx.amountMinor, tx.currency)}",
+                                        style = MaterialTheme.typography.bodySmall, color = Color(0xFFC7CDCA))
+                                }
+                            }
+                            if (invalidRows > 0) TextButton(onClick = { showProblemRows = true }) { Text("Review all $invalidRows problem rows") }
                         }
-                        if (selectedImportAccount != null && !selectedImportAccount.isLiability) {
+                        if (invalidRows > 0) {
+                            Text("The account balance snapshot will not change when any rows are skipped.",
+                                color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
+                        } else if (selectedImportAccount != null && !selectedImportAccount.isLiability) {
                             if (csvBalanceColumn != null && runningBalanceCurrencyMatches) {
                                 Text(
                                     if (proposedRunningBalance != null) "Proposed account balance: " + moneyForCurrency(proposedRunningBalance, selectedImportAccount.currency)
@@ -544,36 +573,54 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     onClick = {
                         val approvedPreview = preview ?: return@TextButton
                         val account = selectedImportAccount
-                        val mapping = CsvManager.ImportMapping(
-                            dateColumn = csvDateColumn!!,
-                            descriptionColumn = csvDescriptionColumn!!,
-                            amountColumn = csvAmountColumn,
-                            debitColumn = csvDebitColumn,
-                            creditColumn = csvCreditColumn,
-                            balanceColumn = csvBalanceColumn,
-                            currencyColumn = csvCurrencyColumn,
-                            categoryColumn = csvCategoryColumn,
-                            typeColumn = csvTypeColumn,
-                            positiveAmountDirection = csvPositiveDirection,
-                            dateFormat = csvDateFormat
-                        )
+                        val approvedMapping = mapping ?: return@TextButton
+                        val approvedSkipped = if (skipConfirmed) validation?.skippedNumbers.orEmpty() else emptySet()
                         if (account != null) settingsPrefs.edit().putString("csv_date_"+account.id,csvDateFormat).putString("csv_direction_"+account.id,csvPositiveDirection).apply()
                         showImportAccountDialog = false
                         pendingCsvUri = null
-                        val snapshot = if (account != null && !account.isLiability && runningBalanceCurrencyMatches && balanceSnapshot != null)
+                        val snapshot = if (invalidRows > 0) null
+                        else if (account != null && !account.isLiability && runningBalanceCurrencyMatches && balanceSnapshot != null)
                             StatementSnapshot(balanceSnapshot.second, StatementDates.endOfDay(balanceSnapshot.first))
                         else if (account?.type == "CREDIT_CARD" && closingBalance != null && previewDates.isNotEmpty())
                             StatementSnapshot(closingBalance, StatementDates.endOfDay(previewDates.last()))
                         else null
-                        viewModel.importCsv(approvedPreview, account, mapping, snapshot)
+                        viewModel.importCsv(approvedPreview, account, approvedMapping, snapshot, approvedSkipped)
                         csvPreview = null
                     }
-                ) { Text("Import to Review") }
+                ) { Text(if (invalidRows > 0) "Import ${validRows.size} valid rows" else "Import to Review") }
             },
             dismissButton = {
                 TextButton(onClick = { showImportAccountDialog = false; pendingCsvUri = null; csvPreview = null }) { Text("Cancel") }
             }
         )
+        if (showProblemRows && issues.isNotEmpty() && preview != null) {
+            AlertDialog(
+                onDismissRequest = { showProblemRows = false },
+                title = { Text("$invalidRows rows need attention") },
+                text = {
+                    LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        item {
+                            Text("Record numbers include the header as row 1. Fix the mappings or correct the original file. You can also export just these rows.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        items(issues, key = { it.number }) { row ->
+                            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1B1E23))) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text("CSV row ${row.number}", fontWeight = FontWeight.Bold, color = Color(0xFFFFD18A))
+                                    row.issues.forEach { issue -> Text("• $issue", color = Color(0xFFFFD18A)) }
+                                    row.cells.forEachIndexed { index, value ->
+                                        if (value.isNotBlank()) Text("${preview.headers.getOrNull(index) ?: "Column ${index + 1}"}: $value",
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showProblemRows = false }) { Text("Back to import") } },
+                dismissButton = { TextButton(onClick = { problemExport.launch("CSV-problem-rows.csv") }) { Text("Export rows") } }
+            )
+        }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -1560,6 +1607,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                 Text(SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.CANADA).format(Date(batch.importedAt)),
                                     style = MaterialTheme.typography.bodySmall)
                                 Text("${batch.added} added · ${batch.matched} already known · ${batch.duplicateReview} possible duplicates")
+                                if (batch.skipped > 0) Text("${batch.skipped} problem rows skipped", color = Color(0xFFFFD18A))
                                 Text("${batch.linked} pairs linked · Balance " +
                                     if (batch.appliedSnapshotSignature != null) "updated" else "unchanged",
                                     style = MaterialTheme.typography.bodySmall)
