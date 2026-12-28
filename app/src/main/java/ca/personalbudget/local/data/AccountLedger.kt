@@ -1,6 +1,6 @@
 package ca.personalbudget.local.data
 
-enum class BalanceEffect { APPLIED, COVERED_BY_SNAPSHOT, NOT_POSTED, WRONG_ACCOUNT }
+enum class BalanceEffect { APPLIED, COVERED_BY_SNAPSHOT, NOT_POSTED, WRONG_ACCOUNT, INVESTMENT_INTERNAL }
 
 /** Account balances are statement/manual snapshots plus later posted movements.
  * A confirmed reconciliation exception belongs only to the current snapshot and linked pair.
@@ -9,6 +9,7 @@ object AccountLedger {
     fun effect(account: FinancialAccount, tx: Transaction): BalanceEffect {
         if (tx.accountId != account.id || !tx.currency.equals(account.currency, true)) return BalanceEffect.WRONG_ACCOUNT
         if (tx.status != "POSTED" || tx.kind == "HOLD") return BalanceEffect.NOT_POSTED
+        if (account.valueTracked && (!InvestmentTracking.isFunding(tx) || StatementDates.localDay(tx.occurredAt) > java.time.LocalDate.now())) return BalanceEffect.INVESTMENT_INTERNAL
         if (tx.transferGroupId != null && tx.matchedTransactionId != null &&
             tx.balanceTreatmentSnapshotAt == account.snapshotRecordedAt) {
             if (tx.balanceTreatment == "APPLY") return BalanceEffect.APPLIED

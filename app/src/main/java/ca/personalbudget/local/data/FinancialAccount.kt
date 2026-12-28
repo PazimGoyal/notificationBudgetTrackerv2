@@ -15,7 +15,11 @@ data class FinancialAccount(
     val updatedAt: Long = System.currentTimeMillis(),
     val notes: String = "",
     @androidx.room.ColumnInfo(defaultValue = "0") val snapshotRecordedAt: Long = System.currentTimeMillis(),
-    @androidx.room.ColumnInfo(defaultValue = "0") val archived: Boolean = false
+    @androidx.room.ColumnInfo(defaultValue = "0") val archived: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "0") val valueTracked: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "''") val contributionsThrough: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0") val openingDepositsMinor: Long = 0,
+    @androidx.room.ColumnInfo(defaultValue = "0") val openingWithdrawalsMinor: Long = 0
 ) {
     val isLiability: Boolean
         get() = type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")

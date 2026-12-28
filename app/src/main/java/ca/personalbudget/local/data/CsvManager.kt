@@ -43,10 +43,12 @@ object CsvManager {
         val issues: List<String>,
         val transaction: Transaction?,
         val originalMerchant: String?,
-        val bankId: String?
+        val bankId: String?,
+        val ignoredReason: String? = null
     )
     data class Validation(val effectiveFormat: String?, val rows: List<RowCheck>) {
         val invalidRows get() = rows.filter { it.issues.isNotEmpty() }
+        val ignoredRows get() = rows.filter { it.ignoredReason != null }
         val validRows get() = rows.filter { it.transaction != null }
         val skippedNumbers get() = invalidRows.mapTo(mutableSetOf()) { it.number }
     }
@@ -63,7 +65,18 @@ object CsvManager {
             val issues = mutableListOf<String>()
             fun mapped(column: Int?): String? = column?.let { cells.getOrNull(it)?.trim()?.takeIf(String::isNotBlank) }
             fun auto(vararg names: String): String? = mapped(names.firstNotNullOfOrNull { name -> headers.indexOf(header(name)).takeIf { it >= 0 } })
-            val originalMerchant = mapped(mapping.descriptionColumn)
+            val accountName = auto("account", "source", "source account")
+            val matchingAccounts = accountName?.let { accountsByName[it.lowercase(Locale.ROOT)] }.orEmpty()
+            if (selectedAccount == null && matchingAccounts.size > 1) issues.add("Multiple accounts named '$accountName'; select the destination account")
+            val linkedAccount = selectedAccount ?: matchingAccounts.firstOrNull()
+            val valueMode = linkedAccount?.valueTracked == true
+            val explicitType = (mapped(mapping.typeColumn) ?: auto("kind", "type", "transaction type", "activity", "activity type", "action") ?: "").uppercase(Locale.CANADA)
+            val funding = if (valueMode) InvestmentTracking.activity(explicitType) else InvestmentTracking.Activity.UNKNOWN
+            if (valueMode && funding == InvestmentTracking.Activity.INTERNAL && issues.isEmpty())
+                return@mapIndexedNotNull RowCheck(index + 2, cells, emptyList(), null, mapped(mapping.descriptionColumn), null, "Internal investment activity: $explicitType")
+            if (valueMode && funding == InvestmentTracking.Activity.UNKNOWN)
+                issues.add("Unrecognized funding activity '$explicitType'; map the activity type and verify cash deposits or withdrawals")
+            val originalMerchant = mapped(mapping.descriptionColumn) ?: if (valueMode && explicitType.isNotBlank()) explicitType else null
             if (originalMerchant == null) issues.add("Description is missing")
             val merchant = originalMerchant?.let(CategoryEngine::cleanMerchant).orEmpty()
             val dateText = mapped(mapping.dateColumn)
@@ -91,18 +104,25 @@ object CsvManager {
             if (amount == null && issues.none { it.contains("valid amount") }) issues.add("Amount is missing or zero")
             val rawDirection = auto("direction")?.uppercase(Locale.ROOT)
             if (rawDirection != null && rawDirection !in setOf("INFLOW", "OUTFLOW")) issues.add("Direction '$rawDirection' must be INFLOW or OUTFLOW")
-            val direction = rawDirection ?: when {
+            val inferredDirection = rawDirection ?: when {
                 debit != null && debit != 0L -> "OUTFLOW"
                 credit != null && credit != 0L -> "INFLOW"
                 generic != null && generic < 0L -> if (mapping.positiveAmountDirection == "INFLOW") "OUTFLOW" else "INFLOW"
                 else -> mapping.positiveAmountDirection
             }
-            val explicitType = (mapped(mapping.typeColumn) ?: auto("kind", "type", "transaction type") ?: "").uppercase(Locale.CANADA)
+            val direction = when (funding) {
+                InvestmentTracking.Activity.DEPOSIT -> "INFLOW"
+                InvestmentTracking.Activity.WITHDRAWAL -> "OUTFLOW"
+                else -> inferredDirection
+            }
+            if (valueMode && (rawDirection != null || (debit != null && debit != 0L) || (credit != null && credit != 0L)) && direction != inferredDirection)
+                issues.add("Funding type conflicts with the debit/credit direction")
             val raw = listOfNotNull(originalMerchant, auto("notes", "memo", "raw text"), dateText?.let { "Original date: $it" }).joinToString(" | ")
             val combined = (merchant + " " + raw + " " + explicitType).uppercase(Locale.CANADA)
             val isCredit = direction == "INFLOW" || explicitType.contains("INCOME") || explicitType.contains("DEPOSIT") ||
                 explicitType == "CREDIT" || listOf("PAYROLL", "SALARY", "CREDIT RECEIVED").any(combined::contains)
             val kind = when {
+                valueMode -> "TRANSFER"
                 explicitType in setOf("PURCHASE","HOLD","TRANSFER","CARD_PAYMENT","REFUND","INCOME","FEE","UNKNOWN") -> explicitType
                 listOf("CREDIT CARD PAYMENT", "CARD PAYMENT", "PAYMENT RECEIVED", "THANK YOU FOR YOUR PAYMENT", "BILL PAYMENT", "PAYMENT TO CREDIT CARD").any(combined::contains) -> "CARD_PAYMENT"
                 listOf("E-TRANSFER", "ETRANSFER", "INTERAC", "ACCOUNT TRANSFER", "TRANSFER TO", "TRANSFER FROM").any(combined::contains) || explicitType.contains("TRANSFER") -> "TRANSFER"
@@ -111,16 +131,12 @@ object CsvManager {
                 isCredit -> "INCOME"
                 else -> "PURCHASE"
             }
-            val category = mapped(mapping.categoryColumn) ?: auto("category") ?: when (kind) {
+            val category = if (valueMode) "Transfers" else mapped(mapping.categoryColumn) ?: auto("category") ?: when (kind) {
                 "INCOME" -> "Income"
                 "TRANSFER" -> "Transfers"
                 "FEE" -> "Bank fees / interest"
                 else -> CategoryEngine.categorize(merchant, rules)
             }
-            val accountName = auto("account", "source", "source account")
-            val matchingAccounts = accountName?.let { accountsByName[it.lowercase(Locale.ROOT)] }.orEmpty()
-            if (selectedAccount == null && matchingAccounts.size > 1) issues.add("Multiple accounts named '$accountName'; select the destination account")
-            val linkedAccount = selectedAccount ?: matchingAccounts.firstOrNull()
             val source = linkedAccount?.name ?: accountName ?: "CSV Import"
             val currency = (mapped(mapping.currencyColumn) ?: auto("currency") ?: linkedAccount?.currency ?: "CAD").uppercase(Locale.ROOT)
             if (!Money.validCurrency(currency)) issues.add("Unsupported currency '$currency'")
@@ -153,10 +169,12 @@ object CsvManager {
         val linked: Int,
         val errors: List<String>,
         val duplicateReview: Int = 0,
-        val snapshotUpdated: Boolean = false
+        val snapshotUpdated: Boolean = false,
+        val ignoredInvestmentRows: Int = 0
     ) {
         fun summary(): String =
             "Imported: " + imported + "\nDuplicates skipped: " + duplicates + "\nRows skipped: " + skipped + "\nCross-account pairs linked: " + linked + "\nPossible duplicates in Review: " + duplicateReview +
+                (if (ignoredInvestmentRows > 0) "\nInternal investment rows excluded: $ignoredInvestmentRows" else "") +
                 "\nAccount balance snapshot: " + (if (snapshotUpdated) "Updated" else "Unchanged") +
                 (if (errors.isEmpty()) "" else "\n\n" + errors.take(5).joinToString("\n") +
                     if (errors.size > 5) "\n… and ${errors.size - 5} more skipped rows." else "")
@@ -175,7 +193,7 @@ object CsvManager {
             val dao = database.transactions()
             val account = selectedAccount?.let { chosen ->
                 requireNotNull(dao.accountById(chosen.id)) { "The selected account was deleted." }.also {
-                    require(it.currency == chosen.currency && it.type == chosen.type) { "Account type or currency changed; preview again." }
+                    require(it.currency == chosen.currency && it.type == chosen.type && it.valueTracked == chosen.valueTracked) { "Account type, currency or investment mode changed; preview again." }
                 }
             }
             var imported = 0
@@ -226,7 +244,7 @@ object CsvManager {
             }
             require(imported + duplicates > 0) { "CSV has no valid transaction rows." }
             // Only advance a snapshot which is newer than the stored one; equal dates are not overwritten.
-            val before = account?.takeIf { skipped == 0 && snapshot != null && snapshot.asOf > it.updatedAt }
+            val before = account?.takeIf { !it.valueTracked && skipped == 0 && snapshot != null && snapshot.asOf > it.updatedAt }
             val applied = if (before != null && snapshot != null) {
                 require(!before.isLiability || snapshot.balance >= 0L) { "Liability balance cannot be negative." }
                 dao.updateAccountSnapshotIfNewer(before.id, snapshot.balance, snapshot.asOf)
@@ -241,7 +259,7 @@ object CsvManager {
             dao.addImportBatchItems(createdIds.map { id ->
                 ImportBatchItem(batch, id, ImportAudit.transaction(requireNotNull(dao.transactionById(id))))
             })
-            ImportResult(imported, duplicates, skipped, linked, errors, duplicateReview, applied != null)
+            ImportResult(imported, duplicates, skipped, linked, errors, duplicateReview, applied != null, validation.ignoredRows.size)
         }
     }
 

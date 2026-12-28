@@ -21,7 +21,7 @@ object CsvProfiles {
     fun load(prefs:SharedPreferences,accountId:String,headers:List<String>):CsvManager.ImportMapping? = runCatching {
         val json=JSONObject(prefs.getString(key(accountId,headers),null) ?: return null)
         fun column(name:String) = json.getInt(name).takeIf{it in headers.indices}
-        CsvManager.ImportMapping(column("date")?:return null,column("description")?:return null,column("amount"),
+        CsvManager.ImportMapping(column("date")?:return null,column("description")?:-1,column("amount"),
             column("debit"),column("credit"),column("balance"),column("currency"),column("category"),column("type"),
             json.getString("direction"),json.getString("format"))
     }.getOrNull()

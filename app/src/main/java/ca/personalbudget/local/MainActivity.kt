@@ -207,6 +207,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
     var showTransactionDialog by remember { mutableStateOf(false) }
     var detailsId by remember { mutableStateOf<Long?>(null) }
+    var investmentTrackingId by remember { mutableStateOf<String?>(null) }
     var reconcileId by remember { mutableStateOf<String?>(null) }
     var deleteAccountId by remember{mutableStateOf<String?>(null)}
     var showSaveSearch by remember { mutableStateOf(false) }
@@ -293,18 +294,19 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         val parts=splitsById[tx.id].orEmpty()
         return if(FinancePlanning.validSplits(tx,parts)) parts.any{it.category.equals(category,true)} else tx.category.equals(category,true)
     }
-    val summary = remember(monthRows,usdToCadRate,inrToCadRate,splitParts) { BudgetAnalytics.summarize(monthRows,usdToCadRate,inrToCadRate,splitParts) }
+    val summary = remember(monthRows,usdToCadRate,inrToCadRate,splitParts,accounts) { BudgetAnalytics.summarize(monthRows,usdToCadRate,inrToCadRate,splitParts,accounts) }
     val cardSummary = remember(monthRows,accounts,usdToCadRate,inrToCadRate,splitParts) {
         BudgetAnalytics.summarize(FinancePlanning.cardRows(monthRows,accounts),usdToCadRate,inrToCadRate,splitParts)
     }
     val priorRows=remember(transactions,selectedMonth) { transactions.filter{YearMonth.from(StatementDates.localDay(it.occurredAt))==selectedMonth.minusMonths(1)} }
-    val priorSummary=remember(priorRows,usdToCadRate,inrToCadRate,splitParts){BudgetAnalytics.summarize(priorRows,usdToCadRate,inrToCadRate,splitParts)}
+    val priorSummary=remember(priorRows,usdToCadRate,inrToCadRate,splitParts,accounts){BudgetAnalytics.summarize(priorRows,usdToCadRate,inrToCadRate,splitParts,accounts)}
     val chosenCardLimit=data.planning.plans.firstOrNull{it.month==selectedMonth.toString()}?.cardLimit?:monthlyBudgetMinor
     val unconvertedTransactions = summary.unconverted
+    val householdMonthRows = remember(monthRows,accounts) { InvestmentTracking.householdRows(monthRows,accounts) }
     val weeklySpend = (0 until ((month.getActualMaximum(Calendar.DAY_OF_MONTH) + 6) / 7)).map { weekIndex ->
         val weekStart = Calendar.getInstance().apply { timeInMillis = start; add(Calendar.DAY_OF_MONTH, weekIndex * 7) }.timeInMillis
         val weekEnd = Calendar.getInstance().apply { timeInMillis = start; add(Calendar.DAY_OF_MONTH, (weekIndex + 1) * 7) }.timeInMillis
-        monthRows.filter { it.occurredAt >= weekStart && it.occurredAt < weekEnd && it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { txCad(it) }
+        householdMonthRows.filter { it.occurredAt >= weekStart && it.occurredAt < weekEnd && it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { txCad(it) }
     }
     val maxWeeklySpend = (weeklySpend.maxOrNull() ?: 0L).coerceAtLeast(1L)
     val netSpentMinor = summary.expenses
@@ -321,14 +323,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
     val convertedAccountAssets = accounts.filter { !it.isLiability }.sumOf { Money.cad(currentBalances.getValue(it.id), it.currency, usdToCadRate, inrToCadRate) ?: 0L }
     val convertedAccountLiabilities = accounts.filter { it.isLiability }.sumOf { Money.cad(currentBalances.getValue(it.id), it.currency, usdToCadRate, inrToCadRate) ?: 0L }
-    val convertedHoldingValue = holdings.sumOf { Money.cad(it.currentValueMinor, it.currency, usdToCadRate,inrToCadRate) ?: 0L }
-    val convertedHoldingCost = holdings.sumOf { Money.cad(it.costBasisMinor, it.currency, usdToCadRate,inrToCadRate) ?: 0L }
+    val countedHoldings = remember(holdings,accounts) { InvestmentTracking.countedHoldings(holdings,accounts) }
+    val aggregateInvestmentValue = accounts.filter { it.valueTracked }.sumOf { Money.cad(currentBalances.getValue(it.id),it.currency,usdToCadRate,inrToCadRate) ?: 0L }
+    val convertedHoldingValue = countedHoldings.sumOf { Money.cad(it.currentValueMinor, it.currency, usdToCadRate,inrToCadRate) ?: 0L }
+    val convertedHoldingCost = countedHoldings.sumOf { Money.cad(it.costBasisMinor, it.currency, usdToCadRate,inrToCadRate) ?: 0L }
     val portfolioGain = convertedHoldingValue - convertedHoldingCost
     val portfolioReturnPercent = if (convertedHoldingCost > 0L) portfolioGain.toDouble() / convertedHoldingCost * 100.0 else 0.0
-    val allocationByType = holdings.groupBy { it.assetType.replace("_", " ") }
+    val allocationByType = countedHoldings.groupBy { it.assetType.replace("_", " ") }
         .mapValues { (_, rows) -> rows.sumOf { Money.cad(it.currentValueMinor, it.currency, usdToCadRate,inrToCadRate) ?: 0L } }
         .filterValues { it > 0L }.toList().sortedByDescending { it.second }
-    val hasUnconvertedBalances = (accounts.map { it.currency } + holdings.map { it.currency })
+    val hasUnconvertedBalances = (accounts.map { it.currency } + countedHoldings.map { it.currency })
         .any { Money.cad(1,it,usdToCadRate,inrToCadRate) == null }
     val cadAssets = convertedAccountAssets + convertedHoldingValue
     val cadLiabilities = convertedAccountLiabilities
@@ -377,7 +381,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     val monthName = remember(monthOffset) { SimpleDateFormat("MMMM yyyy", Locale.CANADA).format(month.time) }
 
     fun applyCsvProfile(profile: CsvManager.ImportMapping) {
-        csvDateColumn=profile.dateColumn;csvDescriptionColumn=profile.descriptionColumn;csvAmountColumn=profile.amountColumn
+        csvDateColumn=profile.dateColumn;csvDescriptionColumn=profile.descriptionColumn.takeIf { it >= 0 };csvAmountColumn=profile.amountColumn
         csvDebitColumn=profile.debitColumn;csvCreditColumn=profile.creditColumn;csvBalanceColumn=profile.balanceColumn
         csvCurrencyColumn=profile.currencyColumn;csvCategoryColumn=profile.categoryColumn;csvTypeColumn=profile.typeColumn
         csvPositiveDirection=profile.positiveAmountDirection;csvDateFormat=profile.dateFormat
@@ -420,7 +424,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         csvBalanceColumn = guess("balance", "running balance", "available balance", "ledger balance")
                         csvCurrencyColumn = guess("currency")
                         csvCategoryColumn = guess("category")
-                        csvTypeColumn = guess("type", "kind", "transaction type")
+                        csvTypeColumn = guess("type", "kind", "transaction type", "activity", "activity type", "action")
                         csvDateFormat = importAccountId?.let { settingsPrefs.getString("csv_date_"+it,"AUTO") } ?: "AUTO"
                         csvPositiveDirection = importAccountId?.let { settingsPrefs.getString("csv_direction_"+it,null) } ?: if (accounts.firstOrNull { it.id == importAccountId }?.type == "CREDIT_CARD") "OUTFLOW" else "INFLOW"
                         importAccountId?.let { CsvProfiles.load(settingsPrefs,it,headers)?.let(::applyCsvProfile) }
@@ -435,9 +439,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         val selectedImportAccount = accounts.firstOrNull { it.id == importAccountId }
         val rows = preview?.transactionRows.orEmpty()
         fun cell(row: List<String>, column: Int?): String? = column?.let { row.getOrNull(it)?.trim()?.takeIf(String::isNotBlank) }
-        val mapping = if (csvDateColumn != null && csvDescriptionColumn != null &&
+        val mapping = if (csvDateColumn != null && (csvDescriptionColumn != null || selectedImportAccount?.valueTracked == true) &&
             (csvAmountColumn != null || csvDebitColumn != null || csvCreditColumn != null))
-            CsvManager.ImportMapping(csvDateColumn!!, csvDescriptionColumn!!, csvAmountColumn,
+            CsvManager.ImportMapping(csvDateColumn!!, csvDescriptionColumn ?: -1, csvAmountColumn,
                 csvDebitColumn, csvCreditColumn, csvBalanceColumn, csvCurrencyColumn, csvCategoryColumn,
                 csvTypeColumn, csvPositiveDirection, csvDateFormat)
             else null
@@ -467,7 +471,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     .any { existing -> ImportReconciler.possible(existing, candidate) }
             }
         }
-        val runningBalanceCurrencyMatches = selectedImportAccount != null && invalidRows == 0 &&
+        val runningBalanceCurrencyMatches = selectedImportAccount != null && !selectedImportAccount.valueTracked && invalidRows == 0 &&
             validTransactions.all { it.currency.equals(selectedImportAccount.currency, ignoreCase = true) }
         val datedBalances = validRows.mapNotNull { row -> row.transaction?.occurredAt?.let { date ->
             Money.parse(cell(row.cells,csvBalanceColumn))?.let { date to it }
@@ -562,7 +566,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                 }
                             }
                         }
-                        CsvColumnPicker("Description / merchant *", preview.headers, csvDescriptionColumn, { csvDescriptionColumn = it })
+                        CsvColumnPicker(if (selectedImportAccount?.valueTracked == true) "Description / merchant (optional)" else "Description / merchant *", preview.headers, csvDescriptionColumn, { csvDescriptionColumn = it }, allowNone = selectedImportAccount?.valueTracked == true)
                         CsvColumnPicker("Amount (signed)", preview.headers, csvAmountColumn, { csvAmountColumn = it }, allowNone = true)
                         if (csvAmountColumn != null) {
                             Box {
@@ -586,6 +590,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         Text("3 · IMPORT PREVIEW", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
                         Text("Rows found: " + rows.size + " · Valid: " + validRows.size + " · Needs attention: " + invalidRows)
                         if (validation != null) {
+                            if (validation.ignoredRows.isNotEmpty()) {
+                                Text("Excluded investment activity: ${validation.ignoredRows.size} rows (trades, dividends, fees and other internal activity).", color = Color(0xFF5EEAD4))
+                                validation.ignoredRows.take(3).forEach { row -> Text("Row ${row.number}: ${row.ignoredReason}", style = MaterialTheme.typography.bodySmall) }
+                            }
                             Text("Potential duplicates: " + potentialDuplicates, style = MaterialTheme.typography.bodySmall)
                             Text("Date range of valid rows: " + previewDateRange, style = MaterialTheme.typography.bodySmall)
                             if (validation.effectiveFormat == null && csvDateFormat == "AUTO") {
@@ -606,7 +614,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             }
                             if (invalidRows > 0) TextButton(onClick = { showProblemRows = true }) { Text("Review all $invalidRows problem rows") }
                         }
-                        if (invalidRows > 0) {
+                        if (selectedImportAccount?.valueTracked == true) {
+                            Text("Funding only: confirm cash deposits and withdrawals in Review. Stock trades are excluded. CSV cash balances cannot replace your total market value; update it under Portfolio.", color = Color(0xFF5EEAD4), style = MaterialTheme.typography.bodySmall)
+                        } else if (invalidRows > 0) {
                             Text("The account balance snapshot will not change when any rows are skipped.",
                                 color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
                         } else if (selectedImportAccount != null && !selectedImportAccount.isLiability) {
@@ -914,7 +924,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 if (selectedTab == "Bills & Subscriptions") {
                     item { BillsPanel(viewModel,data) }
-                    val recurring = BudgetAnalytics.recurring(transactions)
+                    val recurring = BudgetAnalytics.recurring(InvestmentTracking.householdRows(transactions,accounts))
                     item { Text("Recurring merchant candidates · based on posted purchases in at least two calendar months. Verify which are actual bills or subscriptions.", color=Color(0xFF92979D),fontSize=12.sp) }
                     if (recurring.isEmpty()) item { Text("Not enough recurring history yet.",color=Color(0xFF92979D)) }
                     items(recurring, key={ it.merchant + "|" + it.currency }) { candidate ->
@@ -1010,8 +1020,14 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                                     Text(account.institution.ifBlank { "Other institution" } + " · " + account.type.replace("_", " ").lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }, color = Color(0xFF92979D), fontSize = 10.sp)
                                                 }
                                                 Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(if (account.isLiability || account.type == "CREDIT_CARD") "OWED" else "BALANCE", color = Color(0xFF7D8682), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
+                                                    Text(if (account.valueTracked) "EST. VALUE" else if (account.isLiability || account.type == "CREDIT_CARD") "OWED" else "BALANCE", color = Color(0xFF7D8682), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
                                                     Text(moneyForCurrency(currentBalances[account.id] ?: account.balanceMinor, account.currency), color = if (account.isLiability || account.type == "CREDIT_CARD") Color(0xFFFFA6A6) else Color(0xFFF2F4F3), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                                                }
+                                            }
+                                            if (account.type == "INVESTMENT") {
+                                                if (account.valueTracked) InvestmentFundingSummary(account, transactions)
+                                                TextButton(onClick = { investmentTrackingId = account.id }) {
+                                                    Text(if (account.valueTracked) "Update value / contributions" else "Track deposits + total value")
                                                 }
                                             }
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1020,7 +1036,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                                 }
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                                 TextButton(onClick = { openAccountActivity(account) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("ACTIVITY", fontSize = 10.sp) }
-                                                TextButton(onClick = { editingAccount = account.copy(balanceMinor = currentBalances[account.id] ?: account.balanceMinor); showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("EDIT", fontSize = 10.sp) }
+                                                TextButton(onClick = { editingAccount = if (account.valueTracked) account else account.copy(balanceMinor = currentBalances[account.id] ?: account.balanceMinor); showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("EDIT", fontSize = 10.sp) }
                                                 TextButton(onClick = { deleteAccountId=account.id }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("DELETE", color = MaterialTheme.colorScheme.error, fontSize = 10.sp) }
                                             }
                                         }
@@ -1047,11 +1063,11 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text("INVESTMENT VALUE", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                        Text("DETAILED HOLDINGS VALUE", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                                         Text(money.format(convertedHoldingValue / 100.0), color = Color(0xFFF2F4F3), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                                     }
                                     Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text("UNREALIZED RETURN", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                        Text("HOLDINGS RETURN", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                                         Text((if (portfolioGain >= 0) "+" else "−") + money.format(kotlin.math.abs(portfolioGain) / 100.0), color = if (portfolioGain >= 0) Color(0xFF5EEAD4) else Color(0xFFFFA6A6), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                         Text("%.2f".format(Locale.CANADA, portfolioReturnPercent) + "%", color = if (portfolioGain >= 0) Color(0xFF5EEAD4) else Color(0xFFFFA6A6), fontSize = 10.sp)
                                     }
@@ -1076,6 +1092,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                             Text(holding.name + if (holding.symbol.isNotBlank()) " (" + holding.symbol + ")" else "", color = Color(0xFFF2F4F3), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                             Text(holding.assetType.replace("_", " ") + " · Qty " + holding.quantity + " · " + holding.currency, color = Color(0xFF92979D), fontSize = 10.sp)
+                                            if (accounts.any { it.id == holding.accountId && it.valueTracked }) Text("Included in account total; not added again", color = Color(0xFF5EEAD4), fontSize = 10.sp)
                                             Text("Cost " + moneyForCurrency(holding.costBasisMinor, holding.currency), color = Color(0xFF92979D), fontSize = 10.sp)
                                         }
                                         Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1114,7 +1131,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         TextButton(onClick={pricesLauncher.launch(arrayOf("text/*","application/csv","application/octet-stream"))}){Text("Import price CSV")}
                     }
                 }
-                item { WealthHistoryPanel(viewModel,data,cadAssets,cadLiabilities,convertedHoldingValue,!hasUnconvertedBalances,usdToCadRate,inrToCadRate) }
+                item { WealthHistoryPanel(viewModel,data,cadAssets,cadLiabilities,convertedHoldingValue + aggregateInvestmentValue,!hasUnconvertedBalances,usdToCadRate,inrToCadRate) }
             }
             if (selectedTab == "Settings") {
             item {
@@ -1368,12 +1385,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     val activityRows = if (portfolioAccountId != null) monthRows.filter { it.accountId == portfolioAccountId } else monthRows
                     val activityAccount = accounts.firstOrNull { it.id == portfolioAccountId }
                     val activityIncome = if (activityAccount != null)
-                        activityRows.filter { it.status == "POSTED" && it.kind != "HOLD" && it.direction == "INFLOW" && it.currency.equals(activityAccount.currency,true) }.sumOf { it.amountMinor }
-                        else activityRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { txCad(it) }
+                        activityRows.filter { (!activityAccount.valueTracked || InvestmentTracking.isFunding(it)) && it.status == "POSTED" && it.kind != "HOLD" && it.direction == "INFLOW" && it.currency.equals(activityAccount.currency,true) }.sumOf { it.amountMinor }
+                        else InvestmentTracking.householdRows(activityRows,accounts).filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { txCad(it) }
                     val activitySpend = if (activityAccount != null)
-                        activityRows.filter { it.status == "POSTED" && it.kind != "HOLD" && it.direction == "OUTFLOW" && it.currency.equals(activityAccount.currency,true) }.sumOf { it.amountMinor }
-                        else activityRows.filter { it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { txCad(it) } -
-                            activityRows.filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { txCad(it) }
+                        activityRows.filter { (!activityAccount.valueTracked || InvestmentTracking.isFunding(it)) && it.status == "POSTED" && it.kind != "HOLD" && it.direction == "OUTFLOW" && it.currency.equals(activityAccount.currency,true) }.sumOf { it.amountMinor }
+                        else InvestmentTracking.householdRows(activityRows,accounts).filter { it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { txCad(it) } -
+                            InvestmentTracking.householdRows(activityRows,accounts).filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { txCad(it) }
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -1829,6 +1846,15 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             confirmButton = { TextButton(onClick = { showScreenPreview = false }) { Text("Close") } }
         )
     }
+    investmentTrackingId?.let { id -> accounts.firstOrNull { it.id == id }?.let { account ->
+        InvestmentTrackingDialog(account, onDismiss = { investmentTrackingId = null }, onSave = { saved ->
+            viewModel.savePlanning {
+                require(dao.accountById(id) == account) { "Account changed; reopen the tracking editor." }
+                dao.saveAccount(saved)
+            }
+            investmentTrackingId = null
+        })
+    } }
     if (showAccountDialog) {
         AccountEditor(
             existing = editingAccount,
@@ -1841,6 +1867,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         return@launch
                     }
                     val stored = old?.let { previous -> dao.accountById(previous.id) }
+                    if (stored?.valueTracked == true && (type != stored.type || currency != stored.currency || balanceMinor != stored.balanceMinor)) {
+                        dialogMessage = "Use Update value / contributions to change tracking mode or the saved value."
+                        return@launch
+                    }
                     val saved = if (stored != null && old != null && balanceMinor == old.balanceMinor &&
                         stored.currency.equals(currency,true) && stored.type == type)
                         stored.copy(name = name, institution = institution)
@@ -2759,7 +2789,7 @@ private fun AccountEditor(
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, Long) -> Unit
 ) {
-    val banks = listOf("Scotia", "TD", "CIBC", "RBC", "SBI", "HDFC", "Other")
+    val banks = listOf("Scotia", "TD", "CIBC", "RBC", "Wealthsimple", "SBI", "HDFC", "Other")
     var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
     var institution by remember(existing?.id) { mutableStateOf(existing?.institution?.ifBlank { "Other" } ?: "Other") }
     var type by remember(existing?.id) { mutableStateOf(existing?.type ?: "CHEQUING") }
@@ -2803,8 +2833,10 @@ private fun AccountEditor(
                                 institution = bank
                                 bankMenu = false
                                 if (name.isBlank()) name = bank + " " + type.replace("_", " ").lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }
-                                if (bank == "SBI" || bank == "HDFC") currency = "INR"
-                                else if (currency == "INR") currency = "CAD"
+                                if (existing?.valueTracked != true) {
+                                    if (bank == "SBI" || bank == "HDFC") currency = "INR"
+                                    else if (currency == "INR") currency = "CAD"
+                                }
                             })
                         }
                     }
@@ -2813,7 +2845,7 @@ private fun AccountEditor(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("CHEQUING", "SAVINGS", "CREDIT_CARD").forEach { option ->
                         val selected = type == option
-                        Surface(Modifier.weight(1f).clickable { type = option }, color = if (selected) Color(0xFF17413B) else Color(0xFF171B20), shape = RoundedCornerShape(10.dp), border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) Color(0xFF5EEAD4) else Color.White.copy(alpha = .08f))) {
+                        Surface(Modifier.weight(1f).clickable(enabled = existing?.valueTracked != true) { type = option }, color = if (selected) Color(0xFF17413B) else Color(0xFF171B20), shape = RoundedCornerShape(10.dp), border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) Color(0xFF5EEAD4) else Color.White.copy(alpha = .08f))) {
                             Box(Modifier.padding(vertical = 11.dp, horizontal = 2.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                 Text(option.replace("_", " "), color = if (selected) Color(0xFF5EEAD4) else Color(0xFFB6BFBB), fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
                             }
@@ -2824,16 +2856,16 @@ private fun AccountEditor(
                 if (moreTypes) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("CASH", "INVESTMENT", "LOAN", "MORTGAGE").forEach { option ->
-                            Surface(Modifier.clickable { type = option }, color = if (type == option) Color(0xFF17413B) else Color(0xFF171B20), shape = RoundedCornerShape(9.dp)) {
+                            Surface(Modifier.clickable(enabled = existing?.valueTracked != true) { type = option }, color = if (type == option) Color(0xFF17413B) else Color(0xFF171B20), shape = RoundedCornerShape(9.dp)) {
                                 Text(option, color = if (type == option) Color(0xFF5EEAD4) else Color(0xFFB6BFBB), fontSize = 9.sp, modifier = Modifier.padding(9.dp))
                             }
                         }
                     }
                 }
                 OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Account name") }, singleLine = true)
-                OutlinedTextField(value = currency, onValueChange = { currency = it.uppercase(Locale.ROOT).filter { ch -> ch.isLetter() }.take(3) }, modifier = Modifier.fillMaxWidth(), label = { Text("Currency code") }, singleLine = true)
-                OutlinedTextField(value = balance, onValueChange = { balance = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' || ch == '-' } }, modifier = Modifier.fillMaxWidth(), label = { Text(if (type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")) "Amount owed" else "Current balance") }, singleLine = true)
-                Text("Enter the current balance as a snapshot; subsequent posted movements adjust it. Enter liabilities as positive amounts owed; investment balances exclude separately tracked holdings.", color = Color(0xFF92979D), fontSize = 10.sp)
+                OutlinedTextField(value = currency, onValueChange = { currency = it.uppercase(Locale.ROOT).filter { ch -> ch.isLetter() }.take(3) }, modifier = Modifier.fillMaxWidth(), label = { Text("Currency code") }, enabled = existing?.valueTracked != true, singleLine = true)
+                OutlinedTextField(value = balance, onValueChange = { balance = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' || ch == '-' } }, modifier = Modifier.fillMaxWidth(), label = { Text(if (existing?.valueTracked == true) "Saved total market value" else if (type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")) "Amount owed" else "Current balance") }, enabled = existing?.valueTracked != true, singleLine = true)
+                Text(if (existing?.valueTracked == true) "Update total value and contributions from the Portfolio account card." else "Enter the current balance as a snapshot; subsequent posted movements adjust it. Enter liabilities as positive amounts owed; investment balances exclude separately tracked holdings.", color = Color(0xFF92979D), fontSize = 10.sp)
             }
         },
         confirmButton = { TextButton(onClick = { if (name.isNotBlank() && Money.validCurrency(currency) && parsed != null) onSave(name.trim(), institution, type, currency, parsed) }) { Text("Save") } },
