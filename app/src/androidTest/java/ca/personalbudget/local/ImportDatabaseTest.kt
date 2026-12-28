@@ -92,4 +92,30 @@ class ImportDatabaseTest {
         assertEquals(2, CsvManager.importTransactions(db, preview(row, row), account, mapping).duplicates)
         assertEquals(2, dao.allTransactions().size)
     }
+
+    @Test fun approvedPartialImportPreservesSnapshotAndCanReimportCorrectedFile() = runBlocking {
+        val bad = listOf("28/12/2026", "SHOP", "bad")
+        val result = CsvManager.importTransactions(db, preview(row,bad), account, mapping,
+            StatementSnapshot(999, 10), approvedSkippedRows = setOf(3))
+        assertEquals(1, result.imported)
+        assertEquals(1, result.skipped)
+        assertFalse(result.snapshotUpdated)
+        assertEquals(account, dao.accountById(account.id))
+        assertEquals(1, dao.allReceipts().size)
+        assertEquals(1, dao.observeImportBatches().first().single().skipped)
+        val corrected = bad.toMutableList().apply { this[2] = "4.50" }
+        val retry = CsvManager.importTransactions(db, preview(row,corrected), account, mapping)
+        assertEquals(1, retry.imported)
+        assertEquals(1, retry.duplicates)
+        assertEquals(2, dao.allTransactions().size)
+    }
+
+    @Test fun approvalMustMatchActualInvalidRows() = runBlocking {
+        val bad = listOf("28/12/2026", "SHOP", "bad")
+        val result = runCatching { CsvManager.importTransactions(db, preview(row,bad), account, mapping,
+            approvedSkippedRows = setOf(2)) }
+        assertTrue(result.isFailure)
+        assertTrue(dao.allTransactions().isEmpty())
+        assertTrue(dao.allReceipts().isEmpty())
+    }
 }
