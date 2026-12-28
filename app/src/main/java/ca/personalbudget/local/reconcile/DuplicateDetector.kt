@@ -23,75 +23,39 @@ object DuplicateDetector {
     private const val MIN_DESCRIPTION_SIMILARITY = 0.42
 
     fun findCandidates(transactions: List<Transaction>): List<DuplicateCandidateGroup> {
-        val rows = transactions.filter {
-            it.matchedTransactionId == null &&
-                it.transferGroupId == null
-        }.sortedBy { it.occurredAt }
+        val rows = transactions.sortedBy { it.occurredAt }
 
-        if (rows.size < 2) return emptyList()
+        if (rows.isEmpty()) return emptyList()
 
-        val parent = rows.associate { it.id to it.id }.toMutableMap()
-        val pairScores = mutableMapOf<Pair<Long, Long>, Double>()
-
-        fun root(id: Long): Long {
-            var current = id
-            while (parent[current] != current) {
-                current = parent[current] ?: current
-            }
-            var compress = id
-            while (parent[compress] != current) {
-                val next = parent[compress] ?: current
-                parent[compress] = current
-                compress = next
-            }
-            return current
+        val candidates = mutableListOf<DuplicateCandidateGroup>()
+        val used = mutableSetOf<Long>()
+        val orderedRows = rows.sortedWith(compareByDescending<Transaction> { it.matchedTransactionId != null || it.transferGroupId != null }
+            .thenByDescending { it.userConfirmed }
+            .thenByDescending { it.status == "POSTED" }.thenBy { it.occurredAt })
+        fun score(a: Transaction, b: Transaction): Double {
+            if (!ImportReconciler.possible(a,b)) return 0.0
+            val similarity = descriptionSimilarity(a,b)
+            if (a.status == "DUPLICATE_REVIEW" || b.status == "DUPLICATE_REVIEW") return maxOf(0.42, similarity)
+            return if (compatibleKinds(a.kind,b.kind)) similarity else 0.0
         }
-
-        fun union(a: Long, b: Long) {
-            val ra = root(a)
-            val rb = root(b)
-            if (ra != rb) parent[rb] = ra
-        }
-
-        for (i in rows.indices) {
-            val left = rows[i]
-            for (j in i + 1 until rows.size) {
-                val right = rows[j]
-                val dateDistance = abs(right.occurredAt - left.occurredAt)
-                if (dateDistance > MAX_DATE_DISTANCE_MS) {
-                    if (right.occurredAt > left.occurredAt) break
-                    continue
-                }
-                if (left.amountMinor != right.amountMinor ||
-                    !left.currency.equals(right.currency, ignoreCase = true) ||
-                    !left.direction.equals(right.direction, ignoreCase = true) ||
-                    !compatibleKinds(left.kind, right.kind)
-                ) continue
-
-                val similarity = descriptionSimilarity(left, right)
-                if (similarity >= MIN_DESCRIPTION_SIMILARITY) {
-                    union(left.id, right.id)
-                    pairScores[orderedPair(left.id, right.id)] = similarity
-                }
+        for (left in orderedRows) {
+            if (left.id in used) continue
+            val group = mutableListOf(left)
+            for (right in orderedRows) {
+                if (right.id == left.id || right.id in used || right.matchedTransactionId != null || right.transferGroupId != null) continue
+                if (group.all { score(it,right) >= MIN_DESCRIPTION_SIMILARITY }) group.add(right)
             }
+            if (group.size < 2) continue
+            used.addAll(group.map { it.id })
+            val confidence = group.drop(1).minOf { (score(left,it) * 100).toInt() }.coerceIn(42,99)
+            candidates.add(DuplicateCandidateGroup(group.map { it.id }.sorted().joinToString("-"), group,
+                confidence, "Same account, currency, amount and direction; nearby date / similar description"))
         }
-
-        return rows.groupBy { root(it.id) }
-            .values
-            .filter { it.size > 1 }
-            .map { group ->
-                val ids = group.map { it.id }.toSet()
-                val scores = pairScores.filterKeys { it.first in ids && it.second in ids }.values
-                val confidence = ((scores.maxOrNull() ?: MIN_DESCRIPTION_SIMILARITY) * 100).toInt().coerceIn(42, 99)
-                val ordered = group.sortedWith(compareBy<Transaction> { it.occurredAt }.thenBy { it.id })
-                DuplicateCandidateGroup(
-                    key = ordered.map { it.id }.sorted().joinToString("-"),
-                    transactions = ordered,
-                    confidence = confidence,
-                    reason = "Same amount and currency · date within 36 hours · similar description"
-                )
-            }
-            .sortedByDescending { it.confidence }
+        // Surface flagged rows even when the original has since been deleted or edited.
+        rows.filter { it.status == "DUPLICATE_REVIEW" && it.id !in used }.forEach {
+            candidates.add(DuplicateCandidateGroup(it.id.toString(), listOf(it), 42, "Possible duplicate; verify this record before posting"))
+        }
+        return candidates.sortedByDescending { it.confidence }
     }
 
     private fun compatibleKinds(a: String, b: String): Boolean {

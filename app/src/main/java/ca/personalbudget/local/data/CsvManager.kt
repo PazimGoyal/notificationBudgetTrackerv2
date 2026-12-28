@@ -9,6 +9,10 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
+import ca.personalbudget.local.reconcile.ImportReconciler
+import ca.personalbudget.local.reconcile.IngestOutcome
+import ca.personalbudget.local.reconcile.TransactionMatcher
+import kotlinx.coroutines.CancellationException
 import java.util.Date
 import java.util.Locale
 
@@ -28,7 +32,7 @@ object CsvManager {
         val categoryColumn: Int? = null,
         val typeColumn: Int? = null,
         val positiveAmountDirection: String = "OUTFLOW",
-        dateFormat: String = "AUTO"
+        val dateFormat: String = "AUTO"
     )
 
     suspend fun readPreview(context: Context, uri: Uri): CsvPreview = withContext(Dispatchers.IO) {
@@ -45,10 +49,11 @@ object CsvManager {
         val duplicates: Int,
         val skipped: Int,
         val linked: Int,
-        val errors: List<String>
+        val errors: List<String>,
+        val duplicateReview: Int = 0
     ) {
         fun summary(): String =
-            "Imported: " + imported + "\nDuplicates skipped: " + duplicates + "\nRows skipped: " + skipped + "\nCross-account pairs linked: " + linked +
+            "Imported: " + imported + "\nDuplicates skipped: " + duplicates + "\nRows skipped: " + skipped + "\nCross-account pairs linked: " + linked + "\nPossible duplicates in Review: " + duplicateReview +
                 if (errors.isEmpty()) "" else "\n\n" + errors.take(5).joinToString("\n")
     }
 
@@ -73,11 +78,14 @@ object CsvManager {
 
             val headers = records.first().map(::header)
             val rules = dao.getMerchantRules()
-            val categoryNames = dao.observeCategories().first().map { it.name }.toMutableSet()
-            for (name in CategoryEngine.defaults) {
-                dao.insertCategory(Category(name))
-                categoryNames.add(name)
-            }
+            dao.seedCategories()
+            val dates = records.drop(1).mapNotNull { it.getOrNull(mapping.dateColumn)?.trim()?.takeIf(String::isNotBlank) }
+            val effectiveFormat = if (mapping.dateFormat == "AUTO") StatementDates.infer(dates)
+                ?: return@withContext ImportResult(0,0,0,0,listOf("Choose one date format before importing."))
+                else mapping.dateFormat
+            val batchIds = mutableListOf<Long>()
+            val occurrences = mutableMapOf<String,Int>()
+            var duplicateReview = 0
 
             records.drop(1).forEachIndexed { index, cells ->
                 if (cells.all { it.isBlank() }) return@forEachIndexed
@@ -90,15 +98,16 @@ object CsvManager {
                         }
                         return mapped(position)
                     }
-                    val merchant = mapped(mapping.descriptionColumn)
+                    val originalMerchant = mapped(mapping.descriptionColumn)
                         ?: throw IllegalArgumentException("Missing description")
+                    val merchant = CategoryEngine.cleanMerchant(originalMerchant)
                     val dateText = mapped(mapping.dateColumn)
                         ?: throw IllegalArgumentException("Missing date")
-                    val timestamp = parseDate(dateText, mapping.dateFormat)
+                    val timestamp = StatementDates.parse(dateText, effectiveFormat)
                         ?: throw IllegalArgumentException("Unrecognized date: " + dateText)
-                    val debit = parseAmount(mapped(mapping.debitColumn))
-                    val credit = parseAmount(mapped(mapping.creditColumn))
-                    val generic = parseAmount(mapped(mapping.amountColumn))
+                    val debit = Money.parse(mapped(mapping.debitColumn))
+                    val credit = Money.parse(mapped(mapping.creditColumn))
+                    val generic = Money.parse(mapped(mapping.amountColumn))
                     fun value(vararg names: String): String? = when (names.firstOrNull()) {
                         "currency" -> mapped(mapping.currencyColumn) ?: auto(*names)
                         "category" -> mapped(mapping.categoryColumn) ?: auto(*names)
@@ -107,28 +116,33 @@ object CsvManager {
                         else -> auto(*names)
                     }
                     val amount = when {
-                        debit != null && debit != 0.0 -> kotlin.math.abs(debit)
-                        credit != null && credit != 0.0 -> kotlin.math.abs(credit)
-                        generic != null && generic != 0.0 -> kotlin.math.abs(generic)
+                        debit != null && debit != 0L -> kotlin.math.abs(debit)
+                        credit != null && credit != 0L -> kotlin.math.abs(credit)
+                        generic != null && generic != 0L -> kotlin.math.abs(generic)
                         else -> throw IllegalArgumentException("Missing or invalid amount")
                     }
-                    val direction = when {
-                        debit != null && debit != 0.0 -> "OUTFLOW"
-                        credit != null && credit != 0.0 -> "INFLOW"
-                        generic != null && generic < 0.0 -> if (mapping.positiveAmountDirection == "INFLOW") "OUTFLOW" else "INFLOW"
-                        generic != null && generic > 0.0 -> mapping.positiveAmountDirection
+                    require(debit == null || credit == null || debit == 0L || credit == 0L) { "Both debit and credit are nonzero" }
+                    val explicitDirection = auto("direction")?.uppercase(Locale.ROOT)?.takeIf { it in setOf("INFLOW","OUTFLOW") }
+                    val direction = explicitDirection ?: when {
+                        debit != null && debit != 0L -> "OUTFLOW"
+                        credit != null && credit != 0L -> "INFLOW"
+                        generic != null && generic < 0L -> if (mapping.positiveAmountDirection == "INFLOW") "OUTFLOW" else "INFLOW"
+                        generic != null && generic > 0L -> mapping.positiveAmountDirection
                         else -> "OUTFLOW"
                     }
                     val explicitType = (value("kind", "type", "transaction type") ?: "").uppercase(Locale.CANADA)
-                    val raw = listOfNotNull(merchant, value("notes", "memo", "raw text")).joinToString(" | ")
+                    val raw = listOfNotNull(originalMerchant, value("notes", "memo", "raw text"), "Original date: " + dateText).joinToString(" | ")
                     val combined = (merchant + " " + raw + " " + explicitType).uppercase(Locale.CANADA)
-                    val isCredit = (credit != null && credit != 0.0) || (generic != null && generic != 0.0 && direction == "INFLOW") ||
+                    val isCredit = (credit != null && credit != 0L) || (generic != null && generic != 0L && direction == "INFLOW") ||
                         (explicitType.contains("INCOME") || explicitType.contains("DEPOSIT") || explicitType == "CREDIT" ||
                         listOf("PAYROLL", "SALARY", "CREDIT RECEIVED").any(combined::contains))
 
                     val kind: String
                     val status: String
                     when {
+                        explicitType in setOf("PURCHASE","HOLD","TRANSFER","CARD_PAYMENT","REFUND","INCOME","FEE","UNKNOWN") -> {
+                            kind = explicitType; status = "REVIEW"
+                        }
                         listOf("CREDIT CARD PAYMENT", "CARD PAYMENT", "PAYMENT RECEIVED", "THANK YOU FOR YOUR PAYMENT", "BILL PAYMENT", "PAYMENT TO CREDIT CARD").any(combined::contains) -> {
                             kind = "CARD_PAYMENT"; status = "POSTED"
                         }
@@ -150,64 +164,42 @@ object CsvManager {
                         "TRANSFER" -> "Transfers"
                         "REFUND" -> CategoryEngine.categorize(merchant, rules)
                         "FEE" -> "Bank fees / interest"
-                        else -> CategoryEngine.categorize(merchant + " " + raw, rules)
+                        else -> CategoryEngine.categorize(merchant, rules)
                     }
-                    if (categoryNames.add(category)) dao.insertCategory(Category(category))
-                    val source = selectedAccount?.name ?: "CSV Import"
-                    val linkedAccount = selectedAccount
-                    val currency = (value("currency") ?: "CAD").uppercase(Locale.CANADA)
-                    val normalizedMerchant = CategoryEngine.normalize(merchant)
-                    val amountMinor = (amount * 100.0).toLong()
-                    val fingerprint = sha256(
-                        listOf(source.trim().lowercase(Locale.CANADA), timestamp.toString(),
-                            amountMinor.toString(), currency, normalizedMerchant, kind, direction).joinToString("|")
-                    )
-
-                    val existingRows = dao.observeAll().first()
-                    val sameBankDuplicate = existingRows.any { existing ->
-                        existing.sourceAccount.equals(source, ignoreCase = true) &&
-                            existing.currency.equals(currency, ignoreCase = true) &&
-                            existing.amountMinor == amountMinor &&
-                            existing.direction == direction &&
-                            existing.kind == kind &&
-                            sameCalendarDay(existing.occurredAt, timestamp) &&
-                            CategoryEngine.normalize(existing.merchant) == normalizedMerchant
+                    val accountName = auto("account", "source", "source account")
+                    val linkedAccount = selectedAccount ?: accountName?.let { dao.findAccountByName(it) }
+                    val source = linkedAccount?.name ?: accountName ?: "CSV Import"
+                    val currency = (value("currency") ?: linkedAccount?.currency ?: "CAD").uppercase(Locale.ROOT)
+                    require(Money.validCurrency(currency)) { "Unsupported currency: " + currency }
+                    require(linkedAccount == null || linkedAccount.currency.equals(currency,true)) { "Currency differs from selected account" }
+                    val amountMinor = amount
+                    val legacyFingerprint = sha256(listOf(source.trim().lowercase(Locale.CANADA), timestamp.toString(),
+                        amountMinor.toString(), currency, CategoryEngine.normalize(originalMerchant), kind, direction).joinToString("|"))
+                    val tx = Transaction(sourceAccount = source, accountId = linkedAccount?.id, merchant = merchant,
+                        amountMinor = amountMinor, currency = currency, occurredAt = timestamp, rawText = raw,
+                        status = "REVIEW", kind = kind, category = category, externalFingerprint = "",
+                        userConfirmed = false, direction = direction)
+                    val identity = ImportReconciler.rowIdentity(tx)
+                    val ordinal = (occurrences[identity] ?: 0) + 1
+                    occurrences[identity] = ordinal
+                    val bankId = auto("transaction id", "reference number", "reference id", "transaction reference")
+                    val key = "csv:" + ImportReconciler.hash(
+                        if (bankId != null) listOf(linkedAccount?.id ?: source, bankId, currency, direction).joinToString("|")
+                        else identity + "|" + ordinal)
+                    val result = dao.ingest(tx, key, "CSV", batchIds, if (ordinal == 1) legacyFingerprint else null)
+                    result.id?.let { batchIds.add(it) }
+                    when (result.outcome) {
+                        IngestOutcome.REPLAY, IngestOutcome.MATCHED -> duplicates++
+                        IngestOutcome.INSERTED -> imported++
+                        IngestOutcome.DUPLICATE_REVIEW -> { imported++; duplicateReview++ }
                     }
-                    if (dao.findFingerprint(fingerprint) != null || sameBankDuplicate) {
-                        val existing = existingRows.firstOrNull { row ->
-                            row.sourceAccount.equals(source, ignoreCase = true) &&
-                                row.currency.equals(currency, ignoreCase = true) &&
-                                row.amountMinor == amountMinor && row.direction == direction &&
-                                row.kind == kind && sameCalendarDay(row.occurredAt, timestamp) &&
-                                CategoryEngine.normalize(row.merchant) == normalizedMerchant
-                        }
-                        duplicates++
-                    } else {
-                        dao.insert(
-                            Transaction(
-                                sourceAccount = source,
-                                accountId = linkedAccount?.id,
-                                merchant = merchant,
-                                amountMinor = amountMinor,
-                                currency = currency,
-                                occurredAt = timestamp,
-                                rawText = raw,
-                                status = "REVIEW", // CSV imports always require explicit user approval.
-                                kind = kind,
-                                category = category,
-                                externalFingerprint = fingerprint,
-                                userConfirmed = false,
-                                direction = direction
-                            )
-                        )
-                        imported++
-                    }
-                } catch (e: Exception) {
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
                     skipped++
                     if (errors.size < 10) errors.add("Row " + (index + 2) + ": " + (e.message ?: "Invalid row"))
                 }
             }
-            ImportResult(imported, duplicates, skipped, 0, errors)
+            ImportResult(imported, duplicates, skipped, TransactionMatcher.linkUnambiguous(dao), errors, duplicateReview)
         }
 
     suspend fun exportTransactions(context: Context, uri: Uri, dao: TransactionDao) =
@@ -219,7 +211,7 @@ object CsvManager {
                 rows.forEach { tx ->
                     val values = listOf(
                         dateFormat.format(Date(tx.occurredAt)),
-                        "%.2f".format(Locale.CANADA, tx.amountMinor / 100.0),
+                        java.math.BigDecimal.valueOf(tx.amountMinor, 2).toPlainString(),
                         tx.currency, tx.merchant, tx.category, tx.sourceAccount,
                         tx.status, tx.kind, tx.direction, tx.rawText
                     )
@@ -227,11 +219,6 @@ object CsvManager {
                 }
             } ?: throw IllegalStateException("Could not create the CSV file.")
         }
-
-    private fun sameCalendarDay(a: Long, b: Long): Boolean {
-        val day = 24L * 60L * 60L * 1000L
-        return a / day == b / day
-    }
 
     private fun parseCsv(text: String): List<List<String>> {
         val rows = mutableListOf<List<String>>()
@@ -258,6 +245,7 @@ object CsvManager {
             }
             i++
         }
+        require(!quoted) { "CSV contains an unterminated quoted field." }
         if (cell.isNotEmpty() || row.isNotEmpty()) {
             row.add(cell.toString()); rows.add(row)
         }
@@ -267,43 +255,8 @@ object CsvManager {
     private fun header(value: String): String = value.trim().lowercase(Locale.CANADA)
         .replace("_", " ").replace(Regex("\\s+"), " ")
 
-    private fun parseAmount(value: String?): Double? {
-        if (value.isNullOrBlank()) return null
-        val cleaned = value.trim().replace("CAD", "", true).replace("USD", "", true)
-            .replace("C$", "").replace("$", "").replace(",", "")
-            .replace("(", "-").replace(")", "").trim()
-        return cleaned.toDoubleOrNull()
-    }
+    fun parseDateForPreview(value: String, dateFormat: String): Long? = StatementDates.parse(value, dateFormat)
 
-    fun parseDateForPreview(value: String, dateFormat: String): Long? = parseDate(value, dateFormat)
-
-    private fun parseDate(value: String, dateFormat: String): Long? {
-        val text = value.trim()
-        val slashParts = Regex("""^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[ T](\d{1,2}:\d{2}(?::\d{2})?))?$""").matchEntire(text)
-        if (slashParts != null) {
-            val first = slashParts.groupValues[1].toIntOrNull() ?: return null
-            val second = slashParts.groupValues[2].toIntOrNull() ?: return null
-            val time = slashParts.groupValues[4]
-            val pattern = when (dateFormat) {
-                "DD/MM/YYYY" -> "dd/MM/yyyy"
-                "MM/DD/YYYY" -> "MM/dd/yyyy"
-                "AUTO" -> when { first > 12 && second in 1..12 -> "dd/MM/yyyy"; second > 12 && first in 1..12 -> "MM/dd/yyyy"; else -> return null }
-                else -> return null
-            } + when { time.isBlank() -> ""; time.count { it == ':' } == 1 -> " HH:mm"; else -> " HH:mm:ss" }
-            return parseStrict(text, pattern)
-        }
-        val patterns = when (dateFormat) {
-            "YYYY-MM-DD" -> listOf("yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm")
-            "YYYYMMDD" -> listOf("yyyyMMdd")
-            else -> listOf("yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm", "yyyy-MM-dd", "MMM d, yyyy", "MMMM d, yyyy", "yyyyMMdd")
-        }
-        for (pattern in patterns) parseStrict(text, pattern)?.let { return it }
-        return text.toLongOrNull()?.let { raw -> if (raw < 10_000_000_000L) raw * 1000L else raw }
-    }
-
-    private fun parseStrict(value: String, pattern: String): Long? = try {
-        SimpleDateFormat(pattern, Locale.CANADA).apply { isLenient = false }.parse(value)?.time
-    } catch (_: Exception) { null }
     private fun quote(value: String): String =
         "\"" + value.replace("\"", "\"\"") + "\""
 

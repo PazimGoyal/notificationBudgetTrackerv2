@@ -42,6 +42,12 @@ import ca.personalbudget.local.data.BackupStore
 import ca.personalbudget.local.data.Category
 import ca.personalbudget.local.data.CategoryEngine
 import ca.personalbudget.local.data.CsvManager
+import ca.personalbudget.local.data.Money
+import ca.personalbudget.local.data.StatementDates
+import ca.personalbudget.local.data.AccountLedger
+import ca.personalbudget.local.data.BudgetAnalytics
+import ca.personalbudget.local.reconcile.TransactionMatcher
+import ca.personalbudget.local.reconcile.ImportReconciler
 import ca.personalbudget.local.data.MerchantRule
 import ca.personalbudget.local.data.Transaction
 import ca.personalbudget.local.data.TransactionDao
@@ -62,9 +68,17 @@ import java.time.ZoneId
 import java.time.format.DateTimeParseException
 
 class MainActivity : ComponentActivity() {
+    private var requiresUnlock by mutableStateOf(false)
+    private val securityPrefs by lazy { getSharedPreferences("wealth_settings", MODE_PRIVATE) }
+    override fun onStop() {
+        super.onStop()
+        if (securityPrefs.getBoolean("app_lock",false)) requiresUnlock = true
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dao = BudgetDatabase.get(this).transactions()
+        requiresUnlock = securityPrefs.getBoolean("app_lock",false)
+        if (requiresUnlock || securityPrefs.getBoolean("protect_screen",false)) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -82,12 +96,49 @@ class MainActivity : ComponentActivity() {
                     onError = Color(0xFF0A0B0D)
                 )
             ) {
+                val credentialLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                    if (it.resultCode == android.app.Activity.RESULT_OK) requiresUnlock = false
+                }
+                var unlockMessage by remember { mutableStateOf("") }
                 BudgetScreen(
                     dao = dao,
                     onNotificationAccess = {
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     }
                 )
+                if (requiresUnlock) {
+                    androidx.compose.ui.window.Dialog(onDismissRequest = {},
+                        properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress=false,dismissOnClickOutside=false,usePlatformDefaultWidth=false,
+                            securePolicy=androidx.compose.ui.window.SecureFlagPolicy.SecureOn)) {
+                        Surface(Modifier.fillMaxSize(), color=Color(0xFF0A0B0D)) {
+                            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), verticalArrangement=Arrangement.Center,
+                                horizontalAlignment=androidx.compose.ui.Alignment.CenterHorizontally) {
+                                Text("Personal Budget locked",style=MaterialTheme.typography.headlineSmall)
+                                Text(unlockMessage, color=MaterialTheme.colorScheme.error)
+                                Button(onClick = {
+                                    val manager = getSystemService(android.app.KeyguardManager::class.java)
+                                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                                        runCatching {
+                                            val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this@MainActivity)
+                                                .setTitle("Unlock Personal Budget")
+                                                .setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                                    android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL).build()
+                                            prompt.authenticate(android.os.CancellationSignal(), mainExecutor,
+                                                object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                                                    override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult) { requiresUnlock = false }
+                                                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) { unlockMessage = errString.toString() }
+                                                })
+                                        }.onFailure { unlockMessage = "Use your device screen lock to unlock."
+                                            manager?.createConfirmDeviceCredentialIntent("Unlock Personal Budget","Confirm screen lock")?.let { credentialLauncher.launch(it) } }
+                                    } else {
+                                        val intent = manager?.createConfirmDeviceCredentialIntent("Unlock Personal Budget","Confirm screen lock")
+                                        if (intent != null) credentialLauncher.launch(intent) else unlockMessage = "Device screen lock is unavailable."
+                                    }
+                                }) { Text("Unlock") }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -128,6 +179,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val settingsPrefs = remember { context.getSharedPreferences("wealth_settings", android.content.Context.MODE_PRIVATE) }
     var monthlyBudgetMinor by remember { mutableLongStateOf(settingsPrefs.getLong("monthly_budget_minor", 250000L)) }
     var usdToCadText by remember { mutableStateOf(settingsPrefs.getString("usd_to_cad_rate", "").orEmpty()) }
+    var inrToCadText by remember { mutableStateOf(settingsPrefs.getString("inr_to_cad_rate", "").orEmpty()) }
     var showMonthlyBudgetDialog by remember { mutableStateOf(false) }
     var showExchangeRateDialog by remember { mutableStateOf(false) }
     var showHoldingDialog by remember { mutableStateOf(false) }
@@ -135,6 +187,12 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var monthOffset by remember { mutableIntStateOf(0) }
     var dialogMessage by remember { mutableStateOf<String?>(null) }
     var restoreBackupUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showBackupPassword by remember { mutableStateOf(false) }
+    var backupPassword by remember { mutableStateOf("") }
+    var restorePassword by remember { mutableStateOf("") }
+    var hideWidget by remember { mutableStateOf(settingsPrefs.getBoolean("hide_widget_amounts",false)) }
+    var appLock by remember { mutableStateOf(settingsPrefs.getBoolean("app_lock",false)) }
+    var protectScreen by remember { mutableStateOf(settingsPrefs.getBoolean("protect_screen",false)) }
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
     var showTransactionDialog by remember { mutableStateOf(false) }
     var showCategoryDialog by remember { mutableStateOf(false) }
@@ -150,6 +208,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var filterKind by remember { mutableStateOf("All types") }
     var filterStatus by remember { mutableStateOf("All statuses") }
     var filterAccount by remember { mutableStateOf("All accounts") }
+    var portfolioAccountId by remember { mutableStateOf<String?>(null) }
     var sortOrder by remember { mutableStateOf("Newest first") }
     var showBulkCategoryDialog by remember { mutableStateOf(false) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
@@ -162,7 +221,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var showTransferMatchDialog by remember { mutableStateOf(false) }
     var showDuplicateDialog by remember { mutableStateOf(false) }
     var duplicateDeleteTarget by remember { mutableStateOf<Transaction?>(null) }
-    var dismissedDuplicateGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var dismissedDuplicateGroups by remember { mutableStateOf(context.getSharedPreferences("duplicate_review",android.content.Context.MODE_PRIVATE).getStringSet("distinct_groups",emptySet())?.toSet() ?: emptySet()) }
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
     var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
     var captureDiagnosticsVersion by remember { mutableIntStateOf(0) }
@@ -178,7 +237,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val listenerConnected = remember(captureDiagnosticsVersion) { capturePrefs.getBoolean("listener_connected", false) }
 
     LaunchedEffect(dao) {
-        dao.insertCategories(CategoryEngine.defaults.map { Category(it) })
+        dao.seedCategories()
+        dao.cleanExistingMerchants()
+        dao.reconcileExistingExact()
+        dao.validateExistingTransferGroups()
+        TransactionMatcher.linkUnambiguous(dao)
         launch { dao.observeAll().collectLatest { transactions = it } }
         launch { dao.observeCategories().collectLatest { categories = it } }
         launch { dao.observeAccounts().collectLatest { accounts = it } }
@@ -201,44 +264,45 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         add(Calendar.MONTH, 1)
     }.timeInMillis
     val monthRows = transactions.filter { it.occurredAt >= start && it.occurredAt < end }
-    val weeklySpend = (0..3).map { weekIndex ->
+    val usdToCadRate = usdToCadText.trim().replace(",", ".").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+    val inrToCadRate = inrToCadText.trim().replace(",", ".").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+    fun txCad(tx: Transaction): Long = Money.cad(tx.amountMinor, tx.currency, usdToCadRate, inrToCadRate) ?: 0L
+    val summary = remember(monthRows,usdToCadRate,inrToCadRate) { BudgetAnalytics.summarize(monthRows,usdToCadRate,inrToCadRate) }
+    val unconvertedTransactions = summary.unconverted
+    val weeklySpend = (0 until ((month.getActualMaximum(Calendar.DAY_OF_MONTH) + 6) / 7)).map { weekIndex ->
         val weekStart = Calendar.getInstance().apply { timeInMillis = start; add(Calendar.DAY_OF_MONTH, weekIndex * 7) }.timeInMillis
         val weekEnd = Calendar.getInstance().apply { timeInMillis = start; add(Calendar.DAY_OF_MONTH, (weekIndex + 1) * 7) }.timeInMillis
-        monthRows.filter { it.occurredAt >= weekStart && it.occurredAt < weekEnd && it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { it.amountMinor }
+        monthRows.filter { it.occurredAt >= weekStart && it.occurredAt < weekEnd && it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { txCad(it) }
     }
     val maxWeeklySpend = (weeklySpend.maxOrNull() ?: 0L).coerceAtLeast(1L)
-    val postedExpenses = monthRows.filter {
-        it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE")
-    }.sumOf { it.amountMinor }
-    val refunds = monthRows.filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { it.amountMinor }
-    val netSpentMinor = postedExpenses - refunds
-    val incomeMinor = monthRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { it.amountMinor }
-    val netIncomeMinor = incomeMinor - netSpentMinor
-    val usdToCadRate = usdToCadText.trim().replace(",", ".").toDoubleOrNull()?.takeIf { it > 0.0 }
-    val convertedAccountAssets = accounts.filter { !it.isLiability }.sumOf { convertMinorToCad(it.balanceMinor, it.currency, usdToCadRate) ?: 0L }
-    val convertedAccountLiabilities = accounts.filter { it.isLiability }.sumOf { convertMinorToCad(it.balanceMinor, it.currency, usdToCadRate) ?: 0L }
-    val convertedHoldingValue = holdings.sumOf { convertMinorToCad(it.currentValueMinor, it.currency, usdToCadRate) ?: 0L }
-    val convertedHoldingCost = holdings.sumOf { convertMinorToCad(it.costBasisMinor, it.currency, usdToCadRate) ?: 0L }
+    val netSpentMinor = summary.expenses
+    val incomeMinor = summary.income
+    val netIncomeMinor = summary.savings
+    val currentBalances = accounts.associate { it.id to AccountLedger.balance(it, transactions) }
+    val convertedAccountAssets = accounts.filter { !it.isLiability }.sumOf { Money.cad(currentBalances.getValue(it.id), it.currency, usdToCadRate, inrToCadRate) ?: 0L }
+    val convertedAccountLiabilities = accounts.filter { it.isLiability }.sumOf { Money.cad(currentBalances.getValue(it.id), it.currency, usdToCadRate, inrToCadRate) ?: 0L }
+    val convertedHoldingValue = holdings.sumOf { Money.cad(it.currentValueMinor, it.currency, usdToCadRate,inrToCadRate) ?: 0L }
+    val convertedHoldingCost = holdings.sumOf { Money.cad(it.costBasisMinor, it.currency, usdToCadRate,inrToCadRate) ?: 0L }
     val portfolioGain = convertedHoldingValue - convertedHoldingCost
     val portfolioReturnPercent = if (convertedHoldingCost > 0L) portfolioGain.toDouble() / convertedHoldingCost * 100.0 else 0.0
     val allocationByType = holdings.groupBy { it.assetType.replace("_", " ") }
-        .mapValues { (_, rows) -> rows.sumOf { convertMinorToCad(it.currentValueMinor, it.currency, usdToCadRate) ?: 0L } }
+        .mapValues { (_, rows) -> rows.sumOf { Money.cad(it.currentValueMinor, it.currency, usdToCadRate,inrToCadRate) ?: 0L } }
         .filterValues { it > 0L }.toList().sortedByDescending { it.second }
     val hasUnconvertedBalances = (accounts.map { it.currency } + holdings.map { it.currency })
-        .any { it != "CAD" && !(it == "USD" && usdToCadRate != null) }
+        .any { Money.cad(1,it,usdToCadRate,inrToCadRate) == null }
     val cadAssets = convertedAccountAssets + convertedHoldingValue
     val cadLiabilities = convertedAccountLiabilities
     val cadNetWorth = cadAssets - cadLiabilities
     val budgetCategories = categories.filterNot { it.name == "Income" || it.name == "Transfers" }
-    val minAmountMinor = minAmountText.trim().replace(",", "").toDoubleOrNull()?.let { (it * 100.0).toLong() }
-    val maxAmountMinor = maxAmountText.trim().replace(",", "").toDoubleOrNull()?.let { (it * 100.0).toLong() }
+    val minAmountMinor = Money.parse(minAmountText)
+    val maxAmountMinor = Money.parse(maxAmountText)
     val fromMillis = parseFilterDate(dateFromText, false)
     val toMillis = parseFilterDate(dateToText, true)
     val hasSearchFilters = searchText.isNotBlank() || selectedCategory != null ||
         minAmountText.isNotBlank() || maxAmountText.isNotBlank() ||
         dateFromText.isNotBlank() || dateToText.isNotBlank() ||
         filterKind != "All types" || filterStatus != "All statuses" ||
-        filterAccount != "All accounts" || sortOrder != "Newest first"
+        portfolioAccountId != null || filterAccount != "All accounts" || sortOrder != "Newest first"
     val matchingTransactions = transactions.filter { tx ->
         (searchText.isBlank() || tx.merchant.contains(searchText.trim(), ignoreCase = true) ||
             tx.rawText.contains(searchText.trim(), ignoreCase = true) ||
@@ -250,8 +314,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             (dateToText.isBlank() || (toMillis != null && tx.occurredAt <= toMillis)) &&
             (minAmountMinor == null || maxAmountMinor == null || minAmountMinor <= maxAmountMinor) &&
             (filterKind == "All types" || tx.kind == filterKind) &&
-            (filterStatus == "All statuses" || tx.status == filterStatus) &&
-            (filterAccount == "All accounts" || tx.sourceAccount.equals(filterAccount, ignoreCase = true))
+            (if (filterStatus == "All statuses") tx.status != "DUPLICATE_REVIEW" else tx.status == filterStatus) &&
+            (if (portfolioAccountId != null) tx.accountId == portfolioAccountId else filterAccount == "All accounts" || tx.sourceAccount.equals(filterAccount, ignoreCase = true))
     }.let { rows ->
         when (sortOrder) {
             "Oldest first" -> rows.sortedBy { it.occurredAt }
@@ -260,7 +324,13 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             else -> rows.sortedByDescending { it.occurredAt }
         }
     }
-    val displayedTransactions = if (hasSearchFilters) matchingTransactions else monthRows
+    val displayedTransactions = (if (hasSearchFilters) matchingTransactions else monthRows)
+        .filter { it.status != "DUPLICATE_REVIEW" || filterStatus == "DUPLICATE_REVIEW" }
+    fun openAccountActivity(account: FinancialAccount) {
+        searchText = ""; selectedCategory = null; minAmountText = ""; maxAmountText = ""; dateFromText = ""; dateToText = ""
+        filterKind = "All types"; filterStatus = "All statuses"; sortOrder = "Newest first"
+        portfolioAccountId = account.id; filterAccount = account.name; selectedTab = "Transactions"
+    }
     val money = remember { NumberFormat.getCurrencyInstance(Locale.CANADA) }
     val monthName = remember(monthOffset) { SimpleDateFormat("MMMM yyyy", Locale.CANADA).format(month.time) }
 
@@ -280,6 +350,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     .onSuccess { preview ->
                         csvPreview = preview
                         val headers = preview.headers
+                        if (headers.any { it.equals("Account",true) } && headers.any { it.equals("Direction",true) }) importAccountId = null
                         fun guess(vararg candidates: String): Int? =
                             headers.indexOfFirst { h -> candidates.any { h.trim().equals(it, true) } }.takeIf { it >= 0 }
                         csvDateColumn = guess("date", "transaction date", "posted date", "posting date", "timestamp")
@@ -291,7 +362,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         csvCurrencyColumn = guess("currency")
                         csvCategoryColumn = guess("category")
                         csvTypeColumn = guess("type", "kind", "transaction type")
-                        csvPositiveDirection = if (accounts.firstOrNull { it.id == importAccountId }?.type == "CREDIT_CARD") "OUTFLOW" else "INFLOW"
+                        csvDateFormat = importAccountId?.let { settingsPrefs.getString("csv_date_"+it,"AUTO") } ?: "AUTO"
+                        csvPositiveDirection = importAccountId?.let { settingsPrefs.getString("csv_direction_"+it,null) } ?: if (accounts.firstOrNull { it.id == importAccountId }?.type == "CREDIT_CARD") "OUTFLOW" else "INFLOW"
                     }
                     .onFailure { dialogMessage = "Could not read CSV: " + (it.message ?: "Unknown error"); showImportAccountDialog = false }
                 csvPreviewLoading = false
@@ -303,70 +375,61 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         val selectedImportAccount = accounts.firstOrNull { it.id == importAccountId }
         val rows = preview?.transactionRows.orEmpty()
         fun cell(row: List<String>, column: Int?): String? = column?.let { row.getOrNull(it)?.trim()?.takeIf(String::isNotBlank) }
-        fun amountAt(row: List<String>, column: Int?): Double? = parseCsvPreviewAmount(cell(row, column))
-        val previewIn = rows.sumOf { row ->
-            val credit = amountAt(row, csvCreditColumn)
-            val amount = amountAt(row, csvAmountColumn)
-            when {
-                credit != null && credit != 0.0 -> kotlin.math.abs(credit)
-                amount != null && ((amount > 0.0 && csvPositiveDirection == "INFLOW") || (amount < 0.0 && csvPositiveDirection == "OUTFLOW")) -> kotlin.math.abs(amount)
-                else -> 0.0
+        fun amountAt(row: List<String>, column: Int?): Long? = Money.parse(cell(row, column))
+        val effectiveFormat = if (csvDateFormat == "AUTO") StatementDates.infer(rows.mapNotNull { cell(it,csvDateColumn) }) else csvDateFormat
+        fun dateAt(row: List<String>): Long? = effectiveFormat?.let { format -> cell(row,csvDateColumn)?.let { StatementDates.parse(it,format) } }
+        val explicitDirectionColumn = preview?.headers?.indexOfFirst { it.trim().equals("direction",true) }?.takeIf { it >= 0 }
+        fun signedAmount(row: List<String>): Long? {
+            val debit = amountAt(row,csvDebitColumn); val credit = amountAt(row,csvCreditColumn); val amount = amountAt(row,csvAmountColumn)
+            if (debit != null && debit != 0L && credit != null && credit != 0L) return null
+            val magnitude = listOfNotNull(debit,credit,amount).firstOrNull { it != 0L }?.let { kotlin.math.abs(it) } ?: return null
+            val explicit = cell(row, explicitDirectionColumn)?.uppercase(Locale.ROOT)
+            return when {
+                explicit == "INFLOW" -> magnitude
+                explicit == "OUTFLOW" -> -magnitude
+                debit != null && debit != 0L -> -magnitude
+                credit != null && credit != 0L -> magnitude
+                amount != null && ((amount > 0L && csvPositiveDirection == "INFLOW") || (amount < 0L && csvPositiveDirection == "OUTFLOW")) -> magnitude
+                else -> -magnitude
             }
         }
-        val previewOut = rows.sumOf { row ->
-            val debit = amountAt(row, csvDebitColumn)
-            val amount = amountAt(row, csvAmountColumn)
-            when {
-                debit != null && debit != 0.0 -> kotlin.math.abs(debit)
-                amount != null && ((amount > 0.0 && csvPositiveDirection == "OUTFLOW") || (amount < 0.0 && csvPositiveDirection == "INFLOW")) -> kotlin.math.abs(amount)
-                else -> 0.0
-            }
-        }
-        val previewDates = rows.mapNotNull { row -> cell(row, csvDateColumn)?.let { CsvManager.parseDateForPreview(it, csvDateFormat) } }.sorted()
-        val ambiguousDateRows = rows.count { row ->
-            val rawDate = cell(row, csvDateColumn)
-            rawDate != null && CsvManager.parseDateForPreview(rawDate, csvDateFormat) == null &&
-                rawDate.matches(Regex("""\d{1,2}[/-]\d{1,2}[/-]\d{4}.*"""))
-        }
-        val previewDateRange = if (previewDates.isNotEmpty()) {
-            SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.first())) + " → " +
-                SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.last()))
-        } else "Date range unavailable"
-        val invalidRows = rows.count { row ->
-            cell(row, csvDateColumn) == null || cell(row, csvDescriptionColumn) == null ||
-                (amountAt(row, csvAmountColumn) == null && amountAt(row, csvDebitColumn) == null && amountAt(row, csvCreditColumn) == null)
-        }
+        val previewIn = rows.sumOf { signedAmount(it)?.coerceAtLeast(0L) ?: 0L }
+        val previewOut = rows.sumOf { -(signedAmount(it)?.coerceAtMost(0L) ?: 0L) }
+        val previewDates = rows.mapNotNull(::dateAt).sorted()
+        val ambiguousDateRows = rows.count { dateAt(it) == null }
+        val previewDateRange = if (previewDates.isNotEmpty()) StatementDates.localDay(previewDates.first()).toString() + " → " +
+            StatementDates.localDay(previewDates.last()).toString() else "Date range unavailable"
+        val invalidRows = rows.count { dateAt(it) == null || cell(it,csvDescriptionColumn) == null || signedAmount(it) == null }
         val potentialDuplicates = rows.count { row ->
-            val parsedDate = cell(row, csvDateColumn)?.let { CsvManager.parseDateForPreview(it, csvDateFormat) }
-            val dateStart = parsedDate
-            val dateEnd = parsedDate?.plus(24L * 60L * 60L * 1000L - 1L)
-            val merchant = cell(row, csvDescriptionColumn)
-            val debit = amountAt(row, csvDebitColumn)
-            val credit = amountAt(row, csvCreditColumn)
-            val generic = amountAt(row, csvAmountColumn)
-            val amount = listOfNotNull(debit?.takeIf { it != 0.0 }, credit?.takeIf { it != 0.0 }, generic?.takeIf { it != 0.0 }).firstOrNull()
-            val currency = (cell(row, csvCurrencyColumn) ?: selectedImportAccount?.currency ?: "CAD").uppercase(Locale.CANADA)
-            dateStart != null && dateEnd != null && merchant != null && amount != null &&
-                transactions.any { existing ->
-                    existing.sourceAccount.equals(selectedImportAccount?.name ?: "CSV Import", true) &&
-                        existing.currency.equals(currency, true) &&
-                        existing.amountMinor == (kotlin.math.abs(amount) * 100.0).toLong() &&
-                        existing.occurredAt >= dateStart && existing.occurredAt <= dateEnd &&
-                        CategoryEngine.normalize(existing.merchant) == CategoryEngine.normalize(merchant)
-                }
+            val parsedDate = dateAt(row)
+            val merchant = cell(row,csvDescriptionColumn)
+            val amount = signedAmount(row)
+            val currency = cell(row,csvCurrencyColumn) ?: selectedImportAccount?.currency ?: "CAD"
+            parsedDate != null && merchant != null && amount != null && transactions.any { existing ->
+                (if (selectedImportAccount != null) existing.accountId == selectedImportAccount.id else existing.sourceAccount == "CSV Import") &&
+                    existing.currency.equals(currency,true) && existing.amountMinor == kotlin.math.abs(amount) &&
+                    existing.direction == (if (amount > 0L) "INFLOW" else "OUTFLOW") &&
+                    StatementDates.daysApart(existing.occurredAt, parsedDate) <= 2 &&
+                    ImportReconciler.similarity(existing.merchant,merchant) >= 0.4
+            }
         }
         val runningBalanceCurrencyMatches = selectedImportAccount != null &&
             (csvCurrencyColumn == null || rows.mapNotNull { row -> cell(row, csvCurrencyColumn) }
                 .all { it.equals(selectedImportAccount.currency, ignoreCase = true) })
+        val datedBalances = rows.mapNotNull { row -> dateAt(row)?.let { date -> amountAt(row,csvBalanceColumn)?.let { date to it } } }
+        val chronological = datedBalances.zipWithNext().all { (a,b) -> a.first <= b.first }
+        val reverseChronological = datedBalances.zipWithNext().all { (a,b) -> a.first >= b.first }
+        // Same-day ambiguous balance order must be verified manually; do not guess.
+        val balanceSnapshot = if (datedBalances.isNotEmpty() && (chronological || reverseChronological) &&
+            !(chronological && reverseChronological && datedBalances.map { it.second }.distinct().size > 1))
+            if (reverseChronological && !chronological) datedBalances.first() else datedBalances.last() else null
         val proposedRunningBalance = if (selectedImportAccount != null && !selectedImportAccount.isLiability &&
-            runningBalanceCurrencyMatches) {
-            rows.asReversed().firstNotNullOfOrNull { row -> amountAt(row, csvBalanceColumn) }
-        } else null
-        val closingBalance = csvClosingBalanceText.trim().replace(",", "").toDoubleOrNull()
+            runningBalanceCurrencyMatches) balanceSnapshot?.second else null
+        val closingBalance = Money.parse(csvClosingBalanceText)
         val canImport = preview != null && csvDateColumn != null && csvDescriptionColumn != null &&
             (csvAmountColumn != null || csvDebitColumn != null || csvCreditColumn != null) &&
-            ambiguousDateRows == 0 &&
-            (selectedImportAccount?.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0.0))
+            invalidRows == 0 && rows.isNotEmpty() &&
+            (selectedImportAccount?.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0L))
         AlertDialog(
             onDismissRequest = { showImportAccountDialog = false; pendingCsvUri = null; csvPreview = null },
             title = { Text("Review CSV import") },
@@ -382,14 +445,19 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         Text("Could not load the CSV preview.", color = MaterialTheme.colorScheme.error)
                     } else {
                         Text("1 · DESTINATION ACCOUNT", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
-                        Text("All imported transactions will be assigned to this account.")
+                        Text("Choose a destination account, or use the CSV Account column when present.")
                         Box {
                             OutlinedButton(onClick = { importAccountMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Account: " + (selectedImportAccount?.name ?: "Unassigned"))
+                                Text("Account: " + (selectedImportAccount?.name ?: "From CSV / Unassigned"))
                             }
                             DropdownMenu(expanded = importAccountMenu, onDismissRequest = { importAccountMenu = false }) {
-                                accounts.forEach { account -> DropdownMenuItem(text = { Text(account.name) }, onClick = { importAccountId = account.id; importAccountMenu = false }) }
-                                DropdownMenuItem(text = { Text("Unassigned") }, onClick = { importAccountId = null; importAccountMenu = false })
+                                accounts.forEach { account -> DropdownMenuItem(text = { Text(account.name) }, onClick = {
+                                    importAccountId = account.id
+                                    csvDateFormat=settingsPrefs.getString("csv_date_" + account.id,"AUTO") ?: "AUTO"
+                                    csvPositiveDirection=settingsPrefs.getString("csv_direction_" + account.id, if(account.type=="CREDIT_CARD") "OUTFLOW" else "INFLOW") ?: "OUTFLOW"
+                                    importAccountMenu = false
+                                }) }
+                                DropdownMenuItem(text = { Text("Use CSV account / Unassigned") }, onClick = { importAccountId = null; importAccountMenu = false })
                             }
                         }
                         Divider(color = Color.White.copy(alpha = .08f))
@@ -398,11 +466,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         CsvColumnPicker("Date *", preview.headers, csvDateColumn, { csvDateColumn = it })
                         Box {
                             OutlinedButton(onClick = { csvDateFormatMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                                Text("Date format: " + if (csvDateFormat == "AUTO") "Auto (reject ambiguous dates)" else csvDateFormat)
+                                Text("Date format: " + if (csvDateFormat == "AUTO") "Auto (detect statement format)" else csvDateFormat)
                             }
                             DropdownMenu(expanded = csvDateFormatMenu, onDismissRequest = { csvDateFormatMenu = false }) {
                                 listOf("AUTO", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "YYYYMMDD").forEach { option ->
-                                    DropdownMenuItem(text = { Text(if (option == "AUTO") "Auto (reject ambiguous dates)" else option) }, onClick = { csvDateFormat = option; csvDateFormatMenu = false })
+                                    DropdownMenuItem(text = { Text(if (option == "AUTO") "Auto (detect statement format)" else option) }, onClick = { csvDateFormat = option; csvDateFormatMenu = false })
                                 }
                             }
                         }
@@ -432,27 +500,27 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         Text("Potential duplicates: " + potentialDuplicates, style = MaterialTheme.typography.bodySmall)
                         Text("Date range: " + previewDateRange, style = MaterialTheme.typography.bodySmall)
                         if (ambiguousDateRows > 0) {
-                            Text("$ambiguousDateRows ambiguous date(s). Select DD/MM/YYYY or MM/DD/YYYY above before importing.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
+                            Text("$ambiguousDateRows invalid or ambiguous date(s). Choose the correct format; check the original and parsed dates below.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
                         }
-                        Text("Money in: " + moneyForCurrency((previewIn * 100).toLong(), selectedImportAccount?.currency ?: "CAD") +
-                            "   ·   Money out: " + moneyForCurrency((previewOut * 100).toLong(), selectedImportAccount?.currency ?: "CAD"))
+                        Text("Money in: " + moneyForCurrency(previewIn, selectedImportAccount?.currency ?: "CAD") +
+                            "   ·   Money out: " + moneyForCurrency(previewOut, selectedImportAccount?.currency ?: "CAD"))
                         if (rows.isNotEmpty()) {
                             Text("Sample rows", fontWeight = FontWeight.SemiBold)
                             rows.take(5).forEach { row ->
                                 val date = cell(row, csvDateColumn) ?: "—"
                                 val merchant = cell(row, csvDescriptionColumn) ?: "Missing description"
                                 val amount = cell(row, csvAmountColumn) ?: listOfNotNull(cell(row, csvDebitColumn), cell(row, csvCreditColumn)).joinToString(" / ").ifBlank { "Missing amount" }
-                                Text("$date  ·  $merchant  ·  $amount", style = MaterialTheme.typography.bodySmall, color = Color(0xFFC7CDCA))
+                                Text("$date → ${dateAt(row)?.let { StatementDates.localDay(it).toString() } ?: "INVALID"}  ·  ${CategoryEngine.cleanMerchant(merchant)}  ·  $amount", style = MaterialTheme.typography.bodySmall, color = Color(0xFFC7CDCA))
                             }
                         }
                         if (selectedImportAccount != null && !selectedImportAccount.isLiability) {
-                            if (csvBalanceColumn != null) {
+                            if (csvBalanceColumn != null && runningBalanceCurrencyMatches) {
                                 Text(
-                                    if (proposedRunningBalance != null) "Proposed account balance: " + moneyForCurrency((proposedRunningBalance * 100).toLong(), selectedImportAccount.currency)
+                                    if (proposedRunningBalance != null) "Proposed account balance: " + moneyForCurrency(proposedRunningBalance, selectedImportAccount.currency)
                                     else "No valid running balance found in the selected column.",
                                     color = Color(0xFF5EEAD4)
                                 )
-                                Text("The last valid running balance in the file will update this account's Portfolio balance.", style = MaterialTheme.typography.bodySmall)
+                                Text("The latest dated running balance can update your account snapshot, only if newer than the saved balance.", style = MaterialTheme.typography.bodySmall)
                             } else if (csvBalanceColumn != null && !runningBalanceCurrencyMatches) {
                                 Text("CSV currency does not match this account. Its Portfolio balance will be left unchanged.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
                             } else {
@@ -468,7 +536,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             )
                             Text("Credit card transactions do not provide a running account balance. Leave blank to keep the current Portfolio balance.", style = MaterialTheme.typography.bodySmall)
                         }
-                        Text("All new transactions will be added to Review. Nothing is saved until you confirm.", color = Color(0xFFFFD18A), fontWeight = FontWeight.SemiBold)
+                        Text("New rows go to Review; unambiguous internal transfers may be linked. Nothing is saved until you confirm.", color = Color(0xFFFFD18A), fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
@@ -491,20 +559,22 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             positiveAmountDirection = csvPositiveDirection,
                             dateFormat = csvDateFormat
                         )
+                        if (account != null) settingsPrefs.edit().putString("csv_date_"+account.id,csvDateFormat).putString("csv_direction_"+account.id,csvPositiveDirection).apply()
                         showImportAccountDialog = false
                         pendingCsvUri = null
                         if (uri != null) scope.launch {
                             runCatching {
                                 val result = CsvManager.importTransactions(context, uri, dao, account, mapping)
-                                if (account != null && !account.isLiability && csvBalanceColumn != null && runningBalanceCurrencyMatches) {
-                                    val finalBalance = rows.asReversed().firstNotNullOfOrNull { row -> amountAt(row, csvBalanceColumn) }
-                                    if (finalBalance != null && finalBalance >= 0.0) dao.saveAccount(account.copy(balanceMinor = (finalBalance * 100.0).toLong(), updatedAt = System.currentTimeMillis()))
-                                } else if (account?.type == "CREDIT_CARD" && closingBalance != null && closingBalance >= 0.0) {
-                                    dao.saveAccount(account.copy(balanceMinor = (closingBalance * 100.0).toLong(), updatedAt = System.currentTimeMillis()))
+                                if (result.skipped == 0 && result.errors.isEmpty() && account != null) {
+                                    if (!account.isLiability && runningBalanceCurrencyMatches && balanceSnapshot != null) {
+                                        dao.updateAccountSnapshotIfNewer(account.id, balanceSnapshot.second, StatementDates.endOfDay(balanceSnapshot.first))
+                                    } else if (account.type == "CREDIT_CARD" && closingBalance != null && previewDates.isNotEmpty()) {
+                                        dao.updateAccountSnapshotIfNewer(account.id, closingBalance, StatementDates.endOfDay(previewDates.last()))
+                                    }
                                 }
                                 result
                             }
-                                .onSuccess { dialogMessage = "CSV import complete\n\n" + it.summary() + "\n\nAll imported rows are waiting in Review." }
+                                .onSuccess { dialogMessage = "CSV import complete\n\n" + it.summary() + "\n\nNew unlinked rows are in Review; confirmed internal transfer pairs are linked." }
                                 .onFailure { dialogMessage = "CSV import failed: " + (it.message ?: "Unknown error") }
                         }
                     }
@@ -528,9 +598,17 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
 
 
     val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) scope.launch { runCatching { BackupStore.export(context, uri, dao) }.onSuccess { dialogMessage = "Full backup exported. Keep this file somewhere safe." }.onFailure { dialogMessage = "Backup export failed: ${it.message ?: "Unknown error"}" } }
+        val secret = if (backupPassword.isBlank()) charArrayOf() else backupPassword.toCharArray()
+        backupPassword = ""
+        if (uri != null) scope.launch {
+            try {
+                BackupStore.export(context,uri,dao,secret)
+                dialogMessage = "Backup exported. Keep it and its password somewhere safe."
+            } catch (e: Exception) { dialogMessage = "Backup export failed: " + (e.message ?: "Unknown error") }
+            finally { secret.fill('\u0000') }
+        } else secret.fill('\u0000')
     }
-    val backupImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) restoreBackupUri = uri }
+    val backupImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) { restorePassword = ""; restoreBackupUri = uri } }
 
     Scaffold(
         bottomBar = {
@@ -632,7 +710,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 Text("MONTHLY SPENDING", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
-                                Text("POSTED", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                                Text(if (unconvertedTransactions > 0) "$unconvertedTransactions UNCONVERTED" else "POSTED", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
                             }
                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                                 Box(Modifier.size(132.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
@@ -641,7 +719,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                         drawArc(Color(0xFF5EEAD4), -90f, 360f * sweep, false, style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
                                     }
                                     Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text((fraction * 100).toInt().toString() + "%", color = Color(0xFFF2F4F3), fontSize = 24.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light)
+                                        Text((if (monthlyBudgetMinor > 0) (netSpentMinor.toDouble() / monthlyBudgetMinor * 100).toInt() else 0).toString() + "%", color = Color(0xFFF2F4F3), fontSize = 24.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light)
                                         Text("USED", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
                                     }
                                 }
@@ -659,8 +737,12 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                     Text("INCOME", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
                                     Text(money.format(incomeMinor / 100.0), color = Color(0xFFC7CDCA), fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                                 }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("EXPENSES", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                    Text(money.format(netSpentMinor / 100.0), color = Color(0xFFC7CDCA), fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                                }
                                 Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("NET CASH FLOW", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
+                                    Text("NET SAVINGS", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
                                     Text(money.format(netIncomeMinor / 100.0), color = if (netIncomeMinor >= 0) Color(0xFF5EEAD4) else Color(0xFFFB7185), fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
@@ -676,7 +758,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             }
                             Text(money.format(weeklySpend.sum() / 100.0), color = Color(0xFFF2F4F3), fontSize = 22.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light)
                             if (weeklySpend.any { it > 0L }) SpendingTrendLine(weeklySpend) else Text("Your trend appears when posted purchases are recorded.", color = Color(0xFF8B9490), fontSize = 12.sp)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { (0..3).forEach { Text("W" + (it + 1), color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace) } }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { weeklySpend.indices.forEach { Text("W" + (it + 1), color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace) } }
                         }
                     }
                 }
@@ -694,19 +776,32 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 }
                 if (selectedTab == "Insights") {
                     item {
-                        val grouped = monthRows.filter { it.status == "POSTED" && it.kind in setOf("PURCHASE", "FEE", "REFUND") }.groupBy { it.category }.mapValues { (_, rows) -> rows.filter { it.kind != "REFUND" }.sumOf { it.amountMinor } - rows.filter { it.kind == "REFUND" }.sumOf { it.amountMinor } }.filterValues { it > 0 }.toList().sortedByDescending { it.second }
+                        val grouped = monthRows.filter { it.status == "POSTED" && it.kind in setOf("PURCHASE", "FEE", "REFUND") }.groupBy { it.category }.mapValues { (_, rows) -> rows.filter { it.kind != "REFUND" }.sumOf { txCad(it) } - rows.filter { it.kind == "REFUND" }.sumOf { txCad(it) } }.filterValues { it > 0 }.toList().sortedByDescending { it.second }
                         Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp)) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("SPENDING BY CATEGORY", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace); if (grouped.isEmpty()) Text("No posted spending to analyze yet.", color = Color(0xFF8B9490)); grouped.take(8).forEach { Text(it.first + "     " + money.format(it.second / 100.0), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace, fontSize = 12.sp) }; Text("Income  " + money.format(incomeMinor / 100.0), color = Color(0xFF5EEAD4)); Text("Net cash flow  " + money.format(netIncomeMinor / 100.0), color = Color(0xFFF2F4F3)) } }
                     }
                 }
                 if (selectedTab == "Accounts") {
-                    item { TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("+ ADD ACCOUNT", color = Color(0xFF5EEAD4)) }; Text("Balances are manually maintained. No external bank aggregator is connected.", color = Color(0xFF8B9490), fontSize = 11.sp) }
-                    items(accounts, key = { "account-feature-" + it.id }) { account -> Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp)) { Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { Text(account.name, color = Color(0xFFF2F4F3)); Text(account.institution + " · " + account.type + " · " + account.currency, color = Color(0xFF8B9490), fontSize = 10.sp) }; Text(moneyForCurrency(account.balanceMinor, account.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } }
+                    item { TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("+ ADD ACCOUNT", color = Color(0xFF5EEAD4)) }; Text("Balances are snapshots plus subsequent posted activity. No bank aggregator is connected.", color = Color(0xFF8B9490), fontSize = 11.sp) }
+                    items(accounts, key = { "account-feature-" + it.id }) { account -> Surface(Modifier.fillMaxWidth().clickable { openAccountActivity(account) }, color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp)) { Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { Text(account.name, color = Color(0xFFF2F4F3)); Text(account.institution + " · " + account.type + " · " + account.currency, color = Color(0xFF8B9490), fontSize = 10.sp) }; Text(moneyForCurrency(currentBalances[account.id] ?: account.balanceMinor, account.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } }
                 }
                 if (selectedTab == "Category Detail") {
                     if (selectedCategory == null) item { Text("Choose a category from Budget to see its monthly activity.", color = Color(0xFF8B9490)) }
                     else { val rows = monthRows.filter { it.category.equals(selectedCategory, true) }; item { Text(rows.size.toString() + " records this month", color = Color(0xFF8B9490)) }; items(rows, key = { "category-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().clickable { editingTransaction = tx; showTransactionDialog = true }, color = Color(0xFF14161A), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = Color(0xFFF2F4F3)); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } } }
                 }
-                if (selectedTab == "Bills & Subscriptions" || selectedTab == "Goals") {
+                if (selectedTab == "Bills & Subscriptions") {
+                    val recurring = BudgetAnalytics.recurring(transactions)
+                    item { Text("Recurring merchant candidates · based on posted purchases in at least two calendar months. Verify which are actual bills or subscriptions.", color=Color(0xFF92979D),fontSize=12.sp) }
+                    if (recurring.isEmpty()) item { Text("Not enough recurring history yet.",color=Color(0xFF92979D)) }
+                    items(recurring, key={ it.merchant + "|" + it.currency }) { candidate ->
+                        Surface(Modifier.fillMaxWidth(),color=Color(0xFF14161A),shape=RoundedCornerShape(16.dp)) {
+                            Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                                Text(candidate.merchant,color=Color(0xFFF2F4F3),fontWeight=FontWeight.SemiBold)
+                                Text(candidate.count.toString()+" purchases across "+candidate.months+" months · average "+moneyForCurrency(candidate.averageMinor,candidate.currency),color=Color(0xFF92979D),fontSize=11.sp)
+                            }
+                        }
+                    }
+                }
+                if (selectedTab == "Goals") {
                     item { Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("COMING SOON", color = Color(0xFF5EEAD4), fontSize = 10.sp, fontFamily = FontFamily.Monospace); Text(if (selectedTab == "Goals") "Plan and track savings targets." else "Review recurring payments.", color = Color(0xFFF2F4F3), fontSize = 18.sp); Text(if (selectedTab == "Goals") "Planned: create named goals, set target amounts and dates, assign contributions and follow progress. This will remain local to your device." else "Planned: recurring merchant insights, estimated billing cadence, due dates and subscription review. Automatic detection and scheduling are not active yet.", color = Color(0xFF8B9490), fontSize = 12.sp) } } }
                 }
                 if (selectedTab == "Search & Filters") {
@@ -731,7 +826,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 Text("TOTAL NET WORTH", color = Color(0xFF9ABAB1), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
                                 Text(money.format(cadNetWorth / 100.0), color = Color(0xFFF4FAF7), fontSize = 32.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                                Text("Accounts and manually tracked investments · CAD equivalent", color = Color(0xFF9ABAB1), fontSize = 10.sp)
+                                Text("Balance snapshots + posted activity + holdings · CAD equivalent", color = Color(0xFF9ABAB1), fontSize = 10.sp)
                                 HorizontalDivider(color = Color.White.copy(alpha = .12f))
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -747,7 +842,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         }
                         if (hasUnconvertedBalances) {
                             Surface(Modifier.fillMaxWidth(), color = Color(0xFF302719), shape = RoundedCornerShape(12.dp)) {
-                                Text("Some foreign-currency balances are excluded from CAD totals. Add the USD/CAD rate in Settings to convert USD balances.", color = Color(0xFFFFD18A), fontSize = 11.sp, modifier = Modifier.padding(12.dp))
+                                Text("Foreign-currency balances without a configured rate are excluded from CAD totals. Set USD and INR rates in Settings.", color = Color(0xFFFFD18A), fontSize = 11.sp, modifier = Modifier.padding(12.dp))
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -775,7 +870,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                         "hdfc", "hdfc bank" -> Color(0xFF315A9B)
                                         else -> Color(0xFF56616B)
                                     }
-                                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF171A1F)), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .07f))) {
+                                    Card(Modifier.fillMaxWidth().clickable { openAccountActivity(account) }, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF171A1F)), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .07f))) {
                                         Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
                                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                                                 Surface(color = brandColor.copy(alpha = .18f), shape = RoundedCornerShape(13.dp)) {
@@ -789,12 +884,13 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                                 }
                                                 Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Text(if (account.isLiability || account.type == "CREDIT_CARD") "OWED" else "BALANCE", color = Color(0xFF7D8682), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
-                                                    Text(moneyForCurrency(account.balanceMinor, account.currency), color = if (account.isLiability || account.type == "CREDIT_CARD") Color(0xFFFFA6A6) else Color(0xFFF2F4F3), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                                                    Text(moneyForCurrency(currentBalances[account.id] ?: account.balanceMinor, account.currency), color = if (account.isLiability || account.type == "CREDIT_CARD") Color(0xFFFFA6A6) else Color(0xFFF2F4F3), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
                                                 }
                                             }
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                                TextButton(onClick = { editingAccount = account; showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("EDIT", fontSize = 10.sp) }
-                                                TextButton(onClick = { scope.launch { dao.deleteHoldingsForAccount(account.id); dao.deleteAccount(account.id) } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("DELETE", color = MaterialTheme.colorScheme.error, fontSize = 10.sp) }
+                                                TextButton(onClick = { openAccountActivity(account) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("ACTIVITY", fontSize = 10.sp) }
+                                                TextButton(onClick = { editingAccount = account.copy(balanceMinor = currentBalances[account.id] ?: account.balanceMinor); showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("EDIT", fontSize = 10.sp) }
+                                                TextButton(onClick = { scope.launch { dao.removeAccount(account.id) } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("DELETE", color = MaterialTheme.colorScheme.error, fontSize = 10.sp) }
                                             }
                                         }
                                     }
@@ -909,11 +1005,42 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             Column { Text("Full backup",color=Color(0xFFF2F4F3),fontWeight=FontWeight.SemiBold); Text("Save or restore your complete finance setup",color=Color(0xFF92979D),fontSize=11.sp) }
                         }
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Button(onClick={backupExportLauncher.launch("PersonalBudget-backup.json")},modifier=Modifier.weight(1f).heightIn(min=48.dp),shape=RoundedCornerShape(12.dp)){Text("Export backup")}
+                            Button(onClick={backupPassword = ""; showBackupPassword = true},modifier=Modifier.weight(1f).heightIn(min=48.dp),shape=RoundedCornerShape(12.dp)){Text("Export backup")}
                             OutlinedButton(onClick={backupImportLauncher.launch(arrayOf("application/json","text/*","*/*"))},modifier=Modifier.weight(1f).heightIn(min=48.dp),shape=RoundedCornerShape(12.dp)){Text("Restore")}
                         }
                         Text("Includes transactions, categories, budgets, accounts, holdings, merchant rules and preferences. Restoring replaces current app data.",color=Color(0xFF92979D),fontSize=10.sp)
                     }
+                }
+            }
+            item {
+                SettingsGroupLabel("PRIVACY & SECURITY")
+                Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked=appLock,onCheckedChange={ enabled ->
+                            val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)
+                            if (enabled && keyguard?.isDeviceSecure != true) dialogMessage = "Set a device screen lock before enabling app lock."
+                            else {
+                                appLock=enabled; settingsPrefs.edit().putBoolean("app_lock",enabled).apply()
+                                (context as? android.app.Activity)?.window?.let { if (enabled || protectScreen) it.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) else it.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+                            }
+                        })
+                        Text("Require device authentication when reopening")
+                    }
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked=protectScreen,onCheckedChange={ enabled ->
+                            protectScreen=enabled; settingsPrefs.edit().putBoolean("protect_screen",enabled).apply()
+                            (context as? android.app.Activity)?.window?.let { if (enabled || appLock) it.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) else it.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+                        })
+                        Text("Block screenshots of budget screens")
+                    }
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked=hideWidget,onCheckedChange={ hideWidget=it; settingsPrefs.edit().putBoolean("hide_widget_amounts",it).apply() })
+                        Text("Hide financial amounts in home-screen widget")
+                    }
+                    TextButton(onClick = {
+                        context.getSharedPreferences("screen_reader",android.content.Context.MODE_PRIVATE).edit().clear().apply()
+                        screenPreviewText = ""; dialogMessage = "Stored screen-reader text cleared."
+                    }) { Text("CLEAR CAPTURED SCREEN TEXT") }
                 }
             }
             item {
@@ -958,6 +1085,23 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                     selectedCapturePackages=updated;capturePrefs.edit().putStringSet("allowed_packages",updated).apply();captureDiagnosticsVersion++
                                 })
                             }
+                            if (packageName in selectedCapturePackages) {
+                                var accountMenu by remember(packageName) { mutableStateOf(false) }
+                                var mappedId by remember(packageName) { mutableStateOf(capturePrefs.getString("account_id_" + packageName,null)) }
+                                Box {
+                                    OutlinedButton(onClick = { accountMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                                        Text("Capture account: " + (accounts.firstOrNull { it.id == mappedId }?.name ?: "Unassigned / Review"), fontSize = 11.sp)
+                                    }
+                                    DropdownMenu(expanded = accountMenu,onDismissRequest = { accountMenu = false }) {
+                                        accounts.forEach { account -> DropdownMenuItem(text = { Text(account.name + " · " + account.currency) }, onClick = {
+                                            mappedId = account.id; capturePrefs.edit().putString("account_id_" + packageName,account.id).apply(); accountMenu = false
+                                        }) }
+                                        DropdownMenuItem(text = { Text("Unassigned / Review") }, onClick = {
+                                            mappedId = null; capturePrefs.edit().remove("account_id_" + packageName).remove("account_" + packageName).apply(); accountMenu = false
+                                        })
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -996,10 +1140,23 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 Text("Your budgets.", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-.5).sp)
                 Text("Set monthly limits and track posted spending by category.", color = Color(0xFF8B9490), fontSize = 13.sp)
             }
+            item {
+                Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(monthName + " · Main budget", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
+                        Text("Income " + money.format(incomeMinor / 100.0) + "  ·  Expenses " + money.format(netSpentMinor / 100.0), color = Color(0xFFC7CDCA))
+                        Text("Net savings " + money.format(netIncomeMinor / 100.0), color = if (netIncomeMinor >= 0) Color(0xFF5EEAD4) else Color(0xFFFB7185))
+                        Text("Monthly limit " + money.format(monthlyBudgetMinor / 100.0) + "  ·  Remaining " + money.format((monthlyBudgetMinor-netSpentMinor) / 100.0))
+                        if (monthOffset == 0 && netSpentMinor > 0L) Text("At current daily pace: " + money.format(BudgetAnalytics.spendingProjection(netSpentMinor,LocalDate.now()) / 100.0) + " estimated month-end spending", color=Color(0xFF92979D), fontSize=11.sp)
+                        TextButton(onClick = { showMonthlyBudgetDialog = true }) { Text("EDIT MAIN BUDGET") }
+                        if (unconvertedTransactions > 0) Text("$unconvertedTransactions posted foreign-currency rows excluded until rates are set.", color = Color(0xFFFFD18A), fontSize = 11.sp)
+                    }
+                }
+            }
             items(budgetCategories, key = { "category-" + it.name }) { category ->
                 val categoryRows = monthRows.filter { it.category.equals(category.name, ignoreCase = true) && it.status == "POSTED" }
-                val spent = categoryRows.filter { it.kind == "PURCHASE" || it.kind == "FEE" }.sumOf { it.amountMinor } -
-                    categoryRows.filter { it.kind == "REFUND" }.sumOf { it.amountMinor }
+                val spent = categoryRows.filter { it.kind == "PURCHASE" || it.kind == "FEE" }.sumOf { txCad(it) } -
+                    categoryRows.filter { it.kind == "REFUND" }.sumOf { txCad(it) }
                 Card(
                     Modifier.fillMaxWidth().clickable { selectedCategory = if (selectedCategory == category.name) null else category.name },
                     shape = RoundedCornerShape(18.dp),
@@ -1038,13 +1195,18 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("MONEY MOVEMENT  /  LEDGER", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
                         Text("Activity", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.5).sp)
+                        if (portfolioAccountId != null) {
+                            TextButton(onClick = { portfolioAccountId = null; filterAccount = "All accounts"; selectedTab = "Portfolio" }) { Text("← PORTFOLIO") }
+                            Text("Account: " + (accounts.firstOrNull { it.id == portfolioAccountId }?.name ?: filterAccount), color = Color(0xFF5EEAD4))
+                        }
                         Text("Every transaction, in one place.", color = Color(0xFF8B9490), fontSize = 12.sp)
                     }
                 }
                 item {
-                    val activityIncome = monthRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { it.amountMinor }
-                    val activitySpend = monthRows.filter { it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { it.amountMinor } -
-                        monthRows.filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { it.amountMinor }
+                    val activityRows = if (portfolioAccountId != null) monthRows.filter { it.accountId == portfolioAccountId } else monthRows
+                    val activityIncome = activityRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { txCad(it) }
+                    val activitySpend = activityRows.filter { it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { txCad(it) } -
+                        activityRows.filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { txCad(it) }
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -1065,7 +1227,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                     Text("RECORDS", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
-                                    Text(monthRows.size.toString(), color = Color(0xFFF2F4F3), fontSize = 17.sp, fontFamily = FontFamily.Monospace)
+                                    Text(activityRows.size.toString(), color = Color(0xFFF2F4F3), fontSize = 17.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }
@@ -1078,7 +1240,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 }
                 item {
                     OutlinedButton(onClick = { dismissedDuplicateGroups = emptySet(); showDuplicateDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                        Text("FIND DUPLICATES", fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .5.sp)
+                        Text("FIND DUPLICATES · " + transactions.count { it.status == "DUPLICATE_REVIEW" }, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .5.sp)
                     }
                 }
                 item {
@@ -1108,7 +1270,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             }
                             TextButton(onClick = {
                                 searchText = ""; selectedCategory = null; minAmountText = ""; maxAmountText = ""; dateFromText = ""; dateToText = ""
-                                filterKind = "All types"; filterStatus = "All statuses"; filterAccount = "All accounts"; sortOrder = "Newest first"
+                                filterKind = "All types"; filterStatus = "All statuses"; filterAccount = "All accounts"; portfolioAccountId = null; sortOrder = "Newest first"
                             }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp)) { Text("RESET", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
                         }
                     }
@@ -1131,8 +1293,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                 if (minAmountMinor != null && maxAmountMinor != null && minAmountMinor > maxAmountMinor) Text("Minimum cannot exceed maximum.", color = Color(0xFFFB7185), fontSize = 11.sp)
                                 FilterDropdown("Category", selectedCategory ?: "All categories", listOf("All categories") + categories.map { it.name }) { selectedCategory = if (it == "All categories") null else it }
                                 FilterDropdown("Transaction type", filterKind, listOf("All types", "PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN")) { filterKind = it }
-                                FilterDropdown("Status", filterStatus, listOf("All statuses", "POSTED", "PENDING", "REVIEW")) { filterStatus = it }
-                                FilterDropdown("Account / source", filterAccount, listOf("All accounts") + transactions.map { it.sourceAccount }.distinct().sorted()) { filterAccount = it }
+                                FilterDropdown("Status", filterStatus, listOf("All statuses", "POSTED", "PENDING", "REVIEW", "DUPLICATE_REVIEW")) { filterStatus = it }
+                                FilterDropdown("Account / source", filterAccount, listOf("All accounts") + transactions.map { it.sourceAccount }.distinct().sorted()) { filterAccount = it; portfolioAccountId = null }
                                 FilterDropdown("Sort results", sortOrder, listOf("Newest first", "Oldest first", "Highest amount", "Lowest amount")) { sortOrder = it }
                             }
                         }
@@ -1169,11 +1331,11 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                         Text(SimpleDateFormat("MMM d, yyyy", Locale.CANADA).format(Date(tx.occurredAt)), color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                                         if (tx.matchedTransactionId != null) Text("LINKED", color = Color(0xFF5EEAD4), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .8.sp)
-                                        if (tx.status != "POSTED" || tx.kind == "TRANSFER" || tx.kind == "HOLD") Text("REVIEW", color = Color(0xFFFB7185), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .8.sp)
+                                        if (tx.status != "POSTED") Text(if (tx.status == "DUPLICATE_REVIEW") "POSSIBLE DUPLICATE" else "REVIEW", color = Color(0xFFFB7185), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .8.sp)
                                     }
                                 }
                                 Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text((if (tx.direction == "INFLOW") "+" else "−") + money.format(tx.amountMinor / 100.0), color = if (tx.direction == "INFLOW") Color(0xFF5EEAD4) else Color(0xFFF2F4F3), fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    Text((if (tx.direction == "INFLOW") "+" else "−") + moneyForCurrency(tx.amountMinor, tx.currency), color = if (tx.direction == "INFLOW") Color(0xFF5EEAD4) else Color(0xFFF2F4F3), fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     Text(tx.status, color = Color(0xFF7D8682), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .6.sp)
                                 }
                             }
@@ -1186,18 +1348,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     }
 
     if (showTransferMatchDialog) {
-        val suggestions = transactions.filter { it.matchedTransactionId == null && it.accountId != null }
-            .flatMap { left -> transactions.filter { right ->
-                right.id > left.id && right.matchedTransactionId == null && right.accountId != null &&
-                    right.accountId != left.accountId && right.currency.equals(left.currency, true) &&
-                    right.amountMinor == left.amountMinor && right.direction != left.direction &&
-                    kotlin.math.abs(right.occurredAt - left.occurredAt) <= 5L * 24L * 60L * 60L * 1000L &&
-                    (left.kind in setOf("TRANSFER", "CARD_PAYMENT") || right.kind in setOf("TRANSFER", "CARD_PAYMENT") ||
-                        listOf(left.merchant, left.rawText, right.merchant, right.rawText).any { text ->
-                            text.contains("INTERAC", true) || text.contains("E-TRANSFER", true) ||
-                                text.contains("ETRANSFER", true) || text.contains("TRANSFER", true)
-                        })
-            }.map { right -> left to right } }
+        val suggestions = TransactionMatcher.suggestions(transactions)
         AlertDialog(
             onDismissRequest = { showTransferMatchDialog = false },
             title = { Text("Possible transfer matches") },
@@ -1208,15 +1359,13 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     suggestions.take(20).forEach { (left, right) ->
                         Surface(color = Color(0xFF14161A), shape = RoundedCornerShape(12.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                             Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(money.format(left.amountMinor / 100.0) + "  ·  " + left.currency, color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
+                                Text(moneyForCurrency(left.amountMinor, left.currency) + "  ·  " + left.currency, color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
                                 Text(left.sourceAccount + " · " + left.merchant, color = Color(0xFFF2F4F3), fontSize = 12.sp)
                                 Text("↔", color = Color(0xFF8B9490))
                                 Text(right.sourceAccount + " · " + right.merchant, color = Color(0xFFF2F4F3), fontSize = 12.sp)
                                 TextButton(onClick = {
-                                    val group = java.util.UUID.randomUUID().toString()
                                     scope.launch {
-                                        dao.linkTransferSide(left.id, group, right.id)
-                                        dao.linkTransferSide(right.id, group, left.id)
+                                        if (!dao.linkTransferPair(left.id, right.id)) dialogMessage = "These transactions can no longer be linked. Refresh the suggestions."
                                     }
                                 }) { Text("LINK THESE TWO", color = Color(0xFF5EEAD4)) }
                             }
@@ -1240,7 +1389,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        "All unlinked transactions are scanned. Already-linked transfer pairs are skipped. Amount, currency, date and description similarity are compared; nothing is removed unless you choose an action.",
+                        "Exact source replays are skipped automatically. Possible duplicates are excluded from posted totals until reviewed. Distinct purchases are kept; linked transfers are not duplicates.",
                         color = Color(0xFF92979D), fontSize = 11.sp
                     )
                     if (groups.isEmpty()) {
@@ -1269,6 +1418,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                         )
                                         Text(tx.rawText.take(150), color = Color(0xFF7D8682), fontSize = 9.sp, maxLines = 2)
                                         TextButton(
+                                            enabled = tx.transferGroupId == null && tx.matchedTransactionId == null,
                                             onClick = { duplicateDeleteTarget = tx; showDuplicateDialog = false },
                                             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
                                         ) { Text("DELETE THIS RECORD", color = Color(0xFFFFA6A6), fontSize = 9.sp) }
@@ -1284,13 +1434,16 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                                 "[Merged duplicate] Source: ${copy.sourceAccount}; Merchant: ${copy.merchant}; Date: ${copy.occurredAt}; Description: ${copy.rawText}"
                                             }
                                             val mergedRaw = (keeper.rawText + "\n\n" + provenance).take(16000)
-                                            dao.mergeDuplicateRecords(keeper.id, mergedRaw, copies.map { it.id })
+                                            runCatching { dao.mergeDuplicateRecords(keeper.id, mergedRaw, copies.map { it.id }) }
+                                                .onFailure { dialogMessage = it.message ?: "Could not merge" }
                                         }
                                         dismissedDuplicateGroups = dismissedDuplicateGroups + group.key
-                                    }) { Text("MERGE", color = Color(0xFF5EEAD4), fontSize = 10.sp) }
+                                    }, enabled = group.transactions.size > 1) { Text("MERGE", color = Color(0xFF5EEAD4), fontSize = 10.sp) }
                                     TextButton(onClick = {
+                                        scope.launch { dao.keepDistinct(group.transactions.map { it.id }) }
                                         dismissedDuplicateGroups = dismissedDuplicateGroups + group.key
-                                    }) { Text("KEEP BOTH", color = Color(0xFF92979D), fontSize = 10.sp) }
+                                        context.getSharedPreferences("duplicate_review",android.content.Context.MODE_PRIVATE).edit().putStringSet("distinct_groups",dismissedDuplicateGroups).apply()
+                                    }) { Text(if (group.transactions.size == 1) "KEEP RECORD" else "KEEP DISTINCT", color = Color(0xFF92979D), fontSize = 10.sp) }
                                 }
                             }
                         }
@@ -1317,10 +1470,34 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         )
     }
 
+    if (showBackupPassword) {
+        AlertDialog(onDismissRequest = { showBackupPassword = false; backupPassword = "" },
+            title = { Text("Export backup") },
+            text = { Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("Use a password of at least 10 characters for authenticated encryption. Leave blank only if you want an unencrypted JSON file.")
+                OutlinedTextField(backupPassword,{backupPassword=it}, label={Text("Backup password (optional)")},
+                    visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),singleLine=true)
+            } },
+            confirmButton = { TextButton(enabled=backupPassword.isBlank() || backupPassword.length>=10,onClick={
+                showBackupPassword=false
+                backupExportLauncher.launch(if (backupPassword.isBlank()) "PersonalBudget-backup.json" else "PersonalBudget-encrypted-backup.json")
+            }) { Text("Choose destination") } },
+            dismissButton={ TextButton(onClick={showBackupPassword=false;backupPassword=""}) { Text("Cancel") } })
+    }
     restoreBackupUri?.let { uri ->
         AlertDialog(onDismissRequest = { restoreBackupUri = null }, title = { Text("Replace app data?") },
-            text = { Text("This will replace the transactions, categories, accounts, holdings and preferences currently stored in this app. Export a backup of current data first if you may need it.") },
-            confirmButton = { TextButton(onClick = { val selected=uri; restoreBackupUri=null; scope.launch { runCatching { BackupStore.restore(context,selected,dao) }.onSuccess { dialogMessage=it }.onFailure { dialogMessage="Restore failed: ${it.message ?: "Unknown error"}" } } }) { Text("Replace and restore") } },
+            text = { Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text("This will replace current data only after the backup is validated. A recovery copy is saved first.")
+                OutlinedTextField(restorePassword,{restorePassword=it},label={Text("Password (if encrypted)")},
+                    visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(),singleLine=true)
+            } },
+            confirmButton = { TextButton(onClick = { val selected=uri; val secret=restorePassword.toCharArray(); restorePassword=""; restoreBackupUri=null; scope.launch { runCatching { try { BackupStore.restore(context,selected,dao,secret) } finally { secret.fill('\u0000') } }.onSuccess {
+                monthlyBudgetMinor = settingsPrefs.getLong("monthly_budget_minor",250000L)
+                usdToCadText = settingsPrefs.getString("usd_to_cad_rate","").orEmpty()
+                inrToCadText = settingsPrefs.getString("inr_to_cad_rate","").orEmpty()
+                selectedCapturePackages = capturePrefs.getStringSet("allowed_packages",emptySet())?.toSet() ?: emptySet()
+                dialogMessage=it
+            }.onFailure { dialogMessage="Restore failed: ${it.message ?: "Unknown error"}" } } }) { Text("Replace and restore") } },
             dismissButton = { TextButton(onClick = { restoreBackupUri=null }) { Text("Cancel") } })
     }
 
@@ -1339,11 +1516,16 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             onSave = { name, institution, type, currency, balanceMinor ->
                 val old = editingAccount
                 scope.launch {
+                    if (old != null && !old.currency.equals(currency,true) && transactions.any { it.accountId == old.id }) {
+                        dialogMessage = "Cannot change currency of an account with transactions. Create a new account instead."
+                        return@launch
+                    }
                     dao.saveAccount(FinancialAccount(
                         id = old?.id ?: java.util.UUID.randomUUID().toString(),
                         name = name, institution = institution, type = type,
                         currency = currency, balanceMinor = balanceMinor
                     ))
+                    if (old != null) dao.renameAccountTransactions(old.id,name)
                 }
                 showAccountDialog = false
             }
@@ -1393,51 +1575,31 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                     val current = editingTransaction
                     val sourceAccount = accounts.firstOrNull { it.id == sourceAccountId }
                     val targetAccount = accounts.firstOrNull { it.id == targetAccountId }
-                    if (current == null) {
-                        val timestamp = System.currentTimeMillis()
-                        val fingerprint = MessageDigest.getInstance("SHA-256")
-                            .digest(("manual|" + timestamp + "|" + normalizedMerchant + "|" + amountMinor).toByteArray())
-                            .joinToString("") { "%02x".format(it) }
-                        dao.insert(
-                            Transaction(
-                                sourceAccount = sourceAccount?.name ?: "Unassigned",
-                                accountId = sourceAccount?.id,
-                                merchant = normalizedMerchant,
-                                amountMinor = amountMinor,
-                                occurredAt = occurredAt,
-                                rawText = "Manually added",
-                                status = status,
-                                kind = kind,
-                                category = category,
-                                externalFingerprint = fingerprint,
-                                userConfirmed = true,
-                                direction = direction
-                            )
-                        ).let { newId ->
-                            if (kind in setOf("TRANSFER", "CARD_PAYMENT") && sourceAccount != null && targetAccount != null && sourceAccount.id != targetAccount.id) {
-                                val groupId = java.util.UUID.randomUUID().toString()
-                                val counterpartId = dao.insert(Transaction(
-                                    sourceAccount = targetAccount.name,
-                                    accountId = targetAccount.id,
-                                    merchant = normalizedMerchant,
-                                    amountMinor = amountMinor,
-                                    currency = sourceAccount.currency,
-                                    occurredAt = occurredAt,
-                                    rawText = "Paired manually with transaction #$newId",
-                                    status = "POSTED",
-                                    kind = kind,
-                                    category = category,
-                                    externalFingerprint = "manual-pair-" + groupId + "-in",
-                                    userConfirmed = true,
-                                    direction = "INFLOW"
-                                ))
-                                dao.linkTransferSide(newId, groupId, counterpartId)
-                                dao.linkTransferSide(counterpartId, groupId, newId)
+                    runCatching {
+                        if (current == null) {
+                            val tx = Transaction(sourceAccount = sourceAccount?.name ?: "Unassigned",
+                                accountId = sourceAccount?.id, merchant = CategoryEngine.cleanMerchant(normalizedMerchant),
+                                amountMinor = amountMinor, currency = sourceAccount?.currency ?: "CAD", occurredAt = occurredAt,
+                                rawText = "Manually added", status = status, kind = kind, category = category,
+                                externalFingerprint = "manual:" + java.util.UUID.randomUUID(), userConfirmed = true, direction = direction)
+                            if (kind in setOf("TRANSFER","CARD_PAYMENT") && sourceAccount != null && targetAccount != null) {
+                                require(sourceAccount.id != targetAccount.id && sourceAccount.currency == targetAccount.currency) { "Choose two different accounts with the same currency." }
+                                val counterpart = tx.copy(sourceAccount = targetAccount.name, accountId = targetAccount.id,
+                                    currency = targetAccount.currency, direction = if (direction == "INFLOW") "OUTFLOW" else "INFLOW",
+                                    externalFingerprint = "manual:" + java.util.UUID.randomUUID(), rawText = "Manual transfer counterpart")
+                                dao.createManualTransfer(tx, counterpart)
+                            } else {
+                                val outcome = dao.ingest(tx, tx.externalFingerprint, "MANUAL", emptyList())
+                                if (outcome.outcome == ca.personalbudget.local.reconcile.IngestOutcome.DUPLICATE_REVIEW)
+                                    dialogMessage = "Possible duplicate. Review it using Find Duplicates before posting."
+                                else if (outcome.outcome == ca.personalbudget.local.reconcile.IngestOutcome.MATCHED)
+                                    dialogMessage = "Matched an existing transaction. No duplicate created."
                             }
+                        } else {
+                            require(sourceAccount == null || sourceAccount.currency.equals(current.currency,true)) { "Choose an account matching the transaction currency." }
+                            dao.updateTransactionDetails(current.id, CategoryEngine.cleanMerchant(normalizedMerchant), amountMinor, kind, status, category, direction, occurredAt, sourceAccount?.id, sourceAccount?.name ?: "Unassigned")
                         }
-                    } else {
-                        dao.updateTransactionDetails(current.id, normalizedMerchant, amountMinor, kind, status, category, direction, occurredAt, sourceAccount?.id, sourceAccount?.name ?: "Unassigned")
-                    }
+                    }.onFailure { dialogMessage = it.message ?: "Could not save transaction" }
                     if (remember) {
                         dao.saveMerchantRule(MerchantRule(CategoryEngine.normalize(normalizedMerchant), category))
                     }
@@ -1584,6 +1746,10 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         val targetAccount = accounts.firstOrNull { it.id == selectedAccountId }
                         val newAccountName = targetAccount?.name ?: "Unassigned"
                         scope.launch {
+                            if (applyAccount && targetAccount != null && matchingTransactions.any { !it.currency.equals(targetAccount.currency,true) }) {
+                                dialogMessage = "Some selected transactions have a different currency. Filter them first."
+                                return@launch
+                            }
                             if (applyCategory) dao.insertCategory(Category(bulkCategory))
                             dao.bulkUpdateSelectedFields(
                                 ids = ids,
@@ -1718,7 +1884,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             transactionCounts = transactions.groupingBy { it.category }.eachCount(),
             onRename = { source, target ->
                 scope.launch {
-                    dao.renameCategory(source, target)
+                    runCatching { dao.renameCategory(source, target) }.onFailure { dialogMessage = it.message ?: "Could not rename category" }
                     dialogMessage = "Category renamed. Transactions and merchant rules were moved."
                 }
             },
@@ -1747,9 +1913,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val amount = budgetText.toDoubleOrNull()
-                    if (amount != null && amount >= 0.0) {
-                        monthlyBudgetMinor = (amount * 100.0).toLong()
+                    val amount = Money.parse(budgetText)
+                    if (amount != null && amount >= 0L) {
+                        monthlyBudgetMinor = amount
                         settingsPrefs.edit().putLong("monthly_budget_minor", monthlyBudgetMinor).apply()
                         showMonthlyBudgetDialog = false
                     }
@@ -1762,7 +1928,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     if (showExchangeRateDialog) {
         AlertDialog(
             onDismissRequest = { showExchangeRateDialog = false },
-            title = { Text("USD to CAD exchange rate") },
+            title = { Text("CAD exchange rates") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
@@ -1771,18 +1937,19 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         label = { Text("1 USD = ? CAD") },
                         singleLine = true
                     )
-                    Text("Enter the rate you want used for your USD balances and investments. This is a manual rate, not a live market quote.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(value = inrToCadText, onValueChange = { inrToCadText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, label = { Text("1 INR = ? CAD") }, singleLine = true)
+                    Text("Manual rates apply to foreign balances, investments and transactions. Missing rates are excluded from CAD totals.", style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val rate = usdToCadText.trim().replace(",", ".").toDoubleOrNull()
-                    if (rate != null && rate > 0.0) {
-                        settingsPrefs.edit().putString("usd_to_cad_rate", rate.toString()).apply()
-                        usdToCadText = rate.toString()
-                        showExchangeRateDialog = false
-                    } else if (usdToCadText.isBlank()) {
-                        settingsPrefs.edit().remove("usd_to_cad_rate").apply()
+                    val usd = usdToCadText.trim().replace(",", ".").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                    val inr = inrToCadText.trim().replace(",", ".").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                    if ((usd != null || usdToCadText.isBlank()) && (inr != null || inrToCadText.isBlank())) {
+                        settingsPrefs.edit().apply {
+                            if (usd == null) remove("usd_to_cad_rate") else putString("usd_to_cad_rate", usd.toString())
+                            if (inr == null) remove("inr_to_cad_rate") else putString("inr_to_cad_rate", inr.toString())
+                        }.apply()
                         showExchangeRateDialog = false
                     }
                 }) { Text("Save") }
@@ -1808,8 +1975,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val amount = budgetText.toDoubleOrNull() ?: 0.0
-                    scope.launch { dao.updateCategoryBudget(selected.name, (amount.coerceAtLeast(0.0) * 100).toLong()) }
+                    val amount = Money.parse(budgetText) ?: 0L
+                    scope.launch { dao.updateCategoryBudget(selected.name, amount.coerceAtLeast(0L)) }
                     budgetCategory = null
                 }) { Text("Save") }
             },
@@ -1997,11 +2164,12 @@ private fun TransactionEditor(
     var statusChoice by remember(existing?.id) { mutableStateOf(existing?.status ?: "Automatic") }
     var occurredAtText by remember(existing?.id) { mutableStateOf(existing?.occurredAt?.let { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(it)) } ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
     var statusMenu by remember { mutableStateOf(false) }
-    var accountId by remember(existing?.id, accounts) { mutableStateOf(existing?.accountId ?: accounts.firstOrNull()?.id) }
+    var accountId by remember(existing?.id) { mutableStateOf(if (existing != null) existing.accountId else accounts.firstOrNull()?.id) }
     var targetAccountId by remember(existing?.id, accounts) { mutableStateOf<String?>(null) }
     var accountMenu by remember { mutableStateOf(false) }
     var targetMenu by remember { mutableStateOf(false) }
     var categoryMenu by remember { mutableStateOf(false) }
+    var categorySearch by remember { mutableStateOf("") }
     val kinds = listOf("PURCHASE", "INCOME", "REFUND", "FEE", "TRANSFER", "CARD_PAYMENT", "HOLD", "UNKNOWN")
 
     AlertDialog(
@@ -2030,7 +2198,7 @@ private fun TransactionEditor(
                     }
                     Text("Choose the destination to create both linked account entries. Leave it unselected to keep this side in Review.", style = MaterialTheme.typography.bodySmall)
                 }
-                OutlinedTextField(value = amount, onValueChange = { amount = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Amount (CAD)") }, singleLine = true)
+                OutlinedTextField(value = amount, onValueChange = { amount = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Amount (" + (accounts.firstOrNull { it.id == accountId }?.currency ?: existing?.currency ?: "CAD") + ")") }, singleLine = true)
                 OutlinedTextField(value = occurredAtText, onValueChange = { occurredAtText = it }, label = { Text("Date (YYYY-MM-DD)") }, singleLine = true)
                 Text("Money direction", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2050,9 +2218,12 @@ private fun TransactionEditor(
                         Text("Category: " + category)
                     }
                     DropdownMenu(expanded = categoryMenu, onDismissRequest = { categoryMenu = false }) {
-                        (categories + category).distinct().forEach { option ->
-                            DropdownMenuItem(text = { Text(option) }, onClick = { category = option; categoryMenu = false })
+                        OutlinedTextField(value = categorySearch, onValueChange = { categorySearch = it }, label = { Text("Search categories") }, singleLine = true, modifier = Modifier.padding(8.dp))
+                        (categories + category).distinctBy { it.lowercase(Locale.ROOT) }.filter { it.contains(categorySearch,true) }.sorted().forEach { option ->
+                            DropdownMenuItem(text = { Text(option) }, onClick = { category = option; categoryMenu = false; categorySearch = "" })
                         }
+                        if (categorySearch.isNotBlank() && categories.none { it.equals(categorySearch.trim(),true) })
+                            DropdownMenuItem(text = { Text("Create: " + categorySearch.trim()) }, onClick = { category = categorySearch.trim(); categorySearch = ""; categoryMenu = false })
                     }
                 }
                 Text("Transaction type", style = MaterialTheme.typography.labelLarge)
@@ -2077,12 +2248,15 @@ private fun TransactionEditor(
         },
         confirmButton = {
             TextButton(onClick = {
-                val parsed = amount.toDoubleOrNull()
+                val parsed = Money.parse(amount)
                 val parsedDate = runCatching {
-                    LocalDate.parse(occurredAtText).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    val chosen = LocalDate.parse(occurredAtText)
+                    if (existing != null && chosen == StatementDates.localDay(existing.occurredAt)) existing.occurredAt
+                    else if (chosen == LocalDate.now()) System.currentTimeMillis()
+                    else chosen.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
                 }.getOrNull()
-                if (merchant.isNotBlank() && parsed != null && parsed > 0.0 && category.isNotBlank() && parsedDate != null) {
-                    onSave(merchant, (parsed * 100.0).toLong(), category, kind, rememberRule, accountId, targetAccountId, direction, statusChoice, parsedDate)
+                if (merchant.isNotBlank() && parsed != null && parsed > 0L && category.isNotBlank() && parsedDate != null) {
+                    onSave(merchant, parsed, category, kind, rememberRule, accountId, targetAccountId, direction, statusChoice, parsedDate)
                 }
             }) { Text("Save") }
         },
@@ -2140,7 +2314,7 @@ private fun AccountEditor(
     var balance by remember(existing?.id) { mutableStateOf(existing?.let { "%.2f".format(Locale.CANADA, it.balanceMinor / 100.0) } ?: "") }
     var bankMenu by remember { mutableStateOf(false) }
     var moreTypes by remember { mutableStateOf(false) }
-    val parsed = balance.trim().replace(",", "").toDoubleOrNull()
+    val parsed = Money.parse(balance)
     val brand = when (institution) {
         "Scotia" -> Color(0xFFE53935)
         "TD" -> Color(0xFF2E9B50)
@@ -2205,11 +2379,11 @@ private fun AccountEditor(
                 }
                 OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Account name") }, singleLine = true)
                 OutlinedTextField(value = currency, onValueChange = { currency = it.uppercase(Locale.ROOT).filter { ch -> ch.isLetter() }.take(3) }, modifier = Modifier.fillMaxWidth(), label = { Text("Currency code") }, singleLine = true)
-                OutlinedTextField(value = balance, onValueChange = { balance = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, modifier = Modifier.fillMaxWidth(), label = { Text(if (type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")) "Amount owed" else "Current balance") }, singleLine = true)
-                Text("Balances are entered manually. Enter liabilities as positive amounts owed.", color = Color(0xFF92979D), fontSize = 10.sp)
+                OutlinedTextField(value = balance, onValueChange = { balance = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' || ch == '-' } }, modifier = Modifier.fillMaxWidth(), label = { Text(if (type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")) "Amount owed" else "Current balance") }, singleLine = true)
+                Text("Enter the current balance as a snapshot; subsequent posted movements adjust it. Enter liabilities as positive amounts owed; investment balances exclude separately tracked holdings.", color = Color(0xFF92979D), fontSize = 10.sp)
             }
         },
-        confirmButton = { TextButton(onClick = { if (name.isNotBlank() && currency.length == 3 && parsed != null && parsed >= 0.0) onSave(name.trim(), institution, type, currency, (parsed * 100.0).toLong()) }) { Text("Save") } },
+        confirmButton = { TextButton(onClick = { if (name.isNotBlank() && Money.validCurrency(currency) && parsed != null) onSave(name.trim(), institution, type, currency, parsed) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
@@ -2231,8 +2405,8 @@ private fun HoldingEditor(
     var value by remember(existing?.id) { mutableStateOf(existing?.let { "%.2f".format(Locale.CANADA, it.currentValueMinor / 100.0) } ?: "") }
     var accountMenu by remember { mutableStateOf(false) }
     var typeMenu by remember { mutableStateOf(false) }
-    val costValue = cost.trim().replace(",", "").toDoubleOrNull()
-    val currentValue = value.trim().replace(",", "").toDoubleOrNull()
+    val costValue = Money.parse(cost)
+    val currentValue = Money.parse(value)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "Add asset / investment" else "Edit asset / investment") },
@@ -2267,9 +2441,9 @@ private fun HoldingEditor(
         confirmButton = {
             TextButton(onClick = {
                 if (accountId.isNotBlank() && name.isNotBlank() && quantity.toBigDecimalOrNull() != null &&
-                    currency.length == 3 && costValue != null && currentValue != null && costValue >= 0 && currentValue >= 0) {
+                    Money.validCurrency(currency) && costValue != null && currentValue != null && costValue >= 0 && currentValue >= 0) {
                     onSave(accountId, assetType, name.trim(), symbol.trim(), quantity, currency,
-                        (costValue * 100).toLong(), (currentValue * 100).toLong())
+                        costValue, currentValue)
                 }
             }, enabled = accounts.isNotEmpty()) { Text("Save") }
         },
@@ -2306,28 +2480,12 @@ private fun CsvColumnPicker(
     }
 }
 
-private fun parseCsvPreviewAmount(value: String?): Double? {
-    if (value.isNullOrBlank()) return null
-    val cleaned = value.trim().replace("CAD", "", true).replace("USD", "", true)
-        .replace("C$", "").replace("$", "").replace(",", "")
-        .replace("(", "-").replace(")", "").trim()
-    return cleaned.toDoubleOrNull()
-}
-
-private fun convertMinorToCad(amountMinor: Long, currency: String, usdToCadRate: Double?): Long? {
-    return when (currency.uppercase(Locale.ROOT)) {
-        "CAD" -> amountMinor
-        "USD" -> usdToCadRate?.let { (amountMinor * it).toLong() }
-        else -> null
-    }
-}
-
 private fun moneyForCurrency(amountMinor: Long, currency: String): String {
     return try {
         NumberFormat.getCurrencyInstance(Locale.CANADA).apply {
             this.currency = java.util.Currency.getInstance(currency)
-        }.format(amountMinor / 100.0)
+        }.format(java.math.BigDecimal.valueOf(amountMinor,2))
     } catch (_: IllegalArgumentException) {
-        currency + " " + "%.2f".format(Locale.CANADA, amountMinor / 100.0)
+        currency + " " + java.math.BigDecimal.valueOf(amountMinor,2).toPlainString()
     }
 }

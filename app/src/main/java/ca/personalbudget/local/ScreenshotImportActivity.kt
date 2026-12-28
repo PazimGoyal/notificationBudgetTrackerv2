@@ -14,6 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import ca.personalbudget.local.data.BudgetDatabase
 import ca.personalbudget.local.data.Transaction
+import ca.personalbudget.local.data.CategoryEngine
+import ca.personalbudget.local.data.StatementDates
+import ca.personalbudget.local.reconcile.ImportReconciler
+import ca.personalbudget.local.reconcile.IngestOutcome
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -45,13 +49,14 @@ class ScreenshotImportActivity : ComponentActivity() {
   val dao = remember { BudgetDatabase.get(this).transactions() }
   var account by remember { mutableStateOf("") }
   var accountType by remember { mutableStateOf("CHEQUING") }
+  var dateOrder by remember { mutableStateOf("AUTO") }
   var ocrText by remember { mutableStateOf("") }
   var parsed by remember { mutableStateOf<List<ImportedBankRow>>(emptyList()) }
   var selectedRows by remember { mutableStateOf<Set<Int>>(emptySet()) }
   var status by remember { mutableStateOf("Reading shared screenshot…") }
   var busy by remember { mutableStateOf(true) }
 
-  LaunchedEffect(uri, accountType) {
+  LaunchedEffect(uri, accountType, dateOrder) {
    if (uri == null) { status = "No image was shared."; busy = false }
    else try {
     val image = InputImage.fromFilePath(this@ScreenshotImportActivity, uri)
@@ -61,7 +66,7 @@ class ScreenshotImportActivity : ComponentActivity() {
       val rows = parseBankRows(result.textBlocks.flatMap { block -> block.lines }.map { line ->
        val bounds = line.boundingBox
        BankOcrLine(line.text, bounds?.top ?: 0, bounds?.left ?: 0, bounds?.right ?: 0)
-      }, accountType)
+      }, accountType, dateOrder)
       parsed = rows
       selectedRows = rows.indices.toSet()
       status = if (rows.isEmpty()) "Text was read, but transaction rows could not be matched confidently. Review the extracted text below." else "Review the matched transactions before importing."
@@ -71,10 +76,14 @@ class ScreenshotImportActivity : ComponentActivity() {
    } catch (error: Exception) { status = "Could not open image: " + (error.localizedMessage ?: "unknown error"); busy = false }
   }
 
-  Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
    Text("Import bank screenshot", style = MaterialTheme.typography.headlineSmall)
    Text(status, style = MaterialTheme.typography.bodyMedium)
    OutlinedTextField(account, { account = it }, Modifier.fillMaxWidth(), label = { Text("Account name (e.g. CIBC Chequing)") }, singleLine = true)
+   Text("Numeric date format", style = MaterialTheme.typography.labelSmall)
+   Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    listOf("AUTO","DD/MM/YYYY","MM/DD/YYYY").forEach { order -> FilterChip(selected = dateOrder == order, onClick = { dateOrder = order }, label = { Text(order) }) }
+   }
    Text("ACCOUNT TYPE", style = MaterialTheme.typography.labelSmall)
    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
     FilterChip(selected = accountType == "CHEQUING", onClick = { accountType = "CHEQUING" }, label = { Text("Chequing / Savings") })
@@ -117,31 +126,48 @@ class ScreenshotImportActivity : ComponentActivity() {
     busy = true
     val rowsToImport = parsed.filterIndexed { index, _ -> index in selectedRows }
     Thread {
-     var count = 0
-     rowsToImport.forEach { row ->
-      val fingerprint = hash(account.trim().lowercase(Locale.ROOT) + "|" + row.date + "|" + row.description.lowercase(Locale.ROOT) + "|" + row.amountMinor)
-      val exists = kotlinx.coroutines.runBlocking { dao.findFingerprint(fingerprint) }
-      if (exists == null) {
-       kotlinx.coroutines.runBlocking {
-        dao.insert(Transaction(
-         sourceAccount = account.trim(), merchant = row.description, amountMinor = row.amountMinor,
-         occurredAt = row.date, rawText = row.raw, status = "REVIEW",
-         kind = if (row.direction == "INFLOW") "INCOME" else if (row.type.equals("Bill Payment", true)) "CARD_PAYMENT" else "PURCHASE",
-         category = "Uncategorized", externalFingerprint = fingerprint,
-         userConfirmed = false, direction = row.direction
-        ))
+     try {
+      val summary = kotlinx.coroutines.runBlocking {
+       val linkedAccount = dao.findAccountByName(account.trim())
+       val rules = dao.getMerchantRules()
+       val batchIds = mutableListOf<Long>()
+       val occurrences = mutableMapOf<String,Int>()
+       var count = 0; var matched = 0; var review = 0
+       rowsToImport.forEach { row ->
+        val merchant = CategoryEngine.cleanMerchant(row.description)
+        val type = ca.personalbudget.local.reconcile.TransactionClassifier.classify(merchant, row.amountMinor / 100.0).kind
+        val kind = if (type in setOf("TRANSFER","CARD_PAYMENT","REFUND","FEE")) type else if (row.direction == "INFLOW") "INCOME" else "PURCHASE"
+        val tx = Transaction(sourceAccount = linkedAccount?.name ?: account.trim(), accountId = linkedAccount?.id,
+         merchant = merchant, amountMinor = row.amountMinor, currency = linkedAccount?.currency ?: "CAD",
+         occurredAt = row.date, rawText = row.raw, status = "REVIEW", kind = kind,
+         category = CategoryEngine.categorize(merchant, rules), externalFingerprint = "", userConfirmed = false, direction = row.direction)
+        val identity = ImportReconciler.rowIdentity(tx)
+        val ordinal = (occurrences[identity] ?: 0) + 1
+        occurrences[identity] = ordinal
+        val key = "screenshot:" + ImportReconciler.hash(identity + "|" + ordinal)
+        val legacy = hash(account.trim().lowercase(Locale.ROOT) + "|" + row.date + "|" + row.description.lowercase(Locale.ROOT) + "|" + row.amountMinor)
+        val outcome = dao.ingest(tx,key,"SCREENSHOT",batchIds,if (ordinal == 1) legacy else null)
+        outcome.id?.let { batchIds.add(it) }
+        when(outcome.outcome) {
+         IngestOutcome.INSERTED -> count++
+         IngestOutcome.DUPLICATE_REVIEW -> review++
+         else -> matched++
+        }
        }
-       count++
+       val linked = ca.personalbudget.local.reconcile.TransactionMatcher.linkUnambiguous(dao)
+       "Imported $count; matched/skipped $matched; possible duplicates $review; linked transfers $linked. Review remaining records in Transactions."
       }
+      runOnUiThread { status = summary; busy = false }
+     } catch (e: Exception) {
+      runOnUiThread { status = "Import stopped: " + (e.message ?: "Unknown error"); busy = false }
      }
-     runOnUiThread { status = "Imported ${count} transactions as REVIEW. Confirm categories and details in Transactions."; busy = false }
     }.start()
    }) { Text(if (busy) "Please wait…" else "Import ${selectedRows.size} selected rows") }
    OutlinedButton(onClick = { setResult(Activity.RESULT_CANCELED); finish() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Close") }
   }
  }
 
- private fun parseBankRows(input: List<BankOcrLine>, accountType: String): List<ImportedBankRow> {
+ private fun parseBankRows(input: List<BankOcrLine>, accountType: String, dateOrder: String): List<ImportedBankRow> {
   if (input.isEmpty()) return emptyList()
   val ordered = input.sortedWith(compareBy<BankOcrLine> { it.top }.thenBy { it.left })
   val dateRegex = Regex("(?i)^(?:(?:MON|TUE|WED|THU|FRI|SAT|SUN)[, ]+)?(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\\s+\\d{1,2}(?:,?\\s+\\d{4})?$|^\\d{1,2}[/-]\\d{1,2}(?:[/-]\\d{2,4})?$")
@@ -163,12 +189,16 @@ class ScreenshotImportActivity : ComponentActivity() {
    val text = line.text.trim().replace(Regex("\\s+"), " ")
    if (dateRegex.matches(text)) {
     val normalized = text.replace(Regex("(?i)^(MON|TUE|WED|THU|FRI|SAT|SUN)[, ]+"), "")
-    val patterns = listOf("MMM d, yyyy", "MMM d", "M/d/yyyy", "M-d-yyyy", "M/d/yy", "M-d-yy")
-    val parsedDate = patterns.firstNotNullOfOrNull { pattern ->
-     val dateText = if (pattern == "MMM d" && !normalized.contains(Regex("\\d{4}"))) normalized else if (pattern == "MMM d, yyyy" && !normalized.contains(Regex("\\d{4}"))) "$normalized, $todayYear" else normalized
-     runCatching { SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }.parse(dateText)?.time }.getOrNull()
+    val dateText = when {
+     normalized.matches(Regex("""[A-Za-z]{3}\s+\d{1,2}$""")) -> "$normalized, $todayYear"
+     normalized.matches(Regex("""\d{1,2}[/-]\d{1,2}$""")) -> normalized + (if (normalized.contains('/')) "/" else "-") + todayYear
+     normalized.matches(Regex("""\d{1,2}[/-]\d{1,2}[/-]\d{2}$""")) -> normalized.dropLast(2) + "20" + normalized.takeLast(2)
+     else -> normalized
     }
-    if (parsedDate != null) activeDate = parsedDate
+    val format = if (dateText.firstOrNull()?.isLetter() == true) "AUTO" else dateOrder
+    val parsedDate = StatementDates.parse(dateText,format)
+    if (parsedDate == null) { current = null; return@forEach }
+    activeDate = parsedDate
     current = RowGroup(activeDate, mutableListOf())
     groups.add(current!!)
    } else {
@@ -243,7 +273,7 @@ class ScreenshotImportActivity : ComponentActivity() {
    val date = Calendar.getInstance().apply { timeInMillis = group.date; set(Calendar.HOUR_OF_DAY, 12); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
    results.add(ImportedBankRow(date, kind, description, amountMinor, direction, "Account type=$accountType · " + lines.joinToString(" | ") { it.text } + " · selected=" + selected.third))
   }
-  return results.distinctBy { "${it.date}|${it.description.lowercase(Locale.ROOT)}|${it.amountMinor}|${it.direction}" }
+  return results
  }
  private fun hash(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 }

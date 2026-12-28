@@ -1,0 +1,96 @@
+package ca.personalbudget.local
+
+import ca.personalbudget.local.data.*
+import ca.personalbudget.local.reconcile.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalDate
+
+class StabilityTest {
+    private fun date(value: String) = StatementDates.parse(value,"YYYY-MM-DD")!!
+    private fun tx(id: Long = 1, account: String = "a", amount: Long = 250,
+                   direction: String = "OUTFLOW", kind: String = "PURCHASE",
+                   description: String = "TIM HORTONS", occurred: Long = date("2026-12-27"),
+                   status: String = "POSTED", currency: String = "CAD") =
+        Transaction(id=id, sourceAccount=account,accountId=account,merchant=description,amountMinor=amount,
+            currency=currency,occurredAt=occurred,rawText=description,status=status,kind=kind,category="Other",
+            externalFingerprint="test-" + id,direction=direction)
+
+    @Test fun exactMinorUnits() {
+        assertEquals(29L,Money.parse("0.29"))
+        assertEquals(113L,Money.parse("1.13"))
+        assertEquals(1999L,Money.parse("19.99"))
+        assertEquals(-123456L,Money.parse("(1,234.56)"))
+        assertNull(Money.parse("NaN"))
+        assertNull(Money.parse("12.345"))
+        assertEquals(135L,Money.cad(100,"USD",1.35))
+        assertNull(Money.cad(100,"INR",1.35))
+        assertEquals(2L,Money.cad(100,"INR",1.35,0.02))
+    }
+
+    @Test fun strictStatementDates() {
+        assertEquals("DD/MM/YYYY",StatementDates.infer(listOf("04/08/2026","13/08/2026")))
+        assertEquals("MM/DD/YYYY",StatementDates.infer(listOf("08/04/2026","08/13/2026")))
+        assertNull(StatementDates.infer(listOf("13/08/2026","08/13/2026")))
+        assertNull(StatementDates.infer(listOf("04/08/2026")))
+        assertEquals(LocalDate.of(2026,8,4),StatementDates.localDay(StatementDates.parse("04/08/2026","DD/MM/YYYY")!!))
+        assertEquals(LocalDate.of(2026,4,8),StatementDates.localDay(StatementDates.parse("04/08/2026","MM/DD/YYYY")!!))
+        assertEquals(LocalDate.of(2026,8,13),StatementDates.localDay(StatementDates.parse("13-08-2026T12:30","DD/MM/YYYY")!!))
+        assertNotNull(StatementDates.parse("08/08/2026","AUTO"))
+        assertNull(StatementDates.parse("2026-02-30","AUTO"))
+        assertNull(StatementDates.parse("20260832","AUTO"))
+        assertNull(StatementDates.parse("2026-12-27 junk","AUTO"))
+        assertNotNull(StatementDates.parse("2024-02-29","AUTO"))
+    }
+
+    @Test fun duplicateIdentityDoesNotConfuseTransfersOrAccounts() {
+        val a = tx(description="CIBC Costco World - TIM HORTONS")
+        val b = tx(id=2,description="TIM HORTONS")
+        assertTrue(ImportReconciler.strong(a,b))
+        assertEquals(ImportReconciler.rowIdentity(a),ImportReconciler.rowIdentity(b))
+        assertFalse(ImportReconciler.possible(a,b.copy(accountId="other",sourceAccount="other")))
+        assertFalse(ImportReconciler.possible(a,b.copy(direction="INFLOW")))
+        assertFalse(ImportReconciler.possible(a,b.copy(currency="USD")))
+        assertEquals("TIM HORTONS",CategoryEngine.cleanMerchant(a.merchant))
+        assertEquals("Fuel",CategoryEngine.categorize("COSTCO GAS"))
+        assertNotEquals(ImportReconciler.hash(ImportReconciler.rowIdentity(a)+"|1"),
+            ImportReconciler.hash(ImportReconciler.rowIdentity(b)+"|2"))
+    }
+
+    @Test fun transferConservesNetWorthAndRequiresOppositeSides() {
+        val from = tx(kind="TRANSFER",amount=2500)
+        val to = tx(id=2,account="b",kind="TRANSFER",amount=2500,direction="INFLOW")
+        assertTrue(TransactionMatcher.canLink(from,to))
+        assertFalse(TransactionMatcher.canLink(from,to.copy(direction="OUTFLOW")))
+        assertFalse(TransactionMatcher.canLink(from,to.copy(status="DUPLICATE_REVIEW")))
+        assertFalse(TransactionMatcher.canLink(from,to.copy(matchedTransactionId=3)))
+        val a = FinancialAccount("a","A",type="CHEQUING",balanceMinor=10000,updatedAt=date("2026-12-26"))
+        val b = FinancialAccount("b","B",type="SAVINGS",balanceMinor=5000,updatedAt=date("2026-12-26"))
+        assertEquals(7500L,AccountLedger.balance(a,listOf(from,to)))
+        assertEquals(7500L,AccountLedger.balance(b,listOf(from,to)))
+        assertEquals(15000L,AccountLedger.balance(a,listOf(from,to))+AccountLedger.balance(b,listOf(from,to)))
+        val card = b.copy(type="CREDIT_CARD")
+        assertEquals(2500L,AccountLedger.balance(card,listOf(to)))
+        assertEquals(10000L,AccountLedger.balance(a,listOf(from.copy(status="REVIEW"))))
+        assertEquals(10000L,AccountLedger.balance(a.copy(updatedAt=date("2026-12-28")),listOf(from)))
+    }
+    @Test fun budgetIgnoresTransfersAndDuplicateReview() {
+        val rows = listOf(tx(kind="INCOME",direction="INFLOW",amount=10000),
+            tx(id=2,amount=2500),tx(id=3,kind="TRANSFER",amount=5000),
+            tx(id=4,status="DUPLICATE_REVIEW",amount=2500),tx(id=5,currency="USD",amount=100),
+            tx(id=6,currency="INR",amount=100))
+        val result = BudgetAnalytics.summarize(rows,1.35,null)
+        assertEquals(10000L,result.income)
+        assertEquals(2635L,result.expenses)
+        assertEquals(7365L,result.savings)
+        assertEquals(1,result.unconverted)
+    }
+
+    @Test fun encryptedBackupsRejectWrongPassword() {
+        val pass = "a long test password".toCharArray()
+        val encrypted = BackupCrypto.encrypt("example financial data",pass)
+        assertFalse(encrypted.contains("financial data"))
+        assertEquals("example financial data",BackupCrypto.decrypt(encrypted,pass))
+        assertTrue(runCatching { BackupCrypto.decrypt(encrypted,"wrong".toCharArray()) }.isFailure)
+    }
+}

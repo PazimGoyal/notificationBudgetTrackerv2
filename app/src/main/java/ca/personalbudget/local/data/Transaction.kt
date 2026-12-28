@@ -2,9 +2,10 @@ package ca.personalbudget.local.data
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import androidx.room.Index
 
 /** Amounts are stored in minor currency units (cents). */
-@Entity(tableName = "transactions")
+@Entity(tableName = "transactions", indices = [Index(value = ["amountMinor","direction","occurredAt"]), Index(value = ["accountId"])])
 data class Transaction(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sourceAccount: String,

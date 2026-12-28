@@ -45,3 +45,10 @@ The importer accepts common header names such as Date / Transaction Date, Descri
 - Other/discretionary: $620/month
 
 These are starting assumptions from the household budget discussion, not verified bank balances or live account connections.
+
+## Stability release 0.3
+- Source receipts make repeat imports idempotent across CSV, notification, screenshot and manual entry. Strong cross-source matches retain one ledger entry; uncertain matches are isolated in Duplicate Review and never counted until resolved. Distinct identical rows in a statement use occurrence numbers. No algorithm can distinguish every genuinely identical purchase from an ambiguous external record.
+- Internal transfers link opposite sides atomically, and linked entries are excluded from income/expense totals. Portfolio accounts use the last balance snapshot plus subsequent posted movements; historical transactions already included in a snapshot must not be added again. Tap an account to see its activity.
+- Strict file-wide date format detection and exact decimal-to-minor-unit conversion. CIBC Costco World account-name prefixes are removed from merchant display and classification while original text remains available.
+- CAD summary uses configured USD/INR conversion rates; unconvertible currency amounts are excluded rather than treated as CAD. Backups support source receipts and category aliases; restore is atomic and makes an app-private recovery copy.
+- CI runs JVM regression tests before assembling the APK. Device-level database upgrade, notification formats and UI behavior still require on-device validation.

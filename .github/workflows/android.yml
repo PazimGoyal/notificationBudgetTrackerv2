@@ -29,8 +29,8 @@ jobs:
       - name: Generate Gradle wrapper
         run: gradle wrapper --gradle-version 9.6.0
 
-      - name: Build APK
-        run: ./gradlew assembleDebug --stacktrace
+      - name: Test and build APK
+        run: ./gradlew testDebugUnitTest assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v7

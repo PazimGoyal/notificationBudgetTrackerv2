@@ -13,7 +13,8 @@ data class FinancialAccount(
     val currency: String = "CAD",
     val balanceMinor: Long,
     val updatedAt: Long = System.currentTimeMillis(),
-    val notes: String = ""
+    val notes: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0") val snapshotRecordedAt: Long = System.currentTimeMillis()
 ) {
     val isLiability: Boolean
         get() = type in setOf("CREDIT_CARD", "LOAN", "MORTGAGE")
