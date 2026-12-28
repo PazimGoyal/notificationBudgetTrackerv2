@@ -91,14 +91,6 @@ object NotificationCapture {
         val match=monetary.single()
         val number=Money.parse(match.groupValues[1])?.takeIf{it!=0L}?:return null
         val context=title+" "+text
-        val hint=when {
-            holdWord.containsMatchIn(context)->"HOLD"
-            transferWord.containsMatchIn(context)->"TRANSFER"
-            refundWord.containsMatchIn(context)->"REFUND"
-            incomeWord.containsMatchIn(context)->"INCOME"
-            purchaseWord.containsMatchIn(context)->"PURCHASE"
-            else->null
-        }
         val before=text.substring(0,match.range.first).trim()
         val after=text.substring(match.range.last+1).trim()
         // Prefer explicit merchant delimiters on either side of the monetary amount.
@@ -121,15 +113,26 @@ object NotificationCapture {
             ?.trim(' ',':','-','—','·','!','.')
             ?.take(100)?.takeIf{it.length>=2&&!genericLabel.matches(it)&&!summary.containsMatchIn(it)&&it.any(Char::isLetter)}
             ?:return null
+        // A merchant can contain terms such as "Deposit", "Transfer" or "Refund".
+        // Infer the event type from the notification wording, not the merchant name.
+        val eventContext=context.replace(Regex(Regex.escape(cleaned),RegexOption.IGNORE_CASE)," ")
+        val hint=when {
+            holdWord.containsMatchIn(eventContext)->"HOLD"
+            transferWord.containsMatchIn(eventContext)->"TRANSFER"
+            refundWord.containsMatchIn(eventContext)->"REFUND"
+            incomeWord.containsMatchIn(eventContext)->"INCOME"
+            purchaseWord.containsMatchIn(eventContext)->"PURCHASE"
+            else->null
+        }
         val signed=when {
             hint in setOf("REFUND","INCOME")->-abs(number)
             hint=="PURCHASE"||hint=="HOLD"->abs(number)
-            inflowWord.containsMatchIn(context)->-abs(number)
+            inflowWord.containsMatchIn(eventContext)->-abs(number)
             else->number
         }
         // For an amount-only or untyped native alert, preserve it for review instead of guessing.
-        val review=hint==null||hint=="TRANSFER"||hint=="HOLD"
-        return NotificationRow(cleaned,signed,hint,context.take(500),review)
+        val review=hint==null||hint in setOf("TRANSFER","HOLD","INCOME")
+        return NotificationRow(cleaned,signed,hint,eventContext.take(500),review)
     }
 
     fun classification(row:NotificationRow):Classification {
@@ -137,14 +140,17 @@ object NotificationCapture {
         if(row.kindHint==null)return if(row.requiresReview) Classification("REVIEW","UNKNOWN","Needs review",true) else base
         return when(row.kindHint) {
             "PURCHASE"->when {
-                base.kind=="HOLD"||base.kind=="TRANSFER"||base.kind=="CARD_PAYMENT"||base.kind=="REFUND"->base
                 base.kind=="PURCHASE"->base
                 else->Classification("POSTED","PURCHASE","Other",false)
             }
             "REFUND"->Classification("POSTED","REFUND","Other",false)
-            "INCOME"->Classification("POSTED","INCOME","Income",false)
+            // A deposit could be money moved from the user's own account. Confirm before
+            // treating it as new income, even if the bank labels it a deposit.
+            "INCOME"->Classification("REVIEW","INCOME","Income",true)
             "HOLD"->Classification("PENDING","HOLD","Fuel",false)
-            "TRANSFER"->if(base.kind=="CARD_PAYMENT")base else Classification("REVIEW","TRANSFER","Transfers",true)
+            "TRANSFER"->TransactionClassifier.classify(row.evidence,row.amountMinor/100.0).let {
+                if(it.kind=="CARD_PAYMENT")it else Classification("REVIEW","TRANSFER","Transfers",true)
+            }
             else->base
         }
     }

@@ -45,6 +45,7 @@ class NotificationCaptureTest {
         assertEquals("INFLOW",refund.direction)
         val deposit=single("TD MySpend","You received a deposit of \$500.00 from SAMPLE EMPLOYER")
         assertEquals("INCOME",NotificationCapture.classification(deposit).kind)
+        assertEquals("REVIEW",NotificationCapture.classification(deposit).status)
         assertEquals("INFLOW",deposit.direction)
         val transfer=single("TD MySpend","You received a transfer of \$50.00 from SAMPLE PERSON")
         assertEquals("TRANSFER",NotificationCapture.classification(transfer).kind)
@@ -53,6 +54,15 @@ class NotificationCaptureTest {
         val hold=single("TD MySpend","Pre-authorization of \$200.00 at SAMPLE STATION")
         assertEquals("HOLD",NotificationCapture.classification(hold).kind)
         assertEquals("PENDING",NotificationCapture.classification(hold).status)
+    }
+
+    @Test fun merchantWordsDoNotChangeExplicitPurchaseIntoIncomeOrRefund() {
+        listOf("THE DEPOSIT CAFE","REFUND STORE","TRANSFER SHOP").forEach{merchant->
+            val row=single("TD MySpend","You spent \$12.34 at $merchant")
+            assertEquals(merchant,row.description)
+            assertEquals("OUTFLOW",row.direction)
+            assertEquals("PURCHASE",NotificationCapture.classification(row).kind)
+        }
     }
 
     @Test fun ambiguousAmountsAndSummariesNeverBecomeExpenses() {
