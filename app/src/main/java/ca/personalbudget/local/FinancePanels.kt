@@ -153,6 +153,7 @@ internal fun PlanningBudgetCard(vm: BudgetViewModel, data: BudgetData, month: Ye
             Text("This plan applies only to $month. Prior month rollover is calculated from actual recorded spending.",color=muted,fontSize=11.sp)
         }
     }
+    BudgetGroupPanel(vm,data,month,summary,cardSummary,limit,cardLimit)
 }
 
 @Composable
@@ -168,6 +169,87 @@ internal fun CategoryMonthEditor(vm: BudgetViewModel, month: YearMonth, category
         Text("Default category limit: "+cad(category.monthlyBudgetMinor),color=muted)
         TextButton(onClick={vm.savePlanning{vm.planningDao.deleteLimit(month.toString(),category.name)};close()}){Text("Use default category limit")}
         TextButton(enabled=parsed!=null&&parsed>=0,onClick={vm.savePlanning{vm.dao.updateCategoryBudget(category.name,parsed!!)};close()}){Text("Save as default for all unplanned months")}
+    }
+}
+
+@Composable
+private fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: YearMonth,
+                             household: MonthlySummary, card: MonthlySummary, householdLimit: Long, cardLimit: Long) {
+    var scope by remember { mutableStateOf(BudgetScope.HOUSEHOLD) }
+    var expanded by remember { mutableStateOf<BudgetGroup?>(null) }
+    var editing by remember { mutableStateOf<BudgetGroup?>(null) }
+    var assigning by remember { mutableStateOf(false) }
+    val active = if (scope == BudgetScope.HOUSEHOLD) household else card
+    val master = if (scope == BudgetScope.HOUSEHOLD) householdLimit else cardLimit
+    val groups = BudgetGroups.calculate(active,data.categories,data.planning.groupLimits,month.toString(),scope)
+    val allocated = groups.mapNotNull { it.limit }.sum()
+    FinanceCard("Budget groups · $month") {
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+            BudgetScope.entries.forEach { option ->
+                FilterChip(selected=scope==option,onClick={scope=option;expanded=null},label={Text(option.label)})
+            }
+        }
+        Detail("Net spending",cad(active.expenses))
+        Detail("Group limits allocated",cad(allocated))
+        if (master > 0L) Detail("Master limit not allocated",cad(master-allocated),allocated>master)
+        if (active.unconverted>0) Text("Some foreign-currency transactions are excluded until rates are set.",color=amber,fontSize=11.sp)
+        Text("Group limits and detailed category limits are separate views of the same spending, not additional expenses.",color=muted,fontSize=11.sp)
+        TextButton(onClick={assigning=true}) { Text("Manage category groups") }
+        groups.forEach { group ->
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(group.group.label,Modifier.weight(1f).padding(top=12.dp),fontWeight=FontWeight.SemiBold)
+                TextButton(onClick={editing=group.group}) { Text(if(group.limit==null) "Set limit" else "Edit limit") }
+            }
+            Detail("Spent",cad(group.spent))
+            if (group.limit != null) {
+                Detail("Limit",cad(group.limit))
+                val remaining = group.limit - group.spent
+                Detail(if (remaining < 0) "Over budget" else "Remaining",cad(if (remaining < 0) -remaining else remaining),remaining<0)
+                if (group.limit > 0L) LinearProgressIndicator(progress={(group.spent.toDouble()/group.limit).coerceIn(0.0,1.0).toFloat()},modifier=Modifier.fillMaxWidth())
+            }
+            TextButton(onClick={expanded=if(expanded==group.group)null else group.group}) {
+                Text(if(expanded==group.group) "Hide categories" else "View categories ("+group.children.size+")")
+            }
+            if (expanded==group.group) {
+                if (group.children.isEmpty()) Text("No categories assigned.",color=muted,fontSize=11.sp)
+                group.children.toList().sortedByDescending { it.second }.forEach { (name,spent) -> Detail(name,cad(spent)) }
+            }
+        }
+    }
+    editing?.let { group ->
+        val current = groups.first { it.group==group }.limit
+        var amount by remember(group,scope,month) { mutableStateOf(current?.let(::minorText).orEmpty()) }
+        val parsed=Money.parse(amount)
+        FinanceDialog(group.label+" · "+scope.label,{editing=null},{
+            vm.savePlanning { vm.planningDao.saveGroupLimit(MonthlyGroupLimit(month.toString(),group.name,scope.name,parsed!!)) }; editing=null
+        },parsed!=null&&parsed>=0) {
+            Text("Limit for $month (CAD)",color=muted)
+            Field("Monthly limit",amount){amount=it}
+            Text("Zero is a spending freeze. Clear the limit to leave it unbudgeted.",color=muted,fontSize=11.sp)
+            if(current!=null)TextButton(onClick={
+                vm.savePlanning { vm.planningDao.deleteGroupLimit(month.toString(),group.name,scope.name) };editing=null
+            }){Text("Clear limit")}
+        }
+    }
+    if (assigning) {
+        val editable = data.categories.filter { BudgetGroups.expenseCategory(it.name) }
+        val assignments = remember(editable) { mutableStateMapOf<String,String>().apply { editable.forEach { put(it.name,it.budgetGroup) } } }
+        FinanceDialog("Manage budget groups",{assigning=false},{
+            vm.savePlanning {
+                editable.forEach { category ->
+                    val id=assignments[category.name].orEmpty()
+                    require(BudgetGroups.validAssignment(id)) { "Unknown budget group." }
+                    if (id!=category.budgetGroup) vm.dao.updateCategoryGroup(category.name,id)
+                }
+            };assigning=false
+        }) {
+            Text("Reassign categories without changing transactions or their detailed labels. Assignments apply to all months.",color=muted,fontSize=12.sp)
+            editable.forEach { category ->
+                Choice(category.name,assignments[category.name].orEmpty(),
+                    listOf("" to ("Automatic: "+BudgetGroups.automatic(category.name).label))+BudgetGroup.entries.map { it.name to it.label }) { assignments[category.name]=it }
+            }
+        }
     }
 }
 
@@ -343,6 +425,20 @@ internal fun TransactionDetailsDialog(vm:BudgetViewModel,tx:Transaction,data:Bud
         };close()
     },splitOk&&(tx.kind!="REFUND"||refund.isBlank()||refundCandidates.any{it.id.toString()==refund})) {
         Text(tx.merchant,fontWeight=FontWeight.SemiBold);Detail("Original amount",moneyForCurrency(tx.amountMinor,tx.currency))
+        if (eligible) {
+            Text("Expense classification",fontWeight=FontWeight.SemiBold)
+            listOf("Essential","Discretionary","Unexpected","Recurring").forEach { classification ->
+                val selected = tags.split(",").any { it.trim().equals(classification,true) }
+                Row {
+                    Checkbox(selected,{ checked ->
+                        val updated = tags.split(",").map { it.trim() }.filter { it.isNotBlank() && !it.equals(classification,true) }.toMutableList()
+                        if (checked) updated.add(classification)
+                        tags = updated.joinToString(", ")
+                    })
+                    Text(classification,Modifier.padding(top=12.dp))
+                }
+            }
+        }
         Field("Tags (comma-separated)",tags){tags=it}
         OutlinedTextField(text,{text=it},label={Text("Notes")},modifier=Modifier.fillMaxWidth(),maxLines=4)
         if(receiptUri.isNotBlank()){

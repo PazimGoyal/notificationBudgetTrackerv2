@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 import androidx.room.withTransaction
 
 object BackupStore {
-    private const val VERSION = 5
+    private const val VERSION = 6
     private fun item(vararg fields: Pair<String, Any?>) = JSONObject().apply { fields.forEach { (k,v) -> put(k,v ?: JSONObject.NULL) } }
     private fun JSONObject.s(k:String,d:String="") = optString(k,d).let { if(it=="null") d else it }
     private fun JSONObject.n(k:String,d:Long=0L) = optLong(k,d)
@@ -21,7 +21,7 @@ object BackupStore {
         val accounts=dao.observeAccounts().first(); val holdings=dao.observeHoldings().first(); val rules=dao.getMerchantRules()
         val root=JSONObject().put("format","personal-budget-backup").put("version",VERSION).put("createdAt",System.currentTimeMillis())
         root.put("transactions",JSONArray().apply { tx.forEach { put(item("id" to it.id,"sourceAccount" to it.sourceAccount,"accountId" to it.accountId,"merchant" to it.merchant,"amountMinor" to it.amountMinor,"currency" to it.currency,"occurredAt" to it.occurredAt,"capturedAt" to it.capturedAt,"rawText" to it.rawText,"status" to it.status,"kind" to it.kind,"category" to it.category,"externalFingerprint" to it.externalFingerprint,"matchedTransactionId" to it.matchedTransactionId,"transferGroupId" to it.transferGroupId,"userConfirmed" to it.userConfirmed,"direction" to it.direction,"linkIgnored" to it.linkIgnored,"balanceTreatment" to it.balanceTreatment,"balanceTreatmentSnapshotAt" to it.balanceTreatmentSnapshotAt)) } })
-        root.put("categories",JSONArray().apply { cats.forEach { put(item("name" to it.name,"monthlyBudgetMinor" to it.monthlyBudgetMinor)) } })
+        root.put("categories",JSONArray().apply { cats.forEach { put(item("name" to it.name,"monthlyBudgetMinor" to it.monthlyBudgetMinor,"budgetGroup" to it.budgetGroup)) } })
         root.put("accounts",JSONArray().apply { accounts.forEach { put(item("id" to it.id,"name" to it.name,"institution" to it.institution,"type" to it.type,"currency" to it.currency,"balanceMinor" to it.balanceMinor,"updatedAt" to it.updatedAt,"notes" to it.notes,"snapshotRecordedAt" to it.snapshotRecordedAt,"archived" to it.archived,"valueTracked" to it.valueTracked,"contributionsThrough" to it.contributionsThrough,"openingDepositsMinor" to it.openingDepositsMinor,"openingWithdrawalsMinor" to it.openingWithdrawalsMinor)) } })
         root.put("holdings",JSONArray().apply { holdings.forEach { put(item("id" to it.id,"accountId" to it.accountId,"assetType" to it.assetType,"name" to it.name,"symbol" to it.symbol,"quantity" to it.quantity,"currency" to it.currency,"costBasisMinor" to it.costBasisMinor,"currentValueMinor" to it.currentValueMinor,"updatedAt" to it.updatedAt,"notes" to it.notes)) } })
         root.put("merchantRules",JSONArray().apply { rules.forEach { put(item("keyword" to it.keyword,"category" to it.category)) } })
@@ -70,14 +70,14 @@ object BackupStore {
         require(required.all { root.optJSONArray(it) != null }) { "Backup is incomplete; existing data was not replaced." }
         fun arr(k:String)=root.optJSONArray(k) ?: JSONArray()
         val tx=(0 until arr("transactions").length()).map { i -> arr("transactions").getJSONObject(i).let { x -> Transaction(id=x.n("id"),sourceAccount=x.s("sourceAccount"),accountId=if(x.isNull("accountId")) null else x.s("accountId"),merchant=x.s("merchant"),amountMinor=x.n("amountMinor"),currency=x.s("currency","CAD"),occurredAt=x.n("occurredAt"),capturedAt=x.n("capturedAt"),rawText=x.s("rawText"),status=x.s("status","REVIEW"),kind=x.s("kind","UNKNOWN"),category=x.s("category","Other"),externalFingerprint=x.s("externalFingerprint"),matchedTransactionId=if(x.isNull("matchedTransactionId")) null else x.n("matchedTransactionId"),transferGroupId=if(x.isNull("transferGroupId")) null else x.s("transferGroupId"),userConfirmed=x.b("userConfirmed"),direction=x.s("direction","OUTFLOW"),linkIgnored=x.b("linkIgnored"),balanceTreatment=x.s("balanceTreatment","AUTO"),balanceTreatmentSnapshotAt=if(x.isNull("balanceTreatmentSnapshotAt")) null else x.n("balanceTreatmentSnapshotAt")) } }
-        val cats=(0 until arr("categories").length()).map { i -> arr("categories").getJSONObject(i).let { Category(it.s("name"),it.n("monthlyBudgetMinor")) } }
+        val cats=(0 until arr("categories").length()).map { i -> arr("categories").getJSONObject(i).let { Category(it.s("name"),it.n("monthlyBudgetMinor"),it.s("budgetGroup")) } }
         val ac=(0 until arr("accounts").length()).map { i -> arr("accounts").getJSONObject(i).let { FinancialAccount(it.s("id"),it.s("name"),it.s("institution"),it.s("type"),it.s("currency","CAD"),it.n("balanceMinor"),it.n("updatedAt"),it.s("notes"),it.n("snapshotRecordedAt",it.n("updatedAt")),it.b("archived"),it.b("valueTracked"),it.s("contributionsThrough"),it.n("openingDepositsMinor"),it.n("openingWithdrawalsMinor")) } }
         val hs=(0 until arr("holdings").length()).map { i -> arr("holdings").getJSONObject(i).let { AssetHolding(it.s("id"),it.s("accountId"),it.s("assetType"),it.s("name"),it.s("symbol"),it.s("quantity","1"),it.s("currency","CAD"),it.n("costBasisMinor"),it.n("currentValueMinor"),it.n("updatedAt"),it.s("notes")) } }
         val rs=(0 until arr("merchantRules").length()).map { i -> arr("merchantRules").getJSONObject(i).let { MerchantRule(it.s("keyword"),it.s("category")) } }
         require(tx.all { it.id > 0 && it.amountMinor >= 0 } && tx.map { it.id }.distinct().size == tx.size) { "Invalid transaction IDs or amounts." }
         require(ac.all(InvestmentTracking::validAccount)) { "Invalid investment tracking settings." }
         require(ac.all { it.id.isNotBlank() } && ac.map { it.id }.distinct().size == ac.size) { "Invalid account IDs." }
-        require(cats.all { it.name.isNotBlank() } && cats.map { it.name.lowercase(java.util.Locale.ROOT) }.distinct().size == cats.size) { "Invalid or duplicate categories." }
+        require(cats.all { it.name.isNotBlank() && BudgetGroups.validAssignment(it.budgetGroup) } && cats.map { it.name.lowercase(java.util.Locale.ROOT) }.distinct().size == cats.size) { "Invalid or duplicate categories." }
         val receipts = if (root.optInt("version") >= 2) {
             require(root.optJSONArray("importReceipts") != null && root.optJSONArray("categoryAliases") != null) { "Backup is incomplete." }
             (0 until arr("importReceipts").length()).map { i -> arr("importReceipts").getJSONObject(i).let { x ->

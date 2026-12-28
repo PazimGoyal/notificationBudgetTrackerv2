@@ -3,7 +3,7 @@ package ca.personalbudget.local.data
 import java.util.Locale
 
 object CategoryEngine {
-    val defaults = listOf("Bills", "Groceries", "Shopping", "Eating Out", "Fuel", "Transport", "Entertainment", "Health", "Bank fees / interest", "Transfers", "Income", "Other")
+    val defaults = listOf("Bills", "Groceries", "Shopping", "Eating Out", "Fuel", "Transport", "Entertainment", "Health", "Bank fees / interest", "Transfers", "Income", "Other", "Subscriptions", "Property Tax", "Home Repairs", "Car Repairs", "Unexpected Bills", "One-Time Bills", "Gifts", "Travel", "Annual Memberships")
 
     private val rules = linkedMapOf(
         "Groceries" to listOf("WALMART", "WAL-MART", "FOODASIA", "COSTCO", "MAXI", "METRO", "FOOD BASICS", "NO FRILLS", "LOBLAWS", "FRESHCO", "SOBEYS", "FORTINOS", "LONGOS", "LONGO S", "REAL CANADIAN SUPERSTORE", "T AND T", "NATIONS FRESH FOODS", "FARM BOY"),
