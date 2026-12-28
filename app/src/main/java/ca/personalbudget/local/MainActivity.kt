@@ -48,6 +48,9 @@ import ca.personalbudget.local.data.CsvManager
 import ca.personalbudget.local.data.Money
 import ca.personalbudget.local.data.StatementDates
 import ca.personalbudget.local.data.AccountLedger
+import ca.personalbudget.local.data.BalanceEffect
+import ca.personalbudget.local.data.ActivityEntries
+import ca.personalbudget.local.data.TransferDismissal
 import ca.personalbudget.local.data.BudgetAnalytics
 import ca.personalbudget.local.reconcile.TransactionMatcher
 import ca.personalbudget.local.reconcile.ImportReconciler
@@ -225,6 +228,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var bulkStatus by remember { mutableStateOf("Automatic from type") }
     var showBulkRenameDialog by remember { mutableStateOf(false) }
     var showTransferMatchDialog by remember { mutableStateOf(false) }
+    var transferDetailId by remember { mutableStateOf<Long?>(null) }
+    var unlinkConfirmId by remember { mutableStateOf<Long?>(null) }
+    var standaloneId by remember { mutableStateOf<Long?>(null) }
+    var showDismissedMatches by remember { mutableStateOf(false) }
     var showDuplicateDialog by remember { mutableStateOf(false) }
     var duplicateDeleteTarget by remember { mutableStateOf<Transaction?>(null) }
     var dismissedDuplicateGroups by remember { mutableStateOf(context.getSharedPreferences("duplicate_review",android.content.Context.MODE_PRIVATE).getStringSet("distinct_groups",emptySet())?.toSet() ?: emptySet()) }
@@ -276,7 +283,15 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     val netSpentMinor = summary.expenses
     val incomeMinor = summary.income
     val netIncomeMinor = summary.savings
-    val currentBalances = accounts.associate { it.id to AccountLedger.balance(it, transactions) }
+    val transactionById = remember(transactions) { transactions.associateBy { it.id } }
+    val currentBalances = remember(accounts, transactions) {
+        val byAccount = transactions.groupBy { it.accountId }
+        accounts.associate { it.id to AccountLedger.balance(it, byAccount[it.id].orEmpty()) }
+    }
+    fun openTransaction(tx: Transaction) {
+        if (ActivityEntries.counterpart(tx, transactionById) != null) transferDetailId = tx.id
+        else { editingTransaction = tx; showTransactionDialog = true }
+    }
     val convertedAccountAssets = accounts.filter { !it.isLiability }.sumOf { Money.cad(currentBalances.getValue(it.id), it.currency, usdToCadRate, inrToCadRate) ?: 0L }
     val convertedAccountLiabilities = accounts.filter { it.isLiability }.sumOf { Money.cad(currentBalances.getValue(it.id), it.currency, usdToCadRate, inrToCadRate) ?: 0L }
     val convertedHoldingValue = holdings.sumOf { Money.cad(it.currentValueMinor, it.currency, usdToCadRate,inrToCadRate) ?: 0L }
@@ -324,6 +339,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
     val displayedTransactions = (if (hasSearchFilters) matchingTransactions else monthRows)
         .filter { it.status != "DUPLICATE_REVIEW" || filterStatus == "DUPLICATE_REVIEW" }
+    val displayedActivity = remember(displayedTransactions, transactions) { ActivityEntries.group(displayedTransactions, transactions) }
     fun openAccountActivity(account: FinancialAccount) {
         searchText = ""; selectedCategory = null; minAmountText = ""; maxAmountText = ""; dateFromText = ""; dateToText = ""
         filterKind = "All types"; filterStatus = "All statuses"; sortOrder = "Newest first"
@@ -823,7 +839,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 if (selectedTab == "Category Detail") {
                     if (selectedCategory == null) item { Text("Choose a category from Budget to see its monthly activity.", color = Color(0xFF8B9490)) }
-                    else { val rows = monthRows.filter { it.category.equals(selectedCategory, true) }; item { Text(rows.size.toString() + " records this month", color = Color(0xFF8B9490)) }; items(rows, key = { "category-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().clickable { editingTransaction = tx; showTransactionDialog = true }, color = Color(0xFF14161A), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = Color(0xFFF2F4F3)); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } } }
+                    else { val rows = monthRows.filter { it.category.equals(selectedCategory, true) }; item { Text(rows.size.toString() + " records this month", color = Color(0xFF8B9490)) }; items(rows, key = { "category-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().clickable { openTransaction(tx) }, color = Color(0xFF14161A), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = Color(0xFFF2F4F3)); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } } }
                 }
                 if (selectedTab == "Bills & Subscriptions") {
                     val recurring = BudgetAnalytics.recurring(transactions)
@@ -843,7 +859,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 if (selectedTab == "Search & Filters") {
                     item { OutlinedTextField(value = searchText, onValueChange = { searchText = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Merchant, account or raw text") }, singleLine = true); TextButton(onClick = { selectedTab = "Transactions"; showAdvancedFilters = true }) { Text("OPEN FILTERS & RESULTS", color = Color(0xFF5EEAD4)) }; Text(matchingTransactions.size.toString() + " matching records", color = Color(0xFF8B9490)) }
-                    items(matchingTransactions.take(30), key = { "search-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().clickable { editingTransaction = tx; showTransactionDialog = true }, color = Color(0xFF14161A), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = Color(0xFFF2F4F3)); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } }
+                    items(matchingTransactions.take(30), key = { "search-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().clickable { openTransaction(tx) }, color = Color(0xFF14161A), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = Color(0xFFF2F4F3)); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } }
                 }
             }
             if (selectedTab == "Portfolio") {
@@ -1242,9 +1258,14 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 item {
                     val activityRows = if (portfolioAccountId != null) monthRows.filter { it.accountId == portfolioAccountId } else monthRows
-                    val activityIncome = activityRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { txCad(it) }
-                    val activitySpend = activityRows.filter { it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { txCad(it) } -
-                        activityRows.filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { txCad(it) }
+                    val activityAccount = accounts.firstOrNull { it.id == portfolioAccountId }
+                    val activityIncome = if (activityAccount != null)
+                        activityRows.filter { it.status == "POSTED" && it.kind != "HOLD" && it.direction == "INFLOW" && it.currency.equals(activityAccount.currency,true) }.sumOf { it.amountMinor }
+                        else activityRows.filter { it.status == "POSTED" && it.kind == "INCOME" }.sumOf { txCad(it) }
+                    val activitySpend = if (activityAccount != null)
+                        activityRows.filter { it.status == "POSTED" && it.kind != "HOLD" && it.direction == "OUTFLOW" && it.currency.equals(activityAccount.currency,true) }.sumOf { it.amountMinor }
+                        else activityRows.filter { it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { txCad(it) } -
+                            activityRows.filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { txCad(it) }
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -1256,16 +1277,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text("MONEY IN", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
-                                    Text(money.format(activityIncome / 100.0), color = Color(0xFF5EEAD4), fontSize = 17.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+                                    Text(if (activityAccount != null) "MONEY IN" else "INCOME", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                                    Text(if (activityAccount != null) moneyForCurrency(activityIncome,activityAccount.currency) else money.format(activityIncome / 100.0), color = Color(0xFF5EEAD4), fontSize = 17.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text("MONEY OUT", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
-                                    Text(money.format(activitySpend / 100.0), color = Color(0xFFF2F4F3), fontSize = 17.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+                                    Text(if (activityAccount != null) "MONEY OUT" else "EXPENSES", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                                    Text(if (activityAccount != null) moneyForCurrency(activitySpend,activityAccount.currency) else money.format(activitySpend / 100.0), color = Color(0xFFF2F4F3), fontSize = 17.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text("RECORDS", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
-                                    Text(activityRows.size.toString(), color = Color(0xFFF2F4F3), fontSize = 17.sp, fontFamily = FontFamily.Monospace)
+                                    Text("ACTIVITY", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                                    Text(ActivityEntries.group(activityRows, transactions).size.toString(), color = Color(0xFFF2F4F3), fontSize = 17.sp, fontFamily = FontFamily.Monospace)
                                 }
                             }
                         }
@@ -1299,7 +1320,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(if (hasSearchFilters) matchingTransactions.size.toString() + " MATCHES" else monthRows.size.toString() + " RECORDS", color = Color(0xFFC7CDCA), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
+                            Text(displayedActivity.size.toString() + if (hasSearchFilters) " MATCHES" else " ITEMS", color = Color(0xFFC7CDCA), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
                             Text(if (hasSearchFilters) "Filtered results" else "For " + monthName, color = Color(0xFF7D8682), fontSize = 10.sp)
                         }
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -1343,7 +1364,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         Text("BULK EDIT CATEGORY / TYPE  ·  " + matchingTransactions.size, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .6.sp)
                     } }
                 }
-                if (displayedTransactions.isEmpty()) {
+                if (displayedActivity.isEmpty()) {
                     item {
                         Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                             Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1353,8 +1374,30 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         }
                     }
                 } else {
-                    items(displayedTransactions, key = { "transaction-" + it.id }) { tx ->
-                        Surface(Modifier.fillMaxWidth().clickable { editingTransaction = tx; showTransactionDialog = true },
+                    items(displayedActivity, key = { it.key }) { entry ->
+                        val tx = entry.primary
+                        if (entry.counterpart != null) {
+                            val from = entry.from
+                            val to = entry.to
+                            Surface(Modifier.fillMaxWidth().clickable { transferDetailId = tx.id },
+                                color = Color(0xFF14161A), shape = RoundedCornerShape(15.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF5EEAD4).copy(alpha = .22f))) {
+                                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(if (tx.kind == "CARD_PAYMENT") "LINKED CARD PAYMENT" else "LINKED TRANSFER",
+                                            color = Color(0xFF5EEAD4), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                        Text(moneyForCurrency(tx.amountMinor,tx.currency), fontWeight = FontWeight.SemiBold,
+                                            fontFamily = FontFamily.Monospace, color = Color(0xFF5EEAD4))
+                                    }
+                                    Text(from.sourceAccount + " → " + to.sourceAccount, fontWeight = FontWeight.SemiBold, color = Color(0xFFF2F4F3))
+                                    Text("− " + from.merchant + " · " + SimpleDateFormat("MMM d, yyyy",Locale.CANADA).format(Date(from.occurredAt)),
+                                        color = Color(0xFFC7CDCA), fontSize = 12.sp)
+                                    Text("+ " + to.merchant + " · " + SimpleDateFormat("MMM d, yyyy",Locale.CANADA).format(Date(to.occurredAt)),
+                                        color = Color(0xFF5EEAD4), fontSize = 12.sp)
+                                    Text("Two account entries · tap to view and reconcile", color = Color(0xFF92979D), fontSize = 10.sp)
+                                }
+                            }
+                        } else Surface(Modifier.fillMaxWidth().clickable { openTransaction(tx) },
                             color = Color(0xFF14161A), shape = RoundedCornerShape(15.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .06f))) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -1368,7 +1411,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                     Text(tx.category + "  ·  " + tx.sourceAccount, color = Color(0xFF8B9490), fontSize = 10.sp, maxLines = 1)
                                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                         Text(SimpleDateFormat("MMM d, yyyy", Locale.CANADA).format(Date(tx.occurredAt)), color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                                        if (tx.matchedTransactionId != null) Text("LINKED", color = Color(0xFF5EEAD4), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .8.sp)
+                                        if (tx.linkIgnored) Text("NO LINK NEEDED", color = Color(0xFF5EEAD4), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .8.sp)
+                                        else if (tx.kind in setOf("TRANSFER","CARD_PAYMENT")) Text("UNLINKED", color = Color(0xFFFFD18A), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
                                         if (tx.status != "POSTED") Text(if (tx.status == "DUPLICATE_REVIEW") "POSSIBLE DUPLICATE" else "REVIEW", color = Color(0xFFFB7185), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .8.sp)
                                     }
                                 }
@@ -1386,33 +1430,145 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
 
     if (showTransferMatchDialog) {
-        val suggestions = TransactionMatcher.suggestions(transactions)
+        val rejected = data.transferDismissals.toSet()
+        val suggestions = remember(transactions, rejected, showDismissedMatches) {
+            if (showDismissedMatches) TransactionMatcher.suggestions(transactions).filter { (left,right) -> TransferDismissal.of(left.id,right.id) in rejected }
+            else TransactionMatcher.suggestions(transactions, rejected)
+        }
         AlertDialog(
             onDismissRequest = { showTransferMatchDialog = false },
-            title = { Text("Possible transfer matches") },
+            title = { Text(if (showDismissedMatches) "Dismissed transfer pairs" else "Possible transfer matches") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    Text("Review these pairs before linking. Amount, currency, direction, account and date are checked; descriptions may differ.", style = MaterialTheme.typography.bodySmall)
-                    if (suggestions.isEmpty()) Text("No likely cross-account pairs found. Check that each CSV was assigned to the correct account.", style = MaterialTheme.typography.bodyMedium)
-                    suggestions.take(20).forEach { (left, right) ->
+                LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item {
+                        Text("Link two existing transactions to show one transfer in Activity. Rejecting a pair keeps both records; no link needed confirms just that transaction.", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { showDismissedMatches = !showDismissedMatches }) {
+                            Text(if (showDismissedMatches) "Show possible matches" else "Show dismissed pairs (${rejected.size})")
+                        }
+                        if (suggestions.isEmpty()) Text(if (showDismissedMatches) "No dismissed pairs to restore." else "No likely cross-account pairs found.")
+                    }
+                    items(suggestions, key = { (a,b) -> "pair-${a.id}-${b.id}" }) { (left, right) ->
+                        val from = if (left.direction == "OUTFLOW") left else right
+                        val to = if (left.direction == "INFLOW") left else right
                         Surface(color = Color(0xFF14161A), shape = RoundedCornerShape(12.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                             Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(moneyForCurrency(left.amountMinor, left.currency) + "  ·  " + left.currency, color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
-                                Text(left.sourceAccount + " · " + left.merchant, color = Color(0xFFF2F4F3), fontSize = 12.sp)
-                                Text("↔", color = Color(0xFF8B9490))
-                                Text(right.sourceAccount + " · " + right.merchant, color = Color(0xFFF2F4F3), fontSize = 12.sp)
-                                TextButton(onClick = {
-                                    scope.launch {
-                                        if (!dao.linkTransferPair(left.id, right.id)) dialogMessage = "These transactions can no longer be linked. Refresh the suggestions."
+                                Text(moneyForCurrency(from.amountMinor, from.currency) + " · " + from.currency, color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
+                                Text(from.sourceAccount + " → " + to.sourceAccount, fontWeight = FontWeight.SemiBold)
+                                Text("− " + from.merchant + " · " + StatementDates.localDay(from.occurredAt), fontSize = 12.sp)
+                                Text("+ " + to.merchant + " · " + StatementDates.localDay(to.occurredAt), fontSize = 12.sp)
+                                if (showDismissedMatches) {
+                                    TextButton(onClick = { scope.launch {
+                                        val pair = TransferDismissal.of(left.id,right.id)
+                                        dao.deleteTransferDismissal(pair.leftId,pair.rightId)
+                                    } }) { Text("Restore suggestion") }
+                                } else {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = { scope.launch {
+                                            runCatching { dao.linkTransferPair(left.id, right.id) }
+                                                .onSuccess { linked ->
+                                                    if (linked) { showTransferMatchDialog = false; transferDetailId = left.id }
+                                                    else dialogMessage = "This pair is no longer eligible. Refresh suggestions."
+                                                }.onFailure { dialogMessage = it.message ?: "Could not link transactions." }
+                                        } }) { Text("Link these two") }
+                                        TextButton(onClick = { scope.launch {
+                                            runCatching { dao.dismissTransferPair(left.id,right.id) }
+                                                .onFailure { dialogMessage = it.message ?: "Could not dismiss pair." }
+                                        } }) { Text("Not a match") }
                                     }
-                                }) { Text("LINK THESE TWO", color = Color(0xFF5EEAD4)) }
+                                    TextButton(onClick = { showTransferMatchDialog = false; standaloneId = from.id }) { Text("No link needed: " + from.sourceAccount) }
+                                    TextButton(onClick = { showTransferMatchDialog = false; standaloneId = to.id }) { Text("No link needed: " + to.sourceAccount) }
+                                }
                             }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showTransferMatchDialog = false }) { Text("DONE") } }
+            confirmButton = { TextButton(onClick = { showTransferMatchDialog = false }) { Text("Done") } }
         )
+    }
+
+    transferDetailId?.let { id ->
+        val row = transactionById[id]
+        val other = row?.let { ActivityEntries.counterpart(it, transactionById) }
+        AlertDialog(
+            onDismissRequest = { transferDetailId = null },
+            title = { Text(if (row?.kind == "CARD_PAYMENT") "Linked card payment" else "Linked transfer") },
+            text = {
+                Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (row == null || other == null) Text("The linked records are unavailable or still updating. Close and reopen if needed.")
+                    else {
+                        val from = if (row.direction == "OUTFLOW") row else other
+                        val to = if (row.direction == "INFLOW") row else other
+                        Text(moneyForCurrency(row.amountMinor,row.currency), style = MaterialTheme.typography.headlineSmall, color = Color(0xFF5EEAD4))
+                        Text(from.sourceAccount + " → " + to.sourceAccount, fontWeight = FontWeight.SemiBold)
+                        Text("One transfer in Activity; two posted account entries. Excluded from income and expense totals.", style = MaterialTheme.typography.bodySmall)
+                        for (leg in listOf(from,to)) {
+                            val account = accounts.firstOrNull { it.id == leg.accountId }
+                            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1B1E23))) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(if (leg.direction == "OUTFLOW") "FROM · ${leg.sourceAccount}" else "TO · ${leg.sourceAccount}", color = Color(0xFF5EEAD4), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(leg.merchant, fontWeight = FontWeight.SemiBold)
+                                    Text("Transaction #" + leg.id + " · " + StatementDates.localDay(leg.occurredAt), style = MaterialTheme.typography.bodySmall)
+                                    if (account != null) {
+                                        val effect = AccountLedger.effect(account, leg)
+                                        val impact = AccountLedger.signedMovement(account, leg)
+                                        val treatment = if (leg.balanceTreatmentSnapshotAt == account.snapshotRecordedAt) leg.balanceTreatment else "AUTO"
+                                        Text("Saved balance: " + moneyForCurrency(account.balanceMinor,account.currency) + " as of " + StatementDates.localDay(account.updatedAt), style = MaterialTheme.typography.bodySmall)
+                                        Text("Current balance: " + moneyForCurrency(currentBalances[account.id] ?: account.balanceMinor, account.currency), fontWeight = FontWeight.SemiBold)
+                                        Text(when (effect) {
+                                            BalanceEffect.APPLIED -> "This entry changes the balance by " + (if (impact >= 0L) "+" else "−") + moneyForCurrency(kotlin.math.abs(impact),account.currency)
+                                            BalanceEffect.COVERED_BY_SNAPSHOT -> "Not added again: treated as already included in the saved balance."
+                                            else -> "This entry is not applied to the balance."
+                                        }, color = if (effect == BalanceEffect.APPLIED) Color(0xFF5EEAD4) else Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
+                                        FilterDropdown("Balance treatment", treatment, listOf("AUTO","APPLY","INCLUDED")) { selected ->
+                                            scope.launch {
+                                                runCatching { dao.reconcileLinkedSide(leg.id, requireNotNull(leg.transferGroupId), account.snapshotRecordedAt, selected) }
+                                                    .onFailure { dialogMessage = it.message ?: "Could not update balance treatment." }
+                                            }
+                                        }
+                                        Text("APPLY = not in your saved balance. INCLUDED = already counted. AUTO = use statement date. A new balance snapshot resets this choice.", style = MaterialTheme.typography.bodySmall)
+                                    } else Text("Account unavailable.", color = MaterialTheme.colorScheme.error)
+                                    TextButton(onClick = { transferDetailId = null; editingTransaction = leg; showTransactionDialog = true }) { Text("Edit this transaction") }
+                                }
+                            }
+                        }
+                        TextButton(onClick = { unlinkConfirmId = row.id; transferDetailId = null }) { Text("Unlink these transactions", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { transferDetailId = null }) { Text("Done") } }
+        )
+    }
+
+    unlinkConfirmId?.let { id ->
+        AlertDialog(onDismissRequest = { unlinkConfirmId = null }, title = { Text("Unlink this pair?") },
+            text = { Text("Both entries return to Review. Their automatic balance effects are removed until they are posted again, and this same pair will not be suggested automatically.") },
+            confirmButton = { TextButton(onClick = { unlinkConfirmId = null; scope.launch {
+                runCatching { dao.unlinkAndDismiss(id) }
+                    .onFailure { dialogMessage = it.message ?: "Could not unlink." }
+            } }) { Text("Unlink", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { unlinkConfirmId = null }) { Text("Cancel") } })
+    }
+
+    standaloneId?.let { id ->
+        val tx = transactionById[id]
+        if (tx != null) {
+            val options = (if (tx.direction == "INFLOW") listOf("INCOME","REFUND") else listOf("PURCHASE","FEE")) + listOf("TRANSFER","CARD_PAYMENT")
+            var kind by remember(id) { mutableStateOf(tx.kind.takeIf { it in options } ?: options.first()) }
+            AlertDialog(onDismissRequest = { standaloneId = null }, title = { Text("No link needed") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(tx.sourceAccount + " · " + tx.merchant + " · " + moneyForCurrency(tx.amountMinor,tx.currency))
+                        Text("Confirm this as a standalone transaction. Choose how it should count in your budget. Transfers/card payments remain excluded from income and expenses.", style = MaterialTheme.typography.bodySmall)
+                        FilterDropdown("Count as", kind, options) { kind = it }
+                        Text("It will not be matched automatically in the future. You can allow linking again in Edit transaction.", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { standaloneId = null; scope.launch {
+                    runCatching { dao.confirmNoLink(id,kind) }.onFailure { dialogMessage = it.message ?: "Could not confirm standalone transaction." }
+                } }) { Text("Confirm no link") } },
+                dismissButton = { TextButton(onClick = { standaloneId = null }) { Text("Cancel") } })
+        }
     }
 
     if (showDuplicateDialog) {
@@ -1558,11 +1714,14 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         dialogMessage = "Cannot change currency of an account with transactions. Create a new account instead."
                         return@launch
                     }
-                    dao.saveAccount(FinancialAccount(
-                        id = old?.id ?: java.util.UUID.randomUUID().toString(),
-                        name = name, institution = institution, type = type,
-                        currency = currency, balanceMinor = balanceMinor
-                    ))
+                    val stored = old?.let { previous -> dao.accountById(previous.id) }
+                    val saved = if (stored != null && old != null && balanceMinor == old.balanceMinor &&
+                        stored.currency.equals(currency,true) && stored.type == type)
+                        stored.copy(name = name, institution = institution)
+                    else FinancialAccount(id = old?.id ?: java.util.UUID.randomUUID().toString(),
+                        name = name, institution = institution, type = type, currency = currency, balanceMinor = balanceMinor,
+                        notes = stored?.notes.orEmpty())
+                    dao.saveAccount(saved)
                     if (old != null) dao.renameAccountTransactions(old.id,name)
                 }
                 showAccountDialog = false
@@ -1650,6 +1809,17 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             existing = editingTransaction,
             categories = categories.map { it.name },
             accounts = accounts,
+            onViewLink = editingTransaction?.takeIf { it.transferGroupId != null }?.let { row -> {
+                showTransactionDialog = false; transferDetailId = row.id
+            } },
+            onNoLink = editingTransaction?.takeIf { it.transferGroupId == null && it.matchedTransactionId == null &&
+                it.status !in setOf("DUPLICATE_REVIEW","PENDING") && it.kind != "HOLD" && !it.linkIgnored }?.let { row -> {
+                showTransactionDialog = false; standaloneId = row.id
+            } },
+            onAllowLink = editingTransaction?.takeIf { it.linkIgnored }?.let { row -> {
+                showTransactionDialog = false
+                scope.launch { runCatching { dao.allowTransferMatching(row.id) }.onFailure { dialogMessage = it.message ?: "Could not enable matching." } }
+            } },
             onDismiss = { showTransactionDialog = false },
             onSave = { merchant, amountMinor, category, kind, remember, sourceAccountId, targetAccountId, direction, statusChoice, occurredAt ->
                 scope.launch {
@@ -1681,7 +1851,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             }
                         } else {
                             require(sourceAccount == null || sourceAccount.currency.equals(current.currency,true)) { "Choose an account matching the transaction currency." }
-                            dao.updateTransactionDetails(current.id, CategoryEngine.cleanMerchant(normalizedMerchant), amountMinor, kind, status, category, direction, occurredAt, sourceAccount?.id, sourceAccount?.name ?: "Unassigned")
+                            dao.updateTransactionDetails(current.id, CategoryEngine.cleanMerchant(normalizedMerchant), amountMinor, kind, status, category, direction, occurredAt, sourceAccount?.id, sourceAccount?.name ?: "Unassigned", targetAccountId)
+                            if (targetAccountId != null) transferDetailId = current.id
                         }
                     }.onFailure { dialogMessage = it.message ?: "Could not save transaction" }
                     if (remember) {
@@ -2236,6 +2407,9 @@ private fun TransactionEditor(
     existing: Transaction?,
     categories: List<String>,
     accounts: List<FinancialAccount>,
+    onViewLink: (() -> Unit)?,
+    onNoLink: (() -> Unit)?,
+    onAllowLink: (() -> Unit)?,
     onDismiss: () -> Unit,
     onSave: (String, Long, String, String, Boolean, String?, String?, String, String, Long) -> Unit,
     onDelete: (() -> Unit)?
@@ -2262,6 +2436,12 @@ private fun TransactionEditor(
         title = { Text(if (existing == null) "Add transaction" else "Edit transaction") },
         text = {
             Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onViewLink != null) {
+                    Text("This transaction is linked. Unlink before changing its financial fields.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = onViewLink, modifier = Modifier.fillMaxWidth()) { Text("View linked transaction & balance") }
+                }
+                if (onNoLink != null) OutlinedButton(onClick = onNoLink, modifier = Modifier.fillMaxWidth()) { Text("No link needed") }
+                if (onAllowLink != null) OutlinedButton(onClick = onAllowLink, modifier = Modifier.fillMaxWidth()) { Text("Allow linking again") }
                 OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Merchant / description") }, singleLine = true)
                 val suggestedCategory = remember(merchant) { CategoryEngine.categorize(merchant) }
                 if (suggestedCategory != "Other" && suggestedCategory != category && suggestedCategory in categories) {
@@ -2276,16 +2456,19 @@ private fun TransactionEditor(
                         DropdownMenuItem(text = { Text("Unassigned") }, onClick = { accountId = null; accountMenu = false })
                     }
                 }
-                if (kind in setOf("TRANSFER", "CARD_PAYMENT")) {
+                if (kind in setOf("TRANSFER", "CARD_PAYMENT") && existing?.transferGroupId == null && existing?.linkIgnored != true) {
                     Box {
                         OutlinedButton(onClick = { targetMenu = true }, modifier = Modifier.fillMaxWidth()) {
                             Text("Other account: " + (accounts.firstOrNull { it.id == targetAccountId }?.name ?: "Select when known"))
                         }
                         DropdownMenu(expanded = targetMenu, onDismissRequest = { targetMenu = false }) {
+                            DropdownMenuItem(text = { Text("No other account selected") }, onClick = { targetAccountId = null; targetMenu = false })
                             accounts.filter { it.id != accountId && it.currency == accounts.firstOrNull { source -> source.id == accountId }?.currency }.forEach { a -> DropdownMenuItem(text = { Text(a.name) }, onClick = { targetAccountId = a.id; targetMenu = false }) }
                         }
                     }
-                    Text("Choose the destination to create both linked account entries. Leave it unselected to keep this side in Review.", style = MaterialTheme.typography.bodySmall)
+                    Text(if (existing == null) "Choose the other account to create two linked entries. Leave unselected to review later."
+                        else "Choose the other account only if its entry is missing. Saving will create the opposite entry; if a matching entry exists, use Find Transfer Matches.",
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 OutlinedTextField(value = amount, onValueChange = { amount = it.filter { ch -> ch.isDigit() || ch == '.' } }, label = { Text("Amount (" + (accounts.firstOrNull { it.id == accountId }?.currency ?: existing?.currency ?: "CAD") + ")") }, singleLine = true)
                 OutlinedTextField(value = occurredAtText, onValueChange = { occurredAtText = it }, label = { Text("Date (YYYY-MM-DD)") }, singleLine = true)
@@ -2345,7 +2528,9 @@ private fun TransactionEditor(
                     else chosen.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
                 }.getOrNull()
                 if (merchant.isNotBlank() && parsed != null && parsed > 0L && category.isNotBlank() && parsedDate != null) {
-                    onSave(merchant, parsed, category, kind, rememberRule, accountId, targetAccountId, direction, statusChoice, parsedDate)
+                    onSave(merchant, parsed, category, kind, rememberRule, accountId,
+                        targetAccountId.takeIf { kind in setOf("TRANSFER","CARD_PAYMENT") && existing?.transferGroupId == null && existing?.linkIgnored != true },
+                        direction, statusChoice, parsedDate)
                 }
             }) { Text("Save") }
         },

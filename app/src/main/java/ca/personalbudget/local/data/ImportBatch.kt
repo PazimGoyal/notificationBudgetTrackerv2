@@ -35,9 +35,12 @@ object ImportAudit {
     )
 
     fun transaction(row: Transaction) = with(row) {
-        signature(id, sourceAccount, accountId, merchant, amountMinor, currency, occurredAt, capturedAt,
+        val base = signature(id, sourceAccount, accountId, merchant, amountMinor, currency, occurredAt, capturedAt,
             rawText, status, kind, category, externalFingerprint, matchedTransactionId, transferGroupId,
             userConfirmed, direction)
+        // Existing audit signatures remain valid when the new fields are untouched.
+        if (!linkIgnored && balanceTreatment == "AUTO" && balanceTreatmentSnapshotAt == null) base
+        else signature(base, linkIgnored, balanceTreatment, balanceTreatmentSnapshotAt)
     }
 
     fun account(row: FinancialAccount) = with(row) {

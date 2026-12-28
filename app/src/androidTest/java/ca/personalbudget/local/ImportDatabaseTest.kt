@@ -118,4 +118,64 @@ class ImportDatabaseTest {
         assertTrue(dao.allTransactions().isEmpty())
         assertTrue(dao.allReceipts().isEmpty())
     }
+
+    private suspend fun transferRows(): Pair<Transaction,Transaction> {
+        dao.saveAccount(account.copy(id="b",name="Savings",type="SAVINGS",balanceMinor=50000,updatedAt=0,snapshotRecordedAt=2))
+        val date = StatementDates.parse("27/12/2026","DD/MM/YYYY")!!
+        val out = Transaction(sourceAccount=account.name,accountId=account.id,merchant="TRANSFER TO SAVINGS",amountMinor=5000,
+            occurredAt=date,rawText="out",status="REVIEW",kind="TRANSFER",category="Transfers",externalFingerprint="test:from",direction="OUTFLOW")
+        val into = out.copy(sourceAccount="Savings",accountId="b",merchant="TRANSFER FROM CHEQUING",rawText="in",externalFingerprint="test:to",direction="INFLOW")
+        val a = requireNotNull(dao.ingest(out,out.externalFingerprint,"CSV",emptyList()).id)
+        val b = requireNotNull(dao.ingest(into,into.externalFingerprint,"CSV",emptyList()).id)
+        return requireNotNull(dao.transactionById(a)) to requireNotNull(dao.transactionById(b))
+    }
+
+    @Test fun dismissedAndUnlinkedPairStaysUnlinkedUntilRestored() = runBlocking {
+        val (a,b) = transferRows()
+        dao.dismissTransferPair(a.id,b.id)
+        assertFalse(dao.linkTransferPair(a.id,b.id))
+        assertEquals(0,ca.personalbudget.local.reconcile.TransactionMatcher.linkUnambiguous(dao))
+        val pair = TransferDismissal.of(a.id,b.id)
+        dao.deleteTransferDismissal(pair.leftId,pair.rightId)
+        assertTrue(dao.linkTransferPair(a.id,b.id))
+        assertEquals(95000L,AccountLedger.balance(account,dao.allTransactions()))
+        assertEquals(55000L,AccountLedger.balance(requireNotNull(dao.accountById("b")),dao.allTransactions()))
+        assertEquals(1,ActivityEntries.group(dao.allTransactions(),dao.allTransactions()).size)
+        dao.unlinkAndDismiss(a.id)
+        assertEquals(0,ca.personalbudget.local.reconcile.TransactionMatcher.linkUnambiguous(dao))
+        assertNull(dao.transactionById(a.id)?.matchedTransactionId)
+        assertNull(dao.transactionById(b.id)?.matchedTransactionId)
+        dao.confirmNoLink(a.id,"TRANSFER")
+        assertTrue(requireNotNull(dao.transactionById(a.id)).linkIgnored)
+        assertEquals("POSTED",dao.transactionById(a.id)?.status)
+        assertFalse(dao.linkTransferPair(a.id,b.id))
+    }
+
+    @Test fun reconciliationIsBoundToTheCurrentSnapshot() = runBlocking {
+        val (a,b) = transferRows()
+        val newer = requireNotNull(dao.accountById("b")).copy(updatedAt=b.occurredAt+1,snapshotRecordedAt=123)
+        dao.saveAccount(newer)
+        assertTrue(dao.linkTransferPair(a.id,b.id))
+        assertEquals(50000L,AccountLedger.balance(newer,dao.allTransactions()))
+        val group = requireNotNull(dao.transactionById(b.id)?.transferGroupId)
+        dao.reconcileLinkedSide(b.id,group,123,"APPLY")
+        assertEquals(55000L,AccountLedger.balance(newer,dao.allTransactions()))
+        val after = newer.copy(balanceMinor=55000,snapshotRecordedAt=124)
+        dao.saveAccount(after)
+        assertEquals(55000L,AccountLedger.balance(after,dao.allTransactions()))
+        assertTrue(runCatching { dao.reconcileLinkedSide(b.id,group,123,"APPLY") }.isFailure)
+    }
+
+    @Test fun existingSourceCanCreateMissingCounterpartButNotDuplicateAnExistingOne() = runBlocking {
+        val (a,b) = transferRows()
+        assertTrue(runCatching { dao.createMissingCounterpart(a.id,"b") }.isFailure)
+        assertEquals(2,dao.allTransactions().size)
+        dao.deleteTransaction(b.id)
+        dao.createMissingCounterpart(a.id,"b")
+        val rows = dao.allTransactions()
+        assertEquals(2,rows.size)
+        assertEquals(1,ActivityEntries.group(rows,rows).size)
+        assertEquals(95000L,AccountLedger.balance(account,rows))
+        assertEquals(55000L,AccountLedger.balance(requireNotNull(dao.accountById("b")),rows))
+    }
 }

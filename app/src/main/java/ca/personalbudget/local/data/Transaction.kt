@@ -24,5 +24,8 @@ data class Transaction(
     val transferGroupId: String? = null,
     val userConfirmed: Boolean = false,
     /** OUTFLOW for money leaving this account; INFLOW for money arriving. */
-    val direction: String = "OUTFLOW"
+    val direction: String = "OUTFLOW",
+    @androidx.room.ColumnInfo(defaultValue = "0") val linkIgnored: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "'AUTO'") val balanceTreatment: String = "AUTO",
+    val balanceTreatmentSnapshotAt: Long? = null
 )
