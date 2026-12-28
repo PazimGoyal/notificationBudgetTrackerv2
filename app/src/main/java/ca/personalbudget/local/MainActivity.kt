@@ -1809,7 +1809,7 @@ private fun CategoryManagementDialog(
     var targetMenu by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
     var confirmMove by remember { mutableStateOf(false) }
-    val selectedNames = categories.map { it.name }.filter { it in selected }
+    val selectedNames = categories.map { it.name }.filter { it in selected && !it.equals("Uncategorized", ignoreCase = true) }
     val targetOptions = (listOf("Uncategorized") + categories.map { it.name }).distinct()
         .filterNot { candidate -> selectedNames.any { it.equals(candidate, ignoreCase = true) } }
     AlertDialog(
@@ -1822,19 +1822,23 @@ private fun CategoryManagementDialog(
             ) {
                 Text("Select one or more categories. Moving/deleting reassigns their transactions and merchant rules, so history is preserved.", color = Color(0xFF92979D), fontSize = 11.sp)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { selected = categories.map { it.name }.toSet() }) { Text("Select all") }
+                    TextButton(onClick = { selected = categories.map { it.name }.filterNot { it.equals("Uncategorized", ignoreCase = true) }.toSet() }) { Text("Select all") }
                     TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
                 }
                 categories.forEach { category ->
                     Row(
-                        Modifier.fillMaxWidth().clickable {
+                        Modifier.fillMaxWidth().clickable(enabled = !category.name.equals("Uncategorized", ignoreCase = true)) {
                             selected = if (category.name in selected) selected - category.name else selected + category.name
                         }.padding(vertical = 3.dp),
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                     ) {
-                        Checkbox(checked = category.name in selected, onCheckedChange = { checked ->
-                            selected = if (checked) selected + category.name else selected - category.name
-                        })
+                        Checkbox(
+                            checked = category.name in selected || category.name.equals("Uncategorized", ignoreCase = true),
+                            enabled = !category.name.equals("Uncategorized", ignoreCase = true),
+                            onCheckedChange = { checked ->
+                                selected = if (checked) selected + category.name else selected - category.name
+                            }
+                        )
                         Column(Modifier.weight(1f)) {
                             Text(category.name, color = Color(0xFFF2F4F3), fontSize = 13.sp)
                             Text("${transactionCounts[category.name] ?: 0} transactions", color = Color(0xFF92979D), fontSize = 10.sp)
@@ -1876,7 +1880,7 @@ private fun CategoryManagementDialog(
                         }
                     }
                 }
-                Text("This removes the selected category labels after moving their transactions and merchant rules to the destination. Select all to remove every current category.", color = Color(0xFF92979D), fontSize = 10.sp)
+                Text("This removes the selected category labels after moving their transactions and merchant rules to the destination. Uncategorized is kept as a safe destination. Select all to remove every other category.", color = Color(0xFF92979D), fontSize = 10.sp)
                 Button(
                     onClick = { confirmMove = true },
                     enabled = selectedNames.isNotEmpty() && targetOptions.isNotEmpty() && selectedNames.none { it.equals(target, ignoreCase = true) },
