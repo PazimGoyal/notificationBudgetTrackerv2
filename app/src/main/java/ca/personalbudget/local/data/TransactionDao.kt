@@ -5,6 +5,10 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
+import ca.personalbudget.local.reconcile.ImportReconciler
+import ca.personalbudget.local.reconcile.IngestOutcome
+import ca.personalbudget.local.reconcile.IngestResult
+import ca.personalbudget.local.reconcile.TransactionMatcher
 
 data class CategorySpend(val category: String, val amountMinor: Long)
 
@@ -19,10 +23,53 @@ interface TransactionDao {
 
     @Query("SELECT * FROM accounts WHERE lower(name)=lower(:name) ORDER BY id LIMIT 1")
     suspend fun findAccountByName(name: String): FinancialAccount?
+    @Query("UPDATE transactions SET sourceAccount=:name WHERE accountId=:id")
+    suspend fun renameAccountTransactions(id: String, name: String)
     @Query("UPDATE transactions SET accountId=:accountId, sourceAccount=:accountName WHERE id=:id")
     suspend fun assignTransactionAccount(id: Long, accountId: String?, accountName: String)
-    @Query("UPDATE transactions SET transferGroupId=:groupId, matchedTransactionId=:counterpartId, status='POSTED' WHERE id=:id")
-    suspend fun linkTransferSide(id: Long, groupId: String, counterpartId: Long)
+    @Query("UPDATE transactions SET transferGroupId=:groupId, matchedTransactionId=:counterpartId, status='POSTED', kind=:kind, category=:category WHERE id=:id")
+    suspend fun linkTransferSide(id: Long, groupId: String, counterpartId: Long, kind: String, category: String)
+
+    @Query("SELECT * FROM transactions WHERE id=:id")
+    suspend fun transactionById(id: Long): Transaction?
+
+    @Query("SELECT * FROM transactions")
+    suspend fun allTransactions(): List<Transaction>
+
+    @Query("UPDATE transactions SET matchedTransactionId=NULL, transferGroupId=NULL, status='REVIEW' WHERE id=:id OR matchedTransactionId=:id")
+    suspend fun unlinkTransfer(id: Long)
+
+    @androidx.room.Transaction
+    suspend fun linkTransferPair(leftId: Long, rightId: Long): Boolean {
+        val left = transactionById(leftId) ?: return false
+        val right = transactionById(rightId) ?: return false
+        if (!TransactionMatcher.canLink(left, right)) return false
+        val group = java.util.UUID.randomUUID().toString()
+        val leftAccount = left.accountId?.let { accountById(it) }
+        val rightAccount = right.accountId?.let { accountById(it) }
+        if (leftAccount == null || rightAccount == null || !leftAccount.currency.equals(left.currency, true) ||
+                !rightAccount.currency.equals(right.currency, true)) return false
+        val kind = if (leftAccount.type == "CREDIT_CARD" || rightAccount.type == "CREDIT_CARD" ||
+            left.kind == "CARD_PAYMENT" || right.kind == "CARD_PAYMENT") "CARD_PAYMENT" else "TRANSFER"
+        val category = resolveCategory("Transfers")
+        insertCategory(Category(category))
+        linkTransferSide(leftId, group, rightId, kind, category)
+        linkTransferSide(rightId, group, leftId, kind, category)
+        return true
+    }
+
+    @Query("SELECT * FROM accounts WHERE id=:id")
+    suspend fun accountById(id: String): FinancialAccount?
+
+    @androidx.room.Transaction
+    suspend fun createManualTransfer(first: Transaction, second: Transaction) {
+        val one = ingest(first, first.externalFingerprint, "MANUAL", emptyList())
+        val two = ingest(second, second.externalFingerprint, "MANUAL", emptyList())
+        require(one.outcome != IngestOutcome.DUPLICATE_REVIEW && two.outcome != IngestOutcome.DUPLICATE_REVIEW &&
+            one.id != null && two.id != null && linkTransferPair(one.id, two.id)) {
+            "Transfer could not be safely linked. Review existing duplicate or transfer candidates first."
+        }
+    }
     @Query("DELETE FROM asset_holdings WHERE accountId=:accountId")
     suspend fun deleteHoldingsForAccount(accountId: String)
 
@@ -59,6 +106,82 @@ interface TransactionDao {
     @Query("SELECT * FROM merchant_rules ORDER BY LENGTH(keyword) DESC")
     suspend fun getMerchantRules(): List<MerchantRule>
 
+    @Query("SELECT * FROM import_receipts WHERE sourceKey=:key")
+    suspend fun receipt(key: String): ImportReceipt?
+    @Query("SELECT channel FROM import_receipts WHERE transactionId=:id")
+    suspend fun receiptChannels(id: Long): List<String>
+    @Query("SELECT * FROM import_receipts")
+    suspend fun allReceipts(): List<ImportReceipt>
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun addReceipt(receipt: ImportReceipt)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun restoreReceipts(receipts: List<ImportReceipt>)
+    @Query("DELETE FROM import_receipts")
+    suspend fun clearReceipts()
+    @Query("UPDATE import_receipts SET transactionId=:keeper WHERE transactionId IN (:ids)")
+    suspend fun reassignReceipts(ids: List<Long>, keeper: Long?)
+    @Query("SELECT * FROM transactions WHERE amountMinor=:amount AND upper(currency)=upper(:currency) AND direction=:direction AND occurredAt BETWEEN :from AND :to")
+    suspend fun importCandidates(amount: Long, currency: String, direction: String, from: Long, to: Long): List<Transaction>
+
+    @androidx.room.Transaction
+    suspend fun ingest(incoming: Transaction, key: String, channel: String, batchIds: List<Long>, legacyFingerprint: String? = null): IngestResult {
+        receipt(key)?.let { return IngestResult(it.transactionId, IngestOutcome.REPLAY) }
+        // Serialized Room transaction: receipt lookup, match and insert cannot race.
+        if (legacyFingerprint != null) {
+            val old = receipt("legacy:" + legacyFingerprint)
+            if (old != null && (old.transactionId == null || old.transactionId !in batchIds)) {
+                addReceipt(ImportReceipt(key, channel, old.transactionId))
+                return IngestResult(old.transactionId, IngestOutcome.REPLAY)
+            }
+        }
+        val window = 3L * 86400000L
+        val candidates = importCandidates(incoming.amountMinor, incoming.currency, incoming.direction,
+            incoming.occurredAt - window, incoming.occurredAt + window)
+            .filter { it.id !in batchIds && ImportReconciler.possible(it, incoming) }
+        val strong = candidates.filter { it.status != "DUPLICATE_REVIEW" && ImportReconciler.strong(it,incoming) &&
+            channel !in receiptChannels(it.id) && !(it.userConfirmed && incoming.userConfirmed) }
+        if (candidates.size == 1 && strong.size == 1) {
+            val keeper = strong.single()
+            addReceipt(ImportReceipt(key, channel, keeper.id))
+            updateMergedTransactionProvenance(keeper.id, (keeper.rawText + "\n[Source: " + channel + "] " + incoming.rawText).take(16000))
+            return IngestResult(keeper.id, IngestOutcome.MATCHED)
+        }
+        val category = resolveCategory(incoming.category)
+        insertCategory(Category(category))
+        val review = candidates.isNotEmpty()
+        val id = insert(incoming.copy(externalFingerprint = key, category = category,
+            status = if (review) "DUPLICATE_REVIEW" else incoming.status))
+        addReceipt(ImportReceipt(key, channel, id))
+        return IngestResult(id, if (review) IngestOutcome.DUPLICATE_REVIEW else IngestOutcome.INSERTED)
+    }
+
+    @Query("SELECT * FROM category_aliases")
+    suspend fun allCategoryAliases(): List<CategoryAlias>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveCategoryAlias(alias: CategoryAlias)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun restoreCategoryAliases(aliases: List<CategoryAlias>)
+    @Query("DELETE FROM category_aliases")
+    suspend fun clearCategoryAliases()
+    @Query("UPDATE category_aliases SET targetName=:target WHERE lower(targetName)=lower(:source)")
+    suspend fun redirectCategoryAliases(source: String, target: String)
+
+    suspend fun resolveCategory(name: String): String {
+        val aliases = allCategoryAliases()
+        var current = name
+        val seen = mutableSetOf<String>()
+        while (seen.add(current.lowercase(java.util.Locale.ROOT))) {
+            current = aliases.firstOrNull { it.sourceName.equals(current, true) }?.targetName ?: return current
+        }
+        return "Other"
+    }
+
+    @androidx.room.Transaction
+    suspend fun seedCategories() {
+        val aliases = allCategoryAliases()
+        insertCategories(CategoryEngine.defaults.filter { name -> aliases.none { it.sourceName.equals(name, true) } }.map { Category(it) })
+    }
+
     @Query("SELECT * FROM transactions ORDER BY occurredAt DESC")
     fun observeAll(): Flow<List<Transaction>>
 
@@ -87,7 +210,22 @@ interface TransactionDao {
     suspend fun updateTransaction(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String)
 
     @Query("UPDATE transactions SET merchant=:merchant, amountMinor=:amountMinor, kind=:kind, status=:status, category=:category, direction=:direction, occurredAt=:occurredAt, accountId=:accountId, sourceAccount=:sourceAccount, userConfirmed=1 WHERE id=:id")
-    suspend fun updateTransactionDetails(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String, direction: String, occurredAt: Long, accountId: String?, sourceAccount: String)
+    suspend fun updateTransactionFields(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String, direction: String, occurredAt: Long, accountId: String?, sourceAccount: String)
+
+    @Query("UPDATE transactions SET currency=:currency WHERE id=:id")
+    suspend fun updateCurrency(id: Long, currency: String)
+
+    @androidx.room.Transaction
+    suspend fun updateTransactionDetails(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String, direction: String, occurredAt: Long, accountId: String?, sourceAccount: String) {
+        val old = transactionById(id) ?: return
+        require(old.status != "DUPLICATE_REVIEW" || status != "POSTED") { "Resolve this possible duplicate first." }
+        val changed = old.amountMinor != amountMinor || old.kind != kind || old.direction != direction ||
+            old.occurredAt != occurredAt || old.accountId != accountId || old.status != status
+        if (old.transferGroupId != null && changed) unlinkTransfer(id)
+        updateTransactionFields(id, merchant, amountMinor, kind, if (old.transferGroupId != null && changed) "REVIEW" else status,
+            category, direction, occurredAt, accountId, sourceAccount)
+        if (accountId != old.accountId) accountId?.let { accountById(it) }?.let { updateCurrency(id, it.currency) }
+    }
 
     @Query("UPDATE transactions SET category=:category, kind=:kind, status=:status, userConfirmed=1 WHERE id IN (:ids)")
     suspend fun updateCategoryAndKindForIds(ids: List<Long>, category: String, kind: String, status: String): Int
@@ -95,7 +233,7 @@ interface TransactionDao {
     @Query("UPDATE transactions SET category=:category, kind=:kind, status=:status, direction=CASE WHEN :direction IS NULL THEN direction ELSE :direction END, accountId=CASE WHEN :applyAccount=1 THEN :accountId ELSE accountId END, sourceAccount=CASE WHEN :applyAccount=1 THEN :sourceAccount ELSE sourceAccount END, userConfirmed=1 WHERE id IN (:ids)")
     suspend fun bulkUpdateTransactionDetails(ids: List<Long>, category: String, kind: String, status: String, direction: String?, applyAccount: Boolean, accountId: String?, sourceAccount: String): Int
 
-    @Query("UPDATE transactions SET category=CASE WHEN :applyCategory=1 THEN :category ELSE category END, kind=CASE WHEN :applyKind=1 THEN :kind ELSE kind END, status=CASE WHEN :applyStatus=1 THEN :status ELSE status END, direction=CASE WHEN :applyDirection=1 THEN :direction ELSE direction END, accountId=CASE WHEN :applyAccount=1 THEN :accountId ELSE accountId END, sourceAccount=CASE WHEN :applyAccount=1 THEN :sourceAccount ELSE sourceAccount END, occurredAt=CASE WHEN :applyDate=1 THEN :occurredAt ELSE occurredAt END, userConfirmed=CASE WHEN :applyStatus=1 AND :status='POSTED' THEN 1 ELSE userConfirmed END WHERE id IN (:ids)")
+    @Query("UPDATE transactions SET category=CASE WHEN :applyCategory=1 THEN :category ELSE category END, kind=CASE WHEN :applyKind=1 THEN :kind ELSE kind END, status=CASE WHEN :applyStatus=1 THEN :status ELSE status END, direction=CASE WHEN :applyDirection=1 THEN :direction ELSE direction END, accountId=CASE WHEN :applyAccount=1 THEN :accountId ELSE accountId END, sourceAccount=CASE WHEN :applyAccount=1 THEN :sourceAccount ELSE sourceAccount END, occurredAt=CASE WHEN :applyDate=1 THEN :occurredAt ELSE occurredAt END, userConfirmed=CASE WHEN :applyStatus=1 AND :status='POSTED' THEN 1 ELSE userConfirmed END WHERE id IN (:ids) AND transferGroupId IS NULL AND (status != 'DUPLICATE_REVIEW' OR :applyStatus=0 OR :status!='POSTED')")
     suspend fun bulkUpdateSelectedFields(
         ids: List<Long>,
         applyCategory: Boolean, category: String,
@@ -122,15 +260,62 @@ interface TransactionDao {
     suspend fun updateMergedTransactionProvenance(id: Long, rawText: String)
 
     @Query("DELETE FROM transactions WHERE id IN (:ids)")
-    suspend fun deleteTransactions(ids: List<Long>)
+    suspend fun removeTransactions(ids: List<Long>)
+
+    @androidx.room.Transaction
+    suspend fun deleteTransactions(ids: List<Long>) {
+        ids.forEach { id -> transactionById(id)?.takeIf { it.transferGroupId != null }?.let { unlinkTransfer(id) } }
+        reassignReceipts(ids, null)
+        removeTransactions(ids)
+    }
 
     @androidx.room.Transaction
     suspend fun mergeDuplicateRecords(keepId: Long, mergedRawText: String, duplicateIds: List<Long>) {
+        val keeper = transactionById(keepId) ?: return
+        val copies = duplicateIds.distinct().filter { it != keepId }.mapNotNull { transactionById(it) }
+        require(keeper.transferGroupId == null && copies.all { it.transferGroupId == null && ImportReconciler.possible(keeper, it) }) {
+            "These records are no longer compatible duplicates."
+        }
         updateMergedTransactionProvenance(keepId, mergedRawText)
-        if (duplicateIds.isNotEmpty()) deleteTransactions(duplicateIds)
+        if (keeper.status == "DUPLICATE_REVIEW") updateClassification(keepId, "REVIEW", keeper.kind, keeper.category)
+        if (copies.isNotEmpty()) {
+            val ids = copies.map { it.id }
+            reassignReceipts(ids, keepId)
+            removeTransactions(ids)
+        }
     }
 
-    @Query("SELECT * FROM categories WHERE name=:name LIMIT 1")
+    @Query("UPDATE transactions SET merchant=:merchant, rawText=:raw WHERE id=:id")
+    suspend fun cleanMerchantRow(id: Long, merchant: String, raw: String)
+
+    @androidx.room.Transaction
+    suspend fun cleanExistingMerchants() {
+        allTransactions().forEach { tx ->
+            val cleaned = CategoryEngine.cleanMerchant(tx.merchant)
+            if (cleaned != tx.merchant) cleanMerchantRow(tx.id, cleaned,
+                (tx.rawText + "\n[Original merchant] " + tx.merchant).take(16000))
+        }
+    }
+
+    @androidx.room.Transaction
+    suspend fun reconcileExistingExact(): Int {
+        var merged = 0
+        allTransactions().filter { it.externalFingerprint.isNotBlank() && it.transferGroupId == null && it.matchedTransactionId == null }
+            .groupBy { it.externalFingerprint }.values.filter { it.size > 1 }.forEach { group ->
+                val keeper = group.sortedWith(compareByDescending<Transaction> { it.userConfirmed }.thenByDescending { it.status == "POSTED" }.thenBy { it.id }).first()
+                val copies = group.filter { it.id != keeper.id && ImportReconciler.possible(keeper,it) }
+                if (copies.isNotEmpty()) {
+                    mergeDuplicateRecords(keeper.id, (keeper.rawText + copies.joinToString("\n") { "\n[Merged exact replay] " + it.rawText }).take(16000), copies.map { it.id })
+                    merged += copies.size
+                }
+            }
+        return merged
+    }
+
+    @Query("UPDATE accounts SET balanceMinor=:balance, updatedAt=:asOf, snapshotRecordedAt=:recordedAt WHERE id=:id AND updatedAt<=:asOf")
+    suspend fun updateAccountSnapshotIfNewer(id: String, balance: Long, asOf: Long, recordedAt: Long = System.currentTimeMillis()): Int
+
+    @Query("SELECT * FROM categories WHERE name=:name COLLATE NOCASE LIMIT 1")
     suspend fun findCategory(name: String): Category?
 
     @Query("UPDATE transactions SET category=:target WHERE category=:source")
@@ -146,6 +331,8 @@ interface TransactionDao {
     suspend fun moveAndDeleteCategories(sourceNames: List<String>, targetName: String) {
         insertCategory(Category(targetName))
         sourceNames.distinct().filterNot { it.equals(targetName, ignoreCase = true) }.forEach { source ->
+            saveCategoryAlias(CategoryAlias(source, targetName))
+            redirectCategoryAliases(source, targetName)
             reassignTransactionsForCategory(source, targetName)
             reassignMerchantRulesForCategory(source, targetName)
             deleteCategory(source)
@@ -157,14 +344,38 @@ interface TransactionDao {
         val source = findCategory(sourceName) ?: return
         val cleaned = newName.trim()
         if (cleaned.isBlank() || cleaned.equals(sourceName, ignoreCase = true)) return
+        require(findCategory(cleaned) == null) { "That category already exists. Use Merge instead." }
         insertCategory(Category(cleaned, source.monthlyBudgetMinor))
+        saveCategoryAlias(CategoryAlias(sourceName, cleaned))
+        redirectCategoryAliases(sourceName, cleaned)
         reassignTransactionsForCategory(sourceName, cleaned)
         reassignMerchantRulesForCategory(sourceName, cleaned)
         deleteCategory(sourceName)
     }
 
-    @Query("DELETE FROM transactions WHERE id=:id")
-    suspend fun deleteTransaction(id: Long)
+    suspend fun deleteTransaction(id: Long) = deleteTransactions(listOf(id))
+
+    @Query("UPDATE transactions SET accountId=NULL WHERE accountId=:accountId")
+    suspend fun detachAccount(accountId: String)
+
+    @androidx.room.Transaction
+    suspend fun removeAccount(accountId: String) {
+        allTransactions().filter { it.accountId == accountId && it.transferGroupId != null }.forEach { unlinkTransfer(it.id) }
+        detachAccount(accountId)
+        deleteHoldingsForAccount(accountId)
+        deleteAccount(accountId)
+    }
+
+    @Query("UPDATE transactions SET status='REVIEW' WHERE id IN (:ids) AND status='DUPLICATE_REVIEW'")
+    suspend fun keepDistinct(ids: List<Long>)
+
+    @androidx.room.Transaction
+    suspend fun replaceBackup(tx: List<Transaction>, cats: List<Category>, accounts: List<FinancialAccount>,
+        holdings: List<AssetHolding>, rules: List<MerchantRule>, receipts: List<ImportReceipt>, aliases: List<CategoryAlias>) {
+        clearReceipts(); clearCategoryAliases(); clearTransactions(); clearCategories(); clearMerchantRules(); clearHoldings(); clearAccounts()
+        restoreAccounts(accounts); restoreTransactions(tx); restoreCategories(cats); restoreHoldings(holdings); restoreMerchantRules(rules)
+        restoreReceipts(receipts); restoreCategoryAliases(aliases)
+    }
     @Query("DELETE FROM transactions") suspend fun clearTransactions()
     @Query("DELETE FROM categories") suspend fun clearCategories()
     @Query("DELETE FROM merchant_rules") suspend fun clearMerchantRules()

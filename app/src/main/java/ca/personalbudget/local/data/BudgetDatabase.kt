@@ -8,8 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class],
-    version = 5,
+    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class],
+    version = 6,
     exportSchema = false
 )
 abstract class BudgetDatabase : RoomDatabase() {
@@ -56,12 +56,25 @@ abstract class BudgetDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE accounts ADD COLUMN snapshotRecordedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE accounts SET snapshotRecordedAt=updatedAt")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_transactions_amountMinor_direction_occurredAt ON transactions (amountMinor,direction,occurredAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_transactions_accountId ON transactions (accountId)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS import_receipts (sourceKey TEXT NOT NULL PRIMARY KEY, channel TEXT NOT NULL, transactionId INTEGER)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_import_receipts_transactionId ON import_receipts (transactionId)")
+                db.execSQL("INSERT OR IGNORE INTO import_receipts SELECT 'legacy:' || externalFingerprint, 'LEGACY', id FROM transactions WHERE externalFingerprint <> '' ORDER BY id")
+                db.execSQL("CREATE TABLE IF NOT EXISTS category_aliases (sourceName TEXT NOT NULL PRIMARY KEY, targetName TEXT NOT NULL)")
+            }
+        }
+
         fun get(context: Context): BudgetDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(
                 context.applicationContext,
                 BudgetDatabase::class.java,
                 "personal-budget.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build().also { INSTANCE = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build().also { INSTANCE = it }
         }
     }
 }

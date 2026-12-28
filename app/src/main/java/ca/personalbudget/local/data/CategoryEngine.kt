@@ -16,7 +16,13 @@ object CategoryEngine {
         "Entertainment" to listOf("NETFLIX", "SPOTIFY", "CINEPLEX", "DISNEY", "YOUTUBE", "PRIME VIDEO")
     )
 
-    fun normalize(value: String): String = value.uppercase(Locale.CANADA)
+    /** Strip only anchored, known account labels; keep the original description in rawText. */
+    fun cleanMerchant(value: String): String {
+        val cleaned = value.trim().replace(Regex("(?i)^CIBC\\s+COSTCO\\s+WORLD(?:\\s+MASTERCARD)?(?:\\s*[-:|,]\\s*|\\s+)"), "").trim()
+        return cleaned.ifBlank { value.trim() }
+    }
+
+    fun normalize(value: String): String = cleanMerchant(value).uppercase(Locale.CANADA)
         .replace("&AMP;", "&")
         .replace("&#39;", "'")
         .replace(Regex("[^A-Z0-9+]+"), " ")
@@ -29,6 +35,7 @@ object CategoryEngine {
             val keyword = normalize(rule.keyword)
             keyword.isNotBlank() && normalized.contains(keyword)
         }?.let { return it.category }
+        if (normalized.contains("COSTCO GAS")) return "Fuel"
         rules.forEach { (category, keywords) ->
             if (keywords.any { normalized.contains(normalize(it)) }) return category
         }
