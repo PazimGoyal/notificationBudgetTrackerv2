@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "ca.personalbudget.local"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "ca.personalbudget.local"
