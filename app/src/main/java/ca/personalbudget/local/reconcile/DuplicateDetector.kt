@@ -23,16 +23,14 @@ object DuplicateDetector {
     private const val MIN_DESCRIPTION_SIMILARITY = 0.42
 
     fun findCandidates(transactions: List<Transaction>): List<DuplicateCandidateGroup> {
-        val rows = transactions.filter {
-            it.matchedTransactionId == null &&
-                it.transferGroupId == null
-        }.sortedBy { it.occurredAt }
+        val rows = transactions.sortedBy { it.occurredAt }
 
-        if (rows.size < 2) return emptyList()
+        if (rows.isEmpty()) return emptyList()
 
         val candidates = mutableListOf<DuplicateCandidateGroup>()
         val used = mutableSetOf<Long>()
-        val orderedRows = rows.sortedWith(compareByDescending<Transaction> { it.userConfirmed }
+        val orderedRows = rows.sortedWith(compareByDescending<Transaction> { it.matchedTransactionId != null || it.transferGroupId != null }
+            .thenByDescending { it.userConfirmed }
             .thenByDescending { it.status == "POSTED" }.thenBy { it.occurredAt })
         fun score(a: Transaction, b: Transaction): Double {
             if (!ImportReconciler.possible(a,b)) return 0.0
@@ -44,7 +42,7 @@ object DuplicateDetector {
             if (left.id in used) continue
             val group = mutableListOf(left)
             for (right in orderedRows) {
-                if (right.id == left.id || right.id in used) continue
+                if (right.id == left.id || right.id in used || right.matchedTransactionId != null || right.transferGroupId != null) continue
                 if (group.all { score(it,right) >= MIN_DESCRIPTION_SIMILARITY }) group.add(right)
             }
             if (group.size < 2) continue

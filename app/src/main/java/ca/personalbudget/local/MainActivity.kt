@@ -240,6 +240,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         dao.seedCategories()
         dao.cleanExistingMerchants()
         dao.reconcileExistingExact()
+        dao.validateExistingTransferGroups()
         TransactionMatcher.linkUnambiguous(dao)
         launch { dao.observeAll().collectLatest { transactions = it } }
         launch { dao.observeCategories().collectLatest { categories = it } }
@@ -361,7 +362,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         csvCurrencyColumn = guess("currency")
                         csvCategoryColumn = guess("category")
                         csvTypeColumn = guess("type", "kind", "transaction type")
-                        csvPositiveDirection = if (accounts.firstOrNull { it.id == importAccountId }?.type == "CREDIT_CARD") "OUTFLOW" else "INFLOW"
+                        csvDateFormat = importAccountId?.let { settingsPrefs.getString("csv_date_"+it,"AUTO") } ?: "AUTO"
+                        csvPositiveDirection = importAccountId?.let { settingsPrefs.getString("csv_direction_"+it,null) } ?: if (accounts.firstOrNull { it.id == importAccountId }?.type == "CREDIT_CARD") "OUTFLOW" else "INFLOW"
                     }
                     .onFailure { dialogMessage = "Could not read CSV: " + (it.message ?: "Unknown error"); showImportAccountDialog = false }
                 csvPreviewLoading = false
@@ -449,7 +451,12 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                 Text("Account: " + (selectedImportAccount?.name ?: "From CSV / Unassigned"))
                             }
                             DropdownMenu(expanded = importAccountMenu, onDismissRequest = { importAccountMenu = false }) {
-                                accounts.forEach { account -> DropdownMenuItem(text = { Text(account.name) }, onClick = { importAccountId = account.id; importAccountMenu = false }) }
+                                accounts.forEach { account -> DropdownMenuItem(text = { Text(account.name) }, onClick = {
+                                    importAccountId = account.id
+                                    csvDateFormat=settingsPrefs.getString("csv_date_" + account.id,"AUTO") ?: "AUTO"
+                                    csvPositiveDirection=settingsPrefs.getString("csv_direction_" + account.id, if(account.type=="CREDIT_CARD") "OUTFLOW" else "INFLOW") ?: "OUTFLOW"
+                                    importAccountMenu = false
+                                }) }
                                 DropdownMenuItem(text = { Text("Use CSV account / Unassigned") }, onClick = { importAccountId = null; importAccountMenu = false })
                             }
                         }
@@ -552,6 +559,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             positiveAmountDirection = csvPositiveDirection,
                             dateFormat = csvDateFormat
                         )
+                        if (account != null) settingsPrefs.edit().putString("csv_date_"+account.id,csvDateFormat).putString("csv_direction_"+account.id,csvPositiveDirection).apply()
                         showImportAccountDialog = false
                         pendingCsvUri = null
                         if (uri != null) scope.launch {
@@ -1410,6 +1418,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                                         )
                                         Text(tx.rawText.take(150), color = Color(0xFF7D8682), fontSize = 9.sp, maxLines = 2)
                                         TextButton(
+                                            enabled = tx.transferGroupId == null && tx.matchedTransactionId == null,
                                             onClick = { duplicateDeleteTarget = tx; showDuplicateDialog = false },
                                             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
                                         ) { Text("DELETE THIS RECORD", color = Color(0xFFFFA6A6), fontSize = 9.sp) }

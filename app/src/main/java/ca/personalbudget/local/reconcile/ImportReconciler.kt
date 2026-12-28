@@ -22,11 +22,17 @@ object ImportReconciler {
         if (a.accountId != null && b.accountId != null) a.accountId == b.accountId
         else a.sourceAccount.isNotBlank() && a.sourceAccount.equals(b.sourceAccount, true)
 
+    fun swappedDate(a: Long,b: Long): Boolean {
+        val x = StatementDates.localDay(a); val y = StatementDates.localDay(b)
+        return x != y && x.year == y.year && x.monthValue == y.dayOfMonth && x.dayOfMonth == y.monthValue
+    }
+
     fun possible(a: Transaction, b: Transaction): Boolean =
         sameAccount(a, b) && a.currency.equals(b.currency, true) && a.amountMinor == b.amountMinor &&
-            a.direction == b.direction && StatementDates.daysApart(a.occurredAt, b.occurredAt) <= 2 &&
-            a.kind != "HOLD" && b.kind != "HOLD" &&
-            (similarity(a.merchant, b.merchant) >= 0.4 || StatementDates.daysApart(a.occurredAt, b.occurredAt) == 0L)
+            a.direction == b.direction && a.kind != "HOLD" && b.kind != "HOLD" &&
+            ((StatementDates.daysApart(a.occurredAt,b.occurredAt) <= 2 &&
+                (similarity(a.merchant,b.merchant) >= 0.4 || StatementDates.daysApart(a.occurredAt,b.occurredAt) == 0L)) ||
+                (swappedDate(a.occurredAt,b.occurredAt) && similarity(a.merchant,b.merchant) >= 0.9))
 
     fun strong(a: Transaction, b: Transaction): Boolean {
         if (a.accountId == null || a.accountId != b.accountId || !possible(a, b)) return false

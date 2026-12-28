@@ -58,6 +58,27 @@ interface TransactionDao {
         return true
     }
 
+    @androidx.room.Transaction
+    suspend fun validateExistingTransferGroups() {
+        val rows = allTransactions()
+        rows.filter { it.transferGroupId != null }.groupBy { it.transferGroupId }.values.forEach { group ->
+            val a = group.first()
+            val b = group.getOrNull(1)
+            val valid = group.size == 2 && b != null && a.matchedTransactionId == b.id && b.matchedTransactionId == a.id &&
+                TransactionMatcher.canLink(a.copy(matchedTransactionId=null,transferGroupId=null),b.copy(matchedTransactionId=null,transferGroupId=null)) &&
+                a.accountId?.let { accountById(it)?.currency?.equals(a.currency,true) } == true &&
+                b.accountId?.let { accountById(it)?.currency?.equals(b.currency,true) } == true
+            if (!valid) group.forEach { unlinkTransfer(it.id) }
+            else if (b != null && (a.kind !in setOf("TRANSFER","CARD_PAYMENT") || b.kind != a.kind)) {
+                val kind = if (a.kind == "CARD_PAYMENT" || b.kind == "CARD_PAYMENT") "CARD_PAYMENT" else "TRANSFER"
+                val category = resolveCategory("Transfers")
+                insertCategory(Category(category))
+                linkTransferSide(a.id,a.transferGroupId!!,b.id,kind,category)
+                linkTransferSide(b.id,a.transferGroupId!!,a.id,kind,category)
+            }
+        }
+    }
+
     @Query("SELECT * FROM accounts WHERE id=:id")
     suspend fun accountById(id: String): FinancialAccount?
 
@@ -135,8 +156,12 @@ interface TransactionDao {
             }
         }
         val window = 3L * 86400000L
-        val candidates = importCandidates(incoming.amountMinor, incoming.currency, incoming.direction,
-            incoming.occurredAt - window, incoming.occurredAt + window)
+        val day = StatementDates.localDay(incoming.occurredAt)
+        val swapped = if (day.dayOfMonth <= 12 && day.dayOfMonth != day.monthValue)
+            java.time.LocalDate.of(day.year,day.dayOfMonth,day.monthValue).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() else null
+        val near = importCandidates(incoming.amountMinor, incoming.currency, incoming.direction,incoming.occurredAt-window,incoming.occurredAt+window)
+        val alternate = if (swapped != null) importCandidates(incoming.amountMinor,incoming.currency,incoming.direction,swapped-window,swapped+window) else emptyList()
+        val candidates = (near + alternate).distinctBy { it.id }
             .filter { it.id !in batchIds && ImportReconciler.possible(it, incoming) }
         val strong = candidates.filter { it.status != "DUPLICATE_REVIEW" && ImportReconciler.strong(it,incoming) &&
             channel !in receiptChannels(it.id) && !(it.userConfirmed && incoming.userConfirmed) }
@@ -273,7 +298,7 @@ interface TransactionDao {
     suspend fun mergeDuplicateRecords(keepId: Long, mergedRawText: String, duplicateIds: List<Long>) {
         val keeper = transactionById(keepId) ?: return
         val copies = duplicateIds.distinct().filter { it != keepId }.mapNotNull { transactionById(it) }
-        require(keeper.transferGroupId == null && copies.all { it.transferGroupId == null && ImportReconciler.possible(keeper, it) }) {
+        require(copies.all { it.transferGroupId == null && it.matchedTransactionId == null && ImportReconciler.possible(keeper, it) }) {
             "These records are no longer compatible duplicates."
         }
         updateMergedTransactionProvenance(keepId, mergedRawText)

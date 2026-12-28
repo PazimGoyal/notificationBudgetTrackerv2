@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatterBuilder
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 import java.time.temporal.ChronoUnit
@@ -12,7 +13,7 @@ import java.util.Locale
 object StatementDates {
     private val numeric = Regex("""^(\d{1,2})([/-])(\d{1,2})\2(\d{4})(?:[ T](\d{1,2}:\d{2}(?::\d{2})?))?$""")
     private fun formatter(pattern: String) =
-        DateTimeFormatter.ofPattern(pattern, Locale.CANADA).withResolverStyle(ResolverStyle.STRICT)
+        DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern(pattern).toFormatter(Locale.CANADA).withResolverStyle(ResolverStyle.STRICT)
 
     fun localDay(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
     fun endOfDay(millis: Long): Long = localDay(millis).plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() - 1
@@ -71,14 +72,14 @@ object StatementDates {
         val datePatterns = when (format) {
             "YYYYMMDD" -> listOf("uuuuMMdd")
             "YYYY-MM-DD" -> listOf("uuuu-MM-dd")
-            "AUTO" -> listOf("uuuu-MM-dd", "uuuuMMdd", "MMM d, uuuu", "MMMM d, uuuu")
-            else -> emptyList()
+            "AUTO" -> listOf("uuuu-MM-dd", "uuuuMMdd", "MMM d, uuuu", "MMM d uuuu", "MMMM d, uuuu", "MMMM d uuuu")
+            else -> listOf("uuuu-MM-dd","uuuuMMdd")
         }
         for (pattern in datePatterns) {
             val d = runCatching { LocalDate.parse(text, formatter(pattern)) }.getOrNull()
             if (d != null && d.year in 1900..2200) return d.atStartOfDay(zone).toInstant().toEpochMilli()
         }
-        if (format in listOf("AUTO", "YYYY-MM-DD")) {
+        if (format != "YYYYMMDD") {
             for (pattern in listOf("uuuu-MM-dd HH:mm:ss", "uuuu-MM-dd HH:mm", "uuuu-MM-dd'T'HH:mm:ss", "uuuu-MM-dd'T'HH:mm")) {
                 val d = runCatching { LocalDateTime.parse(text, formatter(pattern)) }.getOrNull()
                 if (d != null && d.year in 1900..2200) return d.atZone(zone).toInstant().toEpochMilli()
