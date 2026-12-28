@@ -363,6 +363,16 @@ interface TransactionDao {
         return IngestResult(id, if (review) IngestOutcome.DUPLICATE_REVIEW else IngestOutcome.INSERTED)
     }
 
+    /** A single notification occurrence can have different representations or be
+     * replayed after its default account is changed. Check both identities atomically. */
+    @androidx.room.Transaction
+    suspend fun ingestNotification(incoming:Transaction,key:String,alertKey:String,batchIds:List<Long>,legacyFingerprint:String?):IngestResult {
+        receipt(alertKey)?.let{return IngestResult(it.transactionId,IngestOutcome.REPLAY)}
+        val result=ingest(incoming,key,"NOTIFICATION",batchIds,legacyFingerprint)
+        addReceipt(ImportReceipt(alertKey,"NOTIFICATION",result.id))
+        return result
+    }
+
     @Query("SELECT * FROM category_aliases")
     suspend fun allCategoryAliases(): List<CategoryAlias>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -502,12 +512,32 @@ interface TransactionDao {
     @Query("DELETE FROM transactions WHERE id IN (:ids)")
     suspend fun removeTransactions(ids: List<Long>)
 
+    /** Keep the snapshot's dates intact: changing them would invalidate unrelated reconciliation overrides. */
+    @Query("UPDATE accounts SET balanceMinor=:balance WHERE id=:id")
+    suspend fun correctSavedBalance(id:String,balance:Long):Int
+
     @androidx.room.Transaction
-    suspend fun deleteTransactions(ids: List<Long>) {
-        ids.forEach { id -> transactionById(id)?.takeIf { it.transferGroupId != null }?.let { unlinkTransfer(id) } }
-        reassignReceipts(ids, null)
-        ids.chunked(400).forEach { deleteTransferDismissalsFor(it) }
-        removeTransactions(ids)
+    suspend fun deleteTransactions(ids: List<Long>, reverseCovered:Boolean=true, includeLinked:Boolean=false,
+                                   expectedPlan:TransactionDeletion.Plan?=null):Int {
+        // Recompute inside the same Room transaction, before unlinking changes row statuses.
+        val plan=TransactionDeletion.plan(ids,allTransactions(),allAccounts(),reverseCovered,includeLinked)
+        require(expectedPlan==null||expectedPlan==plan) { "The transactions or account balances changed. Reopen the deletion preview." }
+        require(plan.errors.isEmpty()) { plan.errors.joinToString("\n") }
+        val deletedIds=plan.deleted.map{it.id}
+        if(deletedIds.isEmpty())return 0
+        plan.impacts.filter{it.snapshotChanged}.forEach{impact->
+            check(correctSavedBalance(impact.account.id,impact.snapshotAfter)==1) { "Account disappeared during deletion." }
+        }
+        val referenced=plan.retainedForReview.mapNotNull{it.matchedTransactionId}.toSet()
+        plan.deleted.filter{it.transferGroupId!=null||it.matchedTransactionId!=null||it.id in referenced}.forEach{unlinkTransfer(it.id)}
+        // Tombstones prevent deleted bank/CSV notifications from being silently imported again.
+        // Batch every query to stay below SQLite's bind limit (dismissals use the list twice).
+        deletedIds.chunked(400).forEach{batch->
+            reassignReceipts(batch,null)
+            deleteTransferDismissalsFor(batch)
+            removeTransactions(batch)
+        }
+        return deletedIds.size
     }
 
     @Query("SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transactionId=:id UNION ALL SELECT 1 FROM transaction_notes WHERE transactionId=:id UNION ALL SELECT 1 FROM refund_links WHERE refundId=:id OR purchaseId=:id UNION ALL SELECT 1 FROM manual_edit_history WHERE transactionId=:id)")

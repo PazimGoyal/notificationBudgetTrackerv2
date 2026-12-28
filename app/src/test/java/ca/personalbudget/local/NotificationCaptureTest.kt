@@ -74,7 +74,9 @@ class NotificationCaptureTest {
         assertTrue(parse("TD MySpend","Your spending total is \$500.00").isEmpty())
         assertTrue(parse("TD MySpend","Available balance: \$500.00").isEmpty())
         assertTrue(parse("Verification code","Purchase of \$12.34 at SAMPLE STORE").isEmpty())
-        assertTrue(parse("TD MySpend","You spent \$12.34 at SAMPLE STORE and \$42.00 at OTHER STORE").isEmpty())
+        val multiple=parse("TD MySpend","You spent \$12.34 at SAMPLE STORE and \$42.00 at OTHER STORE")
+        assertEquals(setOf(1234L,4200L),multiple.map{it.amountMinor}.toSet())
+        assertTrue(multiple.all{NotificationCapture.classification(it).status=="REVIEW"})
         assertTrue(parse("TD MySpend","New purchase").isEmpty())
         val untyped=single("New transaction","SAMPLE STORE \$12.34")
         assertEquals("REVIEW",NotificationCapture.classification(untyped).status)
@@ -150,5 +152,58 @@ class NotificationCaptureTest {
         assertEquals(key(mySpend,"unassigned"),key(mySpend,"td-chequing"))
         assertEquals("notification:"+ImportReconciler.hash("com.td|notification-key|1|td-chequing|SAMPLE STORE|1234|1"),key(CaptureSources.TD_CANADA,"td-chequing"))
         assertNotEquals(key(mySpend,"td-chequing"),NotificationCapture.receiptKey(mySpend,"different-notification",1L,"td-chequing","SAMPLE STORE",1234L,1))
+    }
+
+    @Test fun unfamiliarMonetaryAlertsAcrossEveryEnabledSourceAreCaptured() {
+        CaptureSources.options.forEach{(_,source)->
+            listOf("New alert" to "Something happened: \$25",
+                "New alert" to "SAMPLE SHOP · CAD 25.50",
+                "New alert" to "SAMPLE SHOP · 25.50 CAD",
+                "New alert" to "SAMPLE SHOP · 25.50",
+                "New alert" to "Amount: 25",
+                "New alert" to "SAMPLE SHOP · C\$1,234.5").forEach{(title,body)->
+                val row=NotificationCapture.parse(source,title,body).single()
+                assertTrue(body,row.amountMinor>0)
+                assertEquals(body,"REVIEW",NotificationCapture.classification(row).status)
+                assertTrue(body,row.rawAlert.contains(body))
+            }
+        }
+    }
+
+    @Test fun repeatedMoneyAcrossAllFieldsIsOneCandidateAndForeignAmountsNeverPost() {
+        val text="SAMPLE SHOP · USD 25.75"
+        val row=NotificationCapture.parse(CaptureSources.SCOTIA,"New alert",text,text,listOf(text),listOf(text)).single()
+        assertEquals(2575L,row.amountMinor)
+        assertEquals("USD",row.currency)
+        assertEquals("REVIEW",NotificationCapture.classification(row).status)
+        val extra=NotificationCapture.parse(CaptureSources.SCOTIA,"New alert","Tap to view",additionalFields=listOf("Amount: \$7.50")).single()
+        assertEquals(750L,extra.amountMinor)
+        assertEquals("REVIEW",NotificationCapture.classification(extra).status)
+    }
+
+    @Test fun multipleAmountsNeverBookEitherCandidateAndNoDatesOrCodesBecomeMoney() {
+        val rows=NotificationCapture.parse(CaptureSources.TD_CANADA,"New alert",
+            "Payment at sample shop \$12.34. Available balance \$1,234.56")
+        assertEquals(setOf(1234L,123456L),rows.map{it.amountMinor}.toSet())
+        assertTrue(rows.all{NotificationCapture.classification(it).status=="REVIEW"})
+        listOf("Posted at 12:55 on 12/28/2026","Account ending 12345678","Interest rate 3.25%").forEach{
+            assertTrue(it,NotificationCapture.parse(CaptureSources.SCOTIA,"New alert",it).isEmpty())
+        }
+        assertTrue(NotificationCapture.parse(CaptureSources.SCOTIA,"Verification code","Use 123456 for the \$500 purchase").isEmpty())
+    }
+
+    @Test fun explicitTypedPurchaseRecognizedOnOtherBanksAndWholeAmounts() {
+        val row=NotificationCapture.parse("com.cibc.android.mobi","Purchase","You spent CAD 25 at SAMPLE STORE").single()
+        assertEquals(2500L,row.amountMinor)
+        assertEquals("SAMPLE STORE",row.description)
+        assertEquals("POSTED",NotificationCapture.classification(row).status)
+    }
+
+    @Test fun stableAlertIdentitySeparatesRealOccurrencesAndCurrencies() {
+        fun key(currency:String="CAD",ordinal:Int=1,time:Long=1)=NotificationCapture.alertIdentity(CaptureSources.SCOTIA,"key",time,currency,10000L,ordinal)
+        assertEquals(key(),key())
+        assertNotEquals(key(),key(ordinal=2))
+        assertNotEquals(key(),key(time=2))
+        assertNotEquals(key(),key(currency="USD"))
     }
 }

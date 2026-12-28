@@ -246,8 +246,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var portfolioAccountId by remember { mutableStateOf<String?>(null) }
     var sortOrder by remember { mutableStateOf("Newest first") }
     var showBulkCategoryDialog by remember { mutableStateOf(false) }
-    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
-    var bulkDeleteIds by remember { mutableStateOf<List<Long>>(emptyList()) }
+    var deletionRequest by remember { mutableStateOf<DeleteRequest?>(null) }
     var bulkApplyAccount by remember { mutableStateOf(false) }
     var bulkAccountId by remember { mutableStateOf<String?>(null) }
     var bulkDirection by remember { mutableStateOf("Keep existing") }
@@ -260,7 +259,6 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var standaloneId by remember { mutableStateOf<Long?>(null) }
     var showDismissedMatches by remember { mutableStateOf(false) }
     var showDuplicateDialog by remember { mutableStateOf(false) }
-    var duplicateDeleteTarget by remember { mutableStateOf<Transaction?>(null) }
     var dismissedDuplicateGroups by remember { mutableStateOf(context.getSharedPreferences("duplicate_review",android.content.Context.MODE_PRIVATE).getStringSet("distinct_groups",emptySet())?.toSet() ?: emptySet()) }
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
     var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
@@ -1216,7 +1214,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF14161A)),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))) {
                     Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text("Notification access",color=Color(0xFFF2F4F3),fontWeight=FontWeight.SemiBold)
-                        Text("Select only the apps whose transaction alerts you want this app to read.",color=Color(0xFF92979D),fontSize=11.sp)
+                        Text("Select the banking apps to capture. Unfamiliar monetary alerts are saved to Review; clear summaries and security notices are skipped.",color=Color(0xFF92979D),fontSize=11.sp)
                         SettingsActionRow("Android notification access",if(listenerAccessGranted) "Permission granted" else "Tap to grant permission",onNotificationAccess)
                         HorizontalDivider(color=Color.White.copy(alpha=.07f))
                         bankingApps.forEach { (appName,packageName) ->
@@ -1227,9 +1225,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                 Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
                                     Text(appName,color=Color(0xFFF2F4F3),fontSize=13.sp,fontWeight=FontWeight.Medium)
                                     Text(when(packageName){
-                                        ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND->"MySpend companion-app purchase notifications"
-                                        ca.personalbudget.local.capture.CaptureSources.WALLET->"Purchase and payment alerts"
-                                        else->"Transaction notifications"
+                                        ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND->"MySpend monetary alerts"
+                                        ca.personalbudget.local.capture.CaptureSources.WALLET->"Monetary alerts"
+                                        else->"All monetary alerts"
                                     },color=Color(0xFF92979D),fontSize=10.sp)
                                 }
                                 Checkbox(checked=packageName in selectedCapturePackages,onCheckedChange={checked->
@@ -1253,7 +1251,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                         })
                                     }
                                 }
-                                if(packageName in setOf(ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND,ca.personalbudget.local.capture.CaptureSources.SCOTIA)) {
+                                run {
                                     Text("Select an account only if these alerts are for that account. If the source tracks several accounts, leave it unassigned and review.",color=Color(0xFF92979D),fontSize=10.sp)
                                     TextButton(onClick={
                                         val count=BankNotificationListener.replayActive(packageName)
@@ -1685,6 +1683,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             }
                         }
                         TextButton(onClick = { unlinkConfirmId = row.id; transferDetailId = null }) { Text("Unlink these transactions", color = MaterialTheme.colorScheme.error) }
+                        TextButton(onClick = {
+                            deletionRequest=DeleteRequest(listOf(row.id,other.id),"Delete linked transfer?")
+                            transferDetailId=null
+                        }) { Text("Delete both transactions",color=MaterialTheme.colorScheme.error) }
                     }
                 }
             },
@@ -1765,7 +1767,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                         Text(tx.rawText.take(150), color = Color(0xFF7D8682), fontSize = 9.sp, maxLines = 2)
                                         TextButton(
                                             enabled = tx.transferGroupId == null && tx.matchedTransactionId == null,
-                                            onClick = { duplicateDeleteTarget = tx; showDuplicateDialog = false },
+                                            onClick = { deletionRequest=DeleteRequest(listOf(tx.id),"Delete possible duplicate?",reverseCoveredDefault=false); showDuplicateDialog = false },
                                             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
                                         ) { Text("DELETE THIS RECORD", color = Color(0xFFFFA6A6), fontSize = 9.sp) }
                                     }
@@ -1800,20 +1802,15 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         )
     }
 
-    duplicateDeleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { duplicateDeleteTarget = null },
-            title = { Text("Delete transaction?") },
-            text = { Text("Delete ${target.merchant} for ${moneyForCurrency(target.amountMinor, target.currency)}? This cannot be undone.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    val id = target.id
-                    duplicateDeleteTarget = null
-                    scope.launch { dao.deleteTransaction(id) }
-                }) { Text("DELETE", color = Color(0xFFFFA6A6)) }
-            },
-            dismissButton = { TextButton(onClick = { duplicateDeleteTarget = null }) { Text("CANCEL") } }
-        )
+    deletionRequest?.let { request ->
+        TransactionDeletionDialog(request,transactions,accounts,onDismiss={deletionRequest=null},onConfirm={reverseCovered,includeLinked,plan->
+            deletionRequest=null
+            scope.launch {
+                runCatching { dao.deleteTransactions(request.ids,reverseCovered,includeLinked,plan) }
+                    .onSuccess { count -> dialogMessage="Deleted $count transaction(s). Account balances recalculated." }
+                    .onFailure { dialogMessage=it.message?:"Could not delete transactions." }
+            }
+        })
     }
 
     if (showBackupPassword) {
@@ -2032,7 +2029,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             },
             onDelete = editingTransaction?.let { tx ->
                 {
-                    scope.launch { dao.deleteTransaction(tx.id) }
+                    deletionRequest=DeleteRequest(listOf(tx.id))
                     showTransactionDialog = false
                 }
             }
@@ -2153,9 +2150,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     Divider(color = Color.White.copy(alpha = .08f))
                     TextButton(
                         onClick = {
-                            bulkDeleteIds = matchingTransactions.map { it.id }
+                            deletionRequest=DeleteRequest(matchingTransactions.map { it.id },"Delete matching transactions?")
                             showBulkCategoryDialog = false
-                            showBulkDeleteConfirm = true
                         },
                         enabled = matchingTransactions.isNotEmpty(),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
@@ -2197,33 +2193,6 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 ) { Text("Update selected fields") }
             },
             dismissButton = { TextButton(onClick = { showBulkCategoryDialog = false }) { Text("Cancel") } }
-        )
-    }
-
-    if (showBulkDeleteConfirm) {
-        AlertDialog(
-            onDismissRequest = { showBulkDeleteConfirm = false; bulkDeleteIds = emptyList() },
-            title = { Text("Delete matching transactions?") },
-            text = {
-                Text("This will permanently delete " + bulkDeleteIds.size + " transaction(s). This cannot be undone.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val ids = bulkDeleteIds
-                        showBulkDeleteConfirm = false
-                        bulkDeleteIds = emptyList()
-                        if (ids.isNotEmpty()) scope.launch {
-                            dao.deleteTransactions(ids)
-                            dialogMessage = "Deleted " + ids.size + " transaction(s)."
-                        }
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete permanently") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBulkDeleteConfirm = false; bulkDeleteIds = emptyList() }) { Text("Cancel") }
-            }
         )
     }
 
@@ -2665,6 +2634,11 @@ private fun TransactionEditor(
                 }
                 if (onNoLink != null) OutlinedButton(onClick = onNoLink, modifier = Modifier.fillMaxWidth()) { Text("No link needed") }
                 if (onAllowLink != null) OutlinedButton(onClick = onAllowLink, modifier = Modifier.fillMaxWidth()) { Text("Allow linking again") }
+                if(existing?.rawText?.startsWith("[Notification]")==true) {
+                    Text("Original notification",style=MaterialTheme.typography.labelLarge)
+                    Text(existing.rawText.take(1800),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if(existing.status in setOf("REVIEW","DUPLICATE_REVIEW"))Text("Verify the amount, direction, account and type before posting.",style=MaterialTheme.typography.bodySmall,color=Color(0xFFFFD18A))
+                }
                 OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Merchant / description") }, singleLine = true)
                 val suggestedCategory = remember(merchant) { CategoryEngine.categorize(merchant) }
                 if (suggestedCategory != "Other" && suggestedCategory != category && suggestedCategory in categories) {

@@ -210,6 +210,54 @@ class ImportDatabaseTest {
         PlanningBackup.validate(restored,emptyList())
         assertEquals(planning.allPlans(),restored.plans)
     }
+    @Test fun coveredDeletionCorrectsSnapshotAtomicallyAndPreservesReceipt() = runBlocking {
+        val saved=account.copy(updatedAt=1000,snapshotRecordedAt=9)
+        dao.saveAccount(saved)
+        val purchase=Transaction(sourceAccount=saved.name,accountId=saved.id,merchant="Test purchase",amountMinor=5000,
+            occurredAt=500,rawText="test",status="POSTED",kind="PURCHASE",category="Other",externalFingerprint="delete-covered")
+        val id=requireNotNull(dao.ingest(purchase,purchase.externalFingerprint,"CSV",emptyList()).id)
+        val plan=TransactionDeletion.plan(listOf(id),dao.allTransactions(),dao.allAccounts(),true)
+        assertEquals(105000L,plan.impacts.single().after)
+        assertEquals(1,dao.deleteTransactions(listOf(id,id),true,false,plan))
+        val corrected=requireNotNull(dao.accountById(saved.id))
+        assertEquals(105000L,corrected.balanceMinor)
+        assertEquals(saved.updatedAt,corrected.updatedAt)
+        assertEquals(saved.snapshotRecordedAt,corrected.snapshotRecordedAt)
+        assertTrue(dao.allTransactions().isEmpty())
+        assertNull(dao.receipt(purchase.externalFingerprint)?.transactionId)
+        assertNotNull(dao.receipt(purchase.externalFingerprint))
+        assertEquals(0,dao.deleteTransactions(listOf(id)))
+        assertEquals(corrected,dao.accountById(saved.id))
+        assertEquals(ca.personalbudget.local.reconcile.IngestOutcome.REPLAY,dao.ingest(purchase,purchase.externalFingerprint,"CSV",emptyList()).outcome)
+    }
+
+    @Test fun staleDeletionPreviewCannotChangeAccountOrDeleteRecord() = runBlocking {
+        val saved=account.copy(updatedAt=1000,snapshotRecordedAt=9)
+        dao.saveAccount(saved)
+        val purchase=Transaction(sourceAccount=saved.name,accountId=saved.id,merchant="Test",amountMinor=5000,
+            occurredAt=500,rawText="test",status="POSTED",kind="PURCHASE",category="Other",externalFingerprint="stale-delete")
+        val id=dao.insert(purchase)
+        val plan=TransactionDeletion.plan(listOf(id),dao.allTransactions(),dao.allAccounts(),true)
+        dao.saveAccount(saved.copy(balanceMinor=70000))
+        assertTrue(runCatching{dao.deleteTransactions(listOf(id),true,false,plan)}.isFailure)
+        assertEquals(70000L,dao.accountById(saved.id)!!.balanceMinor)
+        assertNotNull(dao.transactionById(id))
+        assertEquals(1,dao.deleteTransactions(listOf(id),false))
+        assertEquals(70000L,dao.accountById(saved.id)!!.balanceMinor)
+    }
+
+    @Test fun deleteLinkedTransferReversesBothLegsIncludingCoveredCredit() = runBlocking {
+        val (a,b)=transferRows()
+        val newest=requireNotNull(dao.accountById("b")).copy(updatedAt=b.occurredAt+1,balanceMinor=55000,snapshotRecordedAt=123)
+        dao.saveAccount(newest)
+        assertTrue(dao.linkTransferPair(a.id,b.id))
+        val plan=TransactionDeletion.plan(listOf(a.id),dao.allTransactions(),dao.allAccounts(),true,true)
+        assertEquals(2,dao.deleteTransactions(listOf(a.id),true,true,plan))
+        assertTrue(dao.allTransactions().isEmpty())
+        assertEquals(100000L,AccountLedger.balance(requireNotNull(dao.accountById("a")),dao.allTransactions()))
+        assertEquals(50000L,AccountLedger.balance(requireNotNull(dao.accountById("b")),dao.allTransactions()))
+    }
+
     @Test fun groupLimitsAndCategoryOverridesPersistAndRestore() = runBlocking {
         dao.insertCategory(Category("Travel"))
         dao.updateCategoryGroup("Travel","LIFESTYLE")
@@ -237,5 +285,21 @@ class ImportDatabaseTest {
         assertEquals(tx,dao.transactionById(tx.id))
         assertNotNull(dao.manualEdits(tx.id).single().undoneAt)
         assertTrue(runCatching{dao.undoManualEdit(edit.id)}.isFailure)
+    }
+
+    @Test fun notificationAliasPreventsReplayAfterMappingOrParserChangesAndDeletion() = runBlocking {
+        val first=Transaction(sourceAccount="Unassigned",merchant="Unfamiliar alert",amountMinor=1234,
+            occurredAt=1000,rawText="alert",status="REVIEW",kind="UNKNOWN",category="Other",externalFingerprint="initial-notification")
+        val one=dao.ingestNotification(first,"old-key","stable-alert",emptyList(),null)
+        val next=first.copy(sourceAccount=account.name,accountId=account.id,merchant="SAMPLE SHOP",direction="INFLOW")
+        val replay=dao.ingestNotification(next,"changed-key","stable-alert",emptyList(),null)
+        assertEquals(ca.personalbudget.local.reconcile.IngestOutcome.REPLAY,replay.outcome)
+        assertEquals(one.id,replay.id)
+        assertEquals(1,dao.allTransactions().size)
+        dao.deleteTransaction(requireNotNull(one.id))
+        val deletedReplay=dao.ingestNotification(next,"changed-again","stable-alert",emptyList(),null)
+        assertEquals(ca.personalbudget.local.reconcile.IngestOutcome.REPLAY,deletedReplay.outcome)
+        assertNull(deletedReplay.id)
+        assertTrue(dao.allTransactions().isEmpty())
     }
 }

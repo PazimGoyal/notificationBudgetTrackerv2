@@ -24,8 +24,19 @@ object AccountLedger {
 
     fun signedMovement(account: FinancialAccount, tx: Transaction): Long {
         if (effect(account, tx) != BalanceEffect.APPLIED) return 0L
-        val signed = if (tx.direction == "INFLOW") tx.amountMinor else -tx.amountMinor
-        return if (account.isLiability) -signed else signed
+        return movementSign(account,tx)
+    }
+
+    /** The booked movement whether applied dynamically or already included in the saved balance. */
+    fun bookedMovement(account: FinancialAccount, tx: Transaction): Long =
+        when(effect(account,tx)) {
+            BalanceEffect.APPLIED,BalanceEffect.COVERED_BY_SNAPSHOT -> movementSign(account,tx)
+            else -> 0L
+        }
+
+    private fun movementSign(account:FinancialAccount,tx:Transaction):Long {
+        val signed=if(tx.direction=="INFLOW")tx.amountMinor else -tx.amountMinor
+        return if(account.isLiability)-signed else signed
     }
 
     fun balance(account: FinancialAccount, rows: List<Transaction>): Long =
