@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 import androidx.room.withTransaction
 
 object BackupStore {
-    private const val VERSION = 3
+    private const val VERSION = 4
     private fun item(vararg fields: Pair<String, Any?>) = JSONObject().apply { fields.forEach { (k,v) -> put(k,v ?: JSONObject.NULL) } }
     private fun JSONObject.s(k:String,d:String="") = optString(k,d).let { if(it=="null") d else it }
     private fun JSONObject.n(k:String,d:Long=0L) = optLong(k,d)
@@ -28,6 +28,7 @@ object BackupStore {
         root.put("importReceipts",JSONArray().apply { dao.allReceipts().forEach { put(item("sourceKey" to it.sourceKey,"channel" to it.channel,"transactionId" to it.transactionId)) } })
         root.put("transferDismissals", JSONArray().apply { dao.allTransferDismissals().forEach { put(item("leftId" to it.leftId,"rightId" to it.rightId)) } })
         root.put("categoryAliases",JSONArray().apply { dao.allCategoryAliases().forEach { put(item("sourceName" to it.sourceName,"targetName" to it.targetName)) } })
+        root.put("planning",PlanningBackup.encode(BudgetDatabase.get(context).planning()))
         val prefs=context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE)
         root.put("settings",item("monthly_budget_minor" to prefs.getLong("monthly_budget_minor",250000L),"usd_to_cad_rate" to prefs.getString("usd_to_cad_rate",null),"inr_to_cad_rate" to prefs.getString("inr_to_cad_rate",null)))
         val capture=context.getSharedPreferences("capture",Context.MODE_PRIVATE)
@@ -42,9 +43,21 @@ object BackupStore {
         context.contentResolver.openOutputStream(uri,"wt")?.bufferedWriter()?.use { it.write(output) } ?: error("Could not open the backup destination.")
     }
 
+    suspend fun automaticRecovery(context:Context,dao:TransactionDao,force:Boolean=false) = withContext(Dispatchers.IO) {
+        val target=DeviceBackup.file(context)
+        if(force || !target.exists() || System.currentTimeMillis()-target.lastModified()>=86_400_000L)
+            DeviceBackup.write(target,DeviceBackup.encrypt(payload(context,dao).toString()))
+    }
+    suspend fun restoreDeviceRecovery(context:Context,dao:TransactionDao):String = withContext(Dispatchers.IO) {
+        val raw=android.util.AtomicFile(DeviceBackup.file(context)).readFully().toString(Charsets.UTF_8)
+        restorePayload(context,dao,DeviceBackup.decrypt(raw))
+    }
     suspend fun restore(context:Context, uri:Uri, dao:TransactionDao, password: CharArray = charArrayOf()):String = withContext(Dispatchers.IO) {
         val raw=context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Could not read the backup file.")
-        val root=JSONObject(if (raw.startsWith(BackupCrypto.FORMAT + ".")) BackupCrypto.decrypt(raw,password) else raw)
+        restorePayload(context,dao,if (raw.startsWith(BackupCrypto.FORMAT + ".")) BackupCrypto.decrypt(raw,password) else raw)
+    }
+    private suspend fun restorePayload(context:Context,dao:TransactionDao,raw:String):String {
+        val root=JSONObject(raw)
         require(root.optString("format")=="personal-budget-backup") { "This is not a Personal Budget backup." }
         require(root.optInt("version",0) in 1..VERSION) { "This backup version is not supported." }
         val required = listOf("transactions","categories","accounts","holdings","merchantRules")
@@ -76,14 +89,18 @@ object BackupStore {
         require(tx.all { it.balanceTreatment in setOf("AUTO","APPLY","INCLUDED") }) { "Invalid account balance reconciliation." }
         require(receipts.all { it.sourceKey.isNotBlank() && (it.transactionId == null || it.transactionId in txIds) } &&
             receipts.map { it.sourceKey }.distinct().size == receipts.size) { "Invalid import history." }
+        val planning = PlanningBackup.decode(root.optJSONObject("planning"),root.optInt("version"))
+        PlanningBackup.validate(planning,tx)
         // An app-private recovery copy is saved before any destructive replacement.
-        val recovery = java.io.File(context.filesDir, "pre-restore-recovery.json")
-        val tmp = java.io.File(context.filesDir, "pre-restore-recovery.tmp")
-        tmp.writeText(payload(context,dao).toString(2))
-        require(tmp.renameTo(recovery)) { "Could not save recovery backup; existing data was not replaced." }
-        dao.replaceBackup(tx,cats,ac,hs,rs,receipts,aliases,dismissals)
+        val recovery = java.io.File(context.noBackupFilesDir, "pre-restore-recovery.enc")
+        DeviceBackup.write(recovery,DeviceBackup.encrypt(payload(context,dao).toString()))
+        java.io.File(context.filesDir,"pre-restore-recovery.json").delete()
+        BudgetDatabase.get(context).withTransaction {
+            dao.replaceBackup(tx,cats,ac,hs,rs,receipts,aliases,dismissals)
+            PlanningBackup.replace(BudgetDatabase.get(context).planning(),planning)
+        }
         root.optJSONObject("settings")?.let { p -> context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE).edit().putLong("monthly_budget_minor",p.n("monthly_budget_minor",250000L)).apply { if(p.isNull("usd_to_cad_rate")) remove("usd_to_cad_rate") else putString("usd_to_cad_rate",p.s("usd_to_cad_rate")); if(p.isNull("inr_to_cad_rate")) remove("inr_to_cad_rate") else putString("inr_to_cad_rate",p.s("inr_to_cad_rate")) }.apply() }
         root.optJSONObject("capture")?.optJSONArray("allowed_packages")?.let { a -> context.getSharedPreferences("capture",Context.MODE_PRIVATE).edit().putStringSet("allowed_packages",(0 until a.length()).map { a.optString(it) }.toSet()).apply() }
-        "Restored ${tx.size} transactions, ${cats.size} categories, ${ac.size} accounts, ${hs.size} holdings and ${rs.size} merchant rules."
+        return "Restored ${tx.size} transactions, ${cats.size} categories, ${ac.size} accounts, ${hs.size} holdings and ${rs.size} merchant rules."
     }
 }

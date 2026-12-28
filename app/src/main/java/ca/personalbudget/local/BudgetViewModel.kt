@@ -20,16 +20,24 @@ data class BudgetData(
     val accounts: List<FinancialAccount> = emptyList(),
     val holdings: List<AssetHolding> = emptyList(),
     val importBatches: List<ImportBatch> = emptyList(),
-    val transferDismissals: List<TransferDismissal> = emptyList()
+    val transferDismissals: List<TransferDismissal> = emptyList(),
+    val planning: PlanningData = PlanningData()
 )
 
 /** Owns the database and long-running operations independently of the activity lifecycle. */
 class BudgetRepository(private val database: BudgetDatabase) {
     val dao = database.transactions()
+    val planningDao = database.planning()
+    private val planning = combine(planningDao.observePlans(), planningDao.observeLimits(), planningDao.observeBills(), planningDao.observeGoals(), planningDao.observeWorth()) { plans, limits, bills, goals, worth ->
+        PlanningData(plans, limits, bills, goals, worth)
+    }.combine(combine(planningDao.observeChecks(), planningDao.observeSplits(), planningDao.observeNotes(), planningDao.observeRefunds()) { checks,splits,notes,refunds ->
+        PlanningData(checks=checks,splits=splits,notes=notes,refunds=refunds)
+    }) { a,b -> a.copy(checks=b.checks,splits=b.splits,notes=b.notes,refunds=b.refunds) }
+        .combine(combine(planningDao.observeEvents(),planningDao.observeMaturities(),planningDao.observeSearches()) { events,maturities,searches -> PlanningData(events=events,maturities=maturities,searches=searches) }) { a,b -> a.copy(events=b.events,maturities=b.maturities,searches=b.searches) }
     val data = combine(dao.observeAll(), dao.observeCategories(), dao.observeAccounts(),
         dao.observeHoldings(), dao.observeImportBatches()) { rows, categories, accounts, holdings, batches ->
         BudgetData(rows, categories, accounts, holdings, batches)
-    }.combine(dao.observeTransferDismissals()) { current, dismissals -> current.copy(transferDismissals = dismissals) }
+    }.combine(dao.observeTransferDismissals()) { current, dismissals -> current.copy(transferDismissals = dismissals) }.combine(planning) { current, extra -> current.copy(planning=extra) }
 
     suspend fun maintain() = database.withTransaction {
         dao.seedCategories()
@@ -47,7 +55,32 @@ class BudgetRepository(private val database: BudgetDatabase) {
 }
 
 class BudgetViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = BudgetRepository(BudgetDatabase.get(application))
+    private val database = BudgetDatabase.get(application)
+    private val repository = BudgetRepository(database)
+    val planningDao = repository.planningDao
+    fun savePlanning(block: suspend () -> Unit) = runOperation("Could not save", { database.withTransaction { block() }; null })
+
+    fun saveSplits(tx: Transaction, parts: List<TransactionSplit>) = savePlanning {
+        val latest = requireNotNull(dao.transactionById(tx.id)) { "Transaction was removed." }
+        require(latest.amountMinor == tx.amountMinor && latest.kind == tx.kind && latest.currency == tx.currency && latest.status == tx.status) { "Transaction changed. Reopen to edit." }
+        require(parts.isEmpty() || FinancePlanning.validSplits(latest,parts)) { "Split totals must exactly equal the posted transaction." }
+        require(parts.all { dao.findCategory(it.category) != null }) { "Choose existing categories." }
+        planningDao.clearTransactionSplits(tx.id); planningDao.restoreSplits(parts)
+    }
+    fun saveRefund(refundId: Long, purchaseId: Long?) = savePlanning {
+        if (purchaseId == null) planningDao.deleteRefundLink(refundId) else {
+            val refund = requireNotNull(dao.transactionById(refundId)); val purchase = requireNotNull(dao.transactionById(purchaseId))
+            require(FinancePlanning.refundEligible(refund,purchase)) { "Refund and purchase must be posted entries in the same account and currency." }
+            val alreadyRefunded = planningDao.allRefunds().filter { it.purchaseId == purchaseId && it.refundId != refundId }
+                .mapNotNull { dao.transactionById(it.refundId) }.filter { FinancePlanning.refundEligible(it,purchase) }.sumOf { it.amountMinor }
+            require(alreadyRefunded <= purchase.amountMinor - refund.amountMinor) { "Linked refunds exceed the purchase amount." }
+            planningDao.saveRefundLink(RefundLink(refundId,purchaseId))
+        }
+    }
+    fun checkAccount(id: String, actual: Long) = savePlanning {
+        val account = requireNotNull(dao.accountById(id));
+        planningDao.saveAccountCheck(AccountCheck(id,System.currentTimeMillis(),actual,AccountLedger.balance(account,dao.allTransactions().filter { it.accountId == id }),account.currency))
+    }
     val dao = repository.dao
     val data = repository.data.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BudgetData())
     private val _busy = MutableStateFlow(false)
@@ -56,7 +89,12 @@ class BudgetViewModel(application: Application) : AndroidViewModel(application) 
     val message = _message.asStateFlow()
 
     init {
-        runOperation("Database maintenance failed") { repository.maintain(); null }
+        runOperation("Database maintenance failed") {
+            repository.maintain()
+            val prefs=application.getSharedPreferences("wealth_settings",android.content.Context.MODE_PRIVATE)
+            if(prefs.getBoolean("automatic_recovery",false)) BackupStore.automaticRecovery(application,dao)
+            null
+        }
     }
 
     fun clearMessage() { _message.value = null }

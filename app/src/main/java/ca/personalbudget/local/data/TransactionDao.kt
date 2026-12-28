@@ -119,11 +119,11 @@ interface TransactionDao {
     }
 
     @androidx.room.Transaction
-    suspend fun linkTransferPair(leftId: Long, rightId: Long): Boolean {
+    suspend fun linkTransferPair(leftId: Long, rightId: Long, confirmForeign: Boolean = false): Boolean {
         val left = transactionById(leftId) ?: return false
         val right = transactionById(rightId) ?: return false
         val pair = TransferDismissal.of(leftId, rightId)
-        if (!TransactionMatcher.canLink(left, right) || isTransferDismissed(pair.leftId, pair.rightId)) return false
+        if (!(TransactionMatcher.canLink(left, right) || confirmForeign && TransactionMatcher.canLinkForeign(left,right)) || isTransferDismissed(pair.leftId, pair.rightId)) return false
         val group = java.util.UUID.randomUUID().toString()
         val leftAccount = left.accountId?.let { accountById(it) }
         val rightAccount = right.accountId?.let { accountById(it) }
@@ -147,7 +147,8 @@ interface TransactionDao {
             val a = group.first()
             val b = group.getOrNull(1)
             val valid = group.size == 2 && b != null && a.matchedTransactionId == b.id && b.matchedTransactionId == a.id &&
-                TransactionMatcher.canLink(a.copy(matchedTransactionId=null,transferGroupId=null),b.copy(matchedTransactionId=null,transferGroupId=null)) &&
+                (TransactionMatcher.canLink(a.copy(matchedTransactionId=null,transferGroupId=null),b.copy(matchedTransactionId=null,transferGroupId=null)) ||
+                    (a.status=="POSTED" && b.status=="POSTED" && TransactionMatcher.canLinkForeign(a.copy(matchedTransactionId=null,transferGroupId=null),b.copy(matchedTransactionId=null,transferGroupId=null)))) &&
                 a.accountId?.let { accountById(it)?.currency?.equals(a.currency,true) } == true &&
                 b.accountId?.let { accountById(it)?.currency?.equals(b.currency,true) } == true
             if (!valid) group.forEach { unlinkTransfer(it.id) }
@@ -262,7 +263,7 @@ interface TransactionDao {
         require(items.isNotEmpty() || batch.appliedSnapshotSignature != null) { "No new records or balance changes to undo." }
         for (item in items) {
             val row = transactionById(item.transactionId)
-            require(row != null && ImportAudit.canUndo(row, item, receiptsFor(item.transactionId))) {
+            require(row != null && !hasPlanningDetails(item.transactionId) && ImportAudit.canUndo(row, item, receiptsFor(item.transactionId))) {
                 "Cannot undo safely: a transaction was edited, confirmed, linked, removed or matched by another source."
             }
         }
@@ -453,10 +454,14 @@ interface TransactionDao {
         removeTransactions(ids)
     }
 
+    @Query("SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transactionId=:id UNION ALL SELECT 1 FROM transaction_notes WHERE transactionId=:id UNION ALL SELECT 1 FROM refund_links WHERE refundId=:id OR purchaseId=:id)")
+    suspend fun hasPlanningDetails(id: Long): Boolean
+
     @androidx.room.Transaction
     suspend fun mergeDuplicateRecords(keepId: Long, mergedRawText: String, duplicateIds: List<Long>) {
         val keeper = transactionById(keepId) ?: return
         val copies = duplicateIds.distinct().filter { it != keepId }.mapNotNull { transactionById(it) }
+        require(copies.none { hasPlanningDetails(it.id) }) { "A possible duplicate has splits, notes, or a refund link. Keep that record or remove its details before merging." }
         require(copies.all { it.transferGroupId == null && it.matchedTransactionId == null && ImportReconciler.possible(keeper, it) }) {
             "These records are no longer compatible duplicates."
         }
@@ -496,7 +501,7 @@ interface TransactionDao {
         allTransactions().filter { it.externalFingerprint.isNotBlank() && it.transferGroupId == null && it.matchedTransactionId == null }
             .groupBy { it.externalFingerprint }.values.filter { it.size > 1 }.forEach { group ->
                 val keeper = group.sortedWith(compareByDescending<Transaction> { it.userConfirmed }.thenByDescending { it.status == "POSTED" }.thenBy { it.id }).first()
-                val copies = group.filter { it.id != keeper.id && ImportReconciler.possible(keeper,it) }
+                val copies = group.filter { it.id != keeper.id && ImportReconciler.possible(keeper,it) && !hasPlanningDetails(it.id) }
                 if (copies.isNotEmpty()) {
                     mergeDuplicateRecords(keeper.id, (keeper.rawText + copies.joinToString("\n") { "\n[Merged exact replay] " + it.rawText }).take(16000), copies.map { it.id })
                     merged += copies.size
@@ -520,6 +525,18 @@ interface TransactionDao {
     @Query("DELETE FROM categories WHERE name=:name")
     suspend fun deleteCategory(name: String)
 
+    @Query("UPDATE transaction_splits SET category=:target WHERE category=:source")
+    suspend fun reassignSplitCategories(source: String, target: String)
+    @Query("SELECT * FROM monthly_category_limits WHERE category=:source")
+    suspend fun monthlyLimitsFor(source: String): List<MonthlyCategoryLimit>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putMonthlyLimit(row: MonthlyCategoryLimit)
+    suspend fun copyMonthlyCategoryLimits(source: String, target: String) {
+        val targetLimits = monthlyLimitsFor(target).associateBy { it.month }
+        monthlyLimitsFor(source).forEach { row -> putMonthlyLimit(row.copy(category=target,amount=Math.addExact(row.amount,targetLimits[row.month]?.amount ?: 0L))) }
+    }
+    @Query("DELETE FROM monthly_category_limits WHERE category=:source")
+    suspend fun deleteMonthlyCategoryLimits(source: String)
     @androidx.room.Transaction
     suspend fun moveAndDeleteCategories(sourceNames: List<String>, targetName: String) {
         insertCategory(Category(targetName))
@@ -528,6 +545,7 @@ interface TransactionDao {
             redirectCategoryAliases(source, targetName)
             reassignTransactionsForCategory(source, targetName)
             reassignMerchantRulesForCategory(source, targetName)
+            reassignSplitCategories(source,targetName); copyMonthlyCategoryLimits(source,targetName); deleteMonthlyCategoryLimits(source)
             deleteCategory(source)
         }
     }
@@ -543,6 +561,7 @@ interface TransactionDao {
         redirectCategoryAliases(sourceName, cleaned)
         reassignTransactionsForCategory(sourceName, cleaned)
         reassignMerchantRulesForCategory(sourceName, cleaned)
+        reassignSplitCategories(sourceName,cleaned); copyMonthlyCategoryLimits(sourceName,cleaned); deleteMonthlyCategoryLimits(sourceName)
         deleteCategory(sourceName)
     }
 

@@ -13,8 +13,8 @@ object ActivityEntries {
         return other.takeIf {
             tx.transferGroupId != null && it.transferGroupId == tx.transferGroupId &&
                 it.id != tx.id && it.matchedTransactionId == tx.id && tx.accountId != null && it.accountId != null &&
-                tx.accountId != it.accountId && tx.amountMinor == it.amountMinor && tx.amountMinor > 0 &&
-                tx.currency.equals(it.currency, true) && setOf(tx.direction,it.direction) == setOf("OUTFLOW","INFLOW") &&
+                tx.accountId != it.accountId && tx.amountMinor > 0 && it.amountMinor > 0 &&
+                (!tx.currency.equals(it.currency,true) || tx.amountMinor == it.amountMinor) && setOf(tx.direction,it.direction) == setOf("OUTFLOW","INFLOW") &&
                 tx.status == "POSTED" && it.status == "POSTED" && tx.kind in setOf("TRANSFER","CARD_PAYMENT") && it.kind == tx.kind
         }
     }

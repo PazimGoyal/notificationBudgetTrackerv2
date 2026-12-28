@@ -52,3 +52,12 @@ These are starting assumptions from the household budget discussion, not verifie
 - Strict file-wide date format detection and exact decimal-to-minor-unit conversion. CIBC Costco World account-name prefixes are removed from merchant display and classification while original text remains available.
 - CAD summary uses configured USD/INR conversion rates; unconvertible currency amounts are excluded rather than treated as CAD. Backups support source receipts and category aliases; restore is atomic and makes an app-private recovery copy.
 - CI runs JVM regression tests before assembling the APK. Device-level database upgrade, notification formats and UI behavior still require on-device validation.
+
+## Wealth planning release 0.5
+- Independent month-specific household and credit-card plans, expected income, prior-month rollover, payday allowance and per-month category limits. The dashboard ring/widget now count only transactions assigned to credit-card accounts; household totals remain separate.
+- User-confirmed bill schedules (weekly through annual), payment history hints, due dates and amount-change alerts. Confirm payment manually; a bill never creates a ledger record.
+- Savings goals use manual contribution totals or a dedicated account's balance. Portfolio journal tracks snapshots, realized results, dividends/interest and maturity dates; all investment prices and events remain user-entered and separate from the ledger.
+- Account balance checks are non-destructive. Exact category splits use original cents and conserve converted totals; stale allocations are flagged instead of applied. Refunds link explicitly to a purchase, with cumulative amount validation. Tags, notes and filter presets are searchable.
+- FX transfers can be explicitly linked when two eligible separate-currency legs already exist; no automatic FX guesses. Both native amounts remain visible, and neither counts as income or expenses.
+- Local category review and unusual-amount hints. Read-only integrity check. Backups v4 include the new records; older versions still restore. Optional daily-on-open device-key recovery copies are authenticated/encrypted and device-bound, not a replacement for portable password-encrypted exports. Room database itself remains app-private but not SQLCipher-encrypted.
+- Migration 9→10 only creates new tables; existing ledger records remain intact. New JVM regression tests and Android instrumentation coverage added.

@@ -18,6 +18,15 @@ object TransactionMatcher {
             setOf(a.direction, b.direction) == setOf("INFLOW", "OUTFLOW") &&
             StatementDates.daysApart(a.occurredAt, b.occurredAt) <= 5
 
+    /** FX pairs are never suggested or linked automatically: both original currency amounts must be confirmed. */
+    fun canLinkForeign(a: Transaction,b: Transaction): Boolean =
+        !a.linkIgnored && !b.linkIgnored && a.id!=b.id && a.accountId!=null && b.accountId!=null && a.accountId!=b.accountId &&
+            a.transferGroupId==null && b.transferGroupId==null && a.matchedTransactionId==null && b.matchedTransactionId==null &&
+            a.status in setOf("POSTED","REVIEW") && b.status in setOf("POSTED","REVIEW") &&
+            a.kind in kinds && b.kind in kinds && !a.currency.equals(b.currency,true) &&
+            a.amountMinor>0 && b.amountMinor>0 && setOf(a.direction,b.direction)==setOf("INFLOW","OUTFLOW") &&
+            StatementDates.daysApart(a.occurredAt,b.occurredAt)<=5
+
     fun suggestions(rows: List<Transaction>, dismissed: Set<TransferDismissal> = emptySet()): List<Pair<Transaction, Transaction>> {
         val eligible = rows.filter { it.accountId != null && it.matchedTransactionId == null && it.transferGroupId == null }
         // Compare only opposite directions within identical amount/currency buckets.

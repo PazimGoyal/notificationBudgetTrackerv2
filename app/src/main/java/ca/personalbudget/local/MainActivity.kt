@@ -11,7 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
-import ca.personalbudget.local.data.StatementSnapshot
+import ca.personalbudget.local.data.*
+import java.time.YearMonth
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -204,6 +205,14 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var protectScreen by remember { mutableStateOf(settingsPrefs.getBoolean("protect_screen",false)) }
     var editingTransaction by remember { mutableStateOf<Transaction?>(null) }
     var showTransactionDialog by remember { mutableStateOf(false) }
+    var detailsId by remember { mutableStateOf<Long?>(null) }
+    var reconcileId by remember { mutableStateOf<String?>(null) }
+    var showSaveSearch by remember { mutableStateOf(false) }
+    var showIntegrity by remember { mutableStateOf(false) }
+    var autoRecovery by remember { mutableStateOf(settingsPrefs.getBoolean("automatic_recovery",false)) }
+    var confirmRecovery by remember { mutableStateOf(false) }
+    var recoveryStamp by remember {mutableLongStateOf(DeviceBackup.file(context).lastModified())}
+    var showCategorySuggestions by remember { mutableStateOf(false) }
     var showCategoryDialog by remember { mutableStateOf(false) }
     var showManageCategoryDialog by remember { mutableStateOf(false) }
     var budgetCategory by remember { mutableStateOf<Category?>(null) }
@@ -229,6 +238,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var showBulkRenameDialog by remember { mutableStateOf(false) }
     var showTransferMatchDialog by remember { mutableStateOf(false) }
     var transferDetailId by remember { mutableStateOf<Long?>(null) }
+    var foreignLinkId by remember { mutableStateOf<Long?>(null) }
     var unlinkConfirmId by remember { mutableStateOf<Long?>(null) }
     var standaloneId by remember { mutableStateOf<Long?>(null) }
     var showDismissedMatches by remember { mutableStateOf(false) }
@@ -272,7 +282,21 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     val usdToCadRate = usdToCadText.trim().replace(",", ".").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
     val inrToCadRate = inrToCadText.trim().replace(",", ".").toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
     fun txCad(tx: Transaction): Long = Money.cad(tx.amountMinor, tx.currency, usdToCadRate, inrToCadRate) ?: 0L
-    val summary = remember(monthRows,usdToCadRate,inrToCadRate) { BudgetAnalytics.summarize(monthRows,usdToCadRate,inrToCadRate) }
+    val selectedMonth=YearMonth.from(StatementDates.localDay(start))
+    val splitParts=data.planning.splits
+    val splitsById=remember(splitParts){splitParts.groupBy{it.transactionId}}
+    val notesById=remember(data.planning.notes){data.planning.notes.associateBy{it.transactionId}}
+    fun includesCategory(tx: Transaction, category: String): Boolean {
+        val parts=splitsById[tx.id].orEmpty()
+        return if(FinancePlanning.validSplits(tx,parts)) parts.any{it.category.equals(category,true)} else tx.category.equals(category,true)
+    }
+    val summary = remember(monthRows,usdToCadRate,inrToCadRate,splitParts) { BudgetAnalytics.summarize(monthRows,usdToCadRate,inrToCadRate,splitParts) }
+    val cardSummary = remember(monthRows,accounts,usdToCadRate,inrToCadRate,splitParts) {
+        BudgetAnalytics.summarize(FinancePlanning.cardRows(monthRows,accounts),usdToCadRate,inrToCadRate,splitParts)
+    }
+    val priorRows=remember(transactions,selectedMonth) { transactions.filter{YearMonth.from(StatementDates.localDay(it.occurredAt))==selectedMonth.minusMonths(1)} }
+    val priorSummary=remember(priorRows,usdToCadRate,inrToCadRate,splitParts){BudgetAnalytics.summarize(priorRows,usdToCadRate,inrToCadRate,splitParts)}
+    val chosenCardLimit=data.planning.plans.firstOrNull{it.month==selectedMonth.toString()}?.cardLimit?:monthlyBudgetMinor
     val unconvertedTransactions = summary.unconverted
     val weeklySpend = (0 until ((month.getActualMaximum(Calendar.DAY_OF_MONTH) + 6) / 7)).map { weekIndex ->
         val weekStart = Calendar.getInstance().apply { timeInMillis = start; add(Calendar.DAY_OF_MONTH, weekIndex * 7) }.timeInMillis
@@ -319,8 +343,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     val matchingTransactions = transactions.filter { tx ->
         (searchText.isBlank() || tx.merchant.contains(searchText.trim(), ignoreCase = true) ||
             tx.rawText.contains(searchText.trim(), ignoreCase = true) ||
-            tx.sourceAccount.contains(searchText.trim(), ignoreCase = true)) &&
-            (selectedCategory == null || tx.category.equals(selectedCategory, ignoreCase = true)) &&
+            tx.sourceAccount.contains(searchText.trim(), ignoreCase = true) ||
+            notesById[tx.id]?.let { it.tags.contains(searchText.trim(),true) || it.note.contains(searchText.trim(),true) } == true) &&
+            (selectedCategory == null || includesCategory(tx,selectedCategory!!)) &&
             (minAmountText.isBlank() || (minAmountMinor != null && tx.amountMinor >= minAmountMinor)) &&
             (maxAmountText.isBlank() || (maxAmountMinor != null && tx.amountMinor <= maxAmountMinor)) &&
             (dateFromText.isBlank() || (fromMillis != null && tx.occurredAt >= fromMillis)) &&
@@ -757,13 +782,13 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     }
                 }
                 item {
-                    val fraction = if (monthlyBudgetMinor > 0) (netSpentMinor.toFloat() / monthlyBudgetMinor).coerceIn(0f, 1f) else 0f
+                    val fraction = if (chosenCardLimit > 0) (cardSummary.expenses.toFloat() / chosenCardLimit).coerceIn(0f, 1f) else 0f
                     val sweep by androidx.compose.animation.core.animateFloatAsState(fraction, androidx.compose.animation.core.tween(250), label = "budget-ring")
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Text("MONTHLY SPENDING", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
-                                Text(if (unconvertedTransactions > 0) "$unconvertedTransactions UNCONVERTED" else "POSTED", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
+                                Text("CREDIT-CARD SPENDING", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
+                                Text(if (cardSummary.unconverted > 0) "$cardSummary.unconverted UNCONVERTED" else "POSTED", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
                             }
                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                                 Box(Modifier.size(132.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
@@ -772,16 +797,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                         drawArc(Color(0xFF5EEAD4), -90f, 360f * sweep, false, style = Stroke(6.dp.toPx(), cap = StrokeCap.Round))
                                     }
                                     Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text((if (monthlyBudgetMinor > 0) (netSpentMinor.toDouble() / monthlyBudgetMinor * 100).toInt() else 0).toString() + "%", color = Color(0xFFF2F4F3), fontSize = 24.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light)
+                                        Text((if (chosenCardLimit > 0) (cardSummary.expenses.toDouble() / chosenCardLimit * 100).toInt() else 0).toString() + "%", color = Color(0xFFF2F4F3), fontSize = 24.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light)
                                         Text("USED", color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
                                     }
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(money.format(netSpentMinor / 100.0), color = Color(0xFF5EEAD4), fontSize = 25.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light, maxLines = 1)
-                                    Text("OF  " + money.format(monthlyBudgetMinor / 100.0) + "  LIMIT", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = .7.sp)
-                                    val left = monthlyBudgetMinor - netSpentMinor
+                                    Text(money.format(cardSummary.expenses / 100.0), color = Color(0xFF5EEAD4), fontSize = 25.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light, maxLines = 1)
+                                    Text("OF  " + money.format(chosenCardLimit / 100.0) + "  LIMIT", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = .7.sp)
+                                    val left = chosenCardLimit - cardSummary.expenses
                                     Text(if (left >= 0) money.format(left / 100.0) + " LEFT" else money.format(kotlin.math.abs(left) / 100.0) + " OVER", color = if (left >= 0) Color(0xFFC7CDCA) else Color(0xFFFB7185), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                    TextButton(onClick = { showMonthlyBudgetDialog = true }, contentPadding = PaddingValues(0.dp)) { Text("EDIT LIMIT  ↗", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace) }
+                                    TextButton(onClick = { selectedTab = "Budget" }, contentPadding = PaddingValues(0.dp)) { Text("EDIT LIMIT  ↗", color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace) }
                                 }
                             }
                             HorizontalDivider(color = Color.White.copy(alpha = .07f))
@@ -829,8 +854,26 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 if (selectedTab == "Insights") {
                     item {
-                        val grouped = monthRows.filter { it.status == "POSTED" && it.kind in setOf("PURCHASE", "FEE", "REFUND") }.groupBy { it.category }.mapValues { (_, rows) -> rows.filter { it.kind != "REFUND" }.sumOf { txCad(it) } - rows.filter { it.kind == "REFUND" }.sumOf { txCad(it) } }.filterValues { it > 0 }.toList().sortedByDescending { it.second }
+                        val grouped = summary.categories.filterValues { it > 0 }.toList().sortedByDescending { it.second }
                         Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp)) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("SPENDING BY CATEGORY", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace); if (grouped.isEmpty()) Text("No posted spending to analyze yet.", color = Color(0xFF8B9490)); grouped.take(8).forEach { Text(it.first + "     " + money.format(it.second / 100.0), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace, fontSize = 12.sp) }; Text("Income  " + money.format(incomeMinor / 100.0), color = Color(0xFF5EEAD4)); Text("Net cash flow  " + money.format(netIncomeMinor / 100.0), color = Color(0xFFF2F4F3)) } }
+                    }
+                }
+                if (selectedTab == "Insights") {
+                    item {
+                        FinanceCard("Month-over-month comparison") {
+                            Text("Income change: " + money.format((summary.income-priorSummary.income)/100.0))
+                            Text("Expense change: " + money.format((summary.expenses-priorSummary.expenses)/100.0))
+                            Text("Savings change: " + money.format((summary.savings-priorSummary.savings)/100.0))
+                            if(summary.unconverted+priorSummary.unconverted>0)Text("Some foreign-currency rows excluded.",color=Color(0xFFFFD18A))
+                        }
+                    }
+                    item {
+                        FinanceCard("Unusual spending") {
+                            val unusual=remember(transactions,monthRows){FinancePlanning.spendingAnomalies(transactions).filter{it.occurredAt in start until end}}
+                            Text("Flagged when at least 3 earlier merchant charges exist and a purchase is 50% and $10 higher than its prior median. Review only.",color=Color(0xFF92979D),fontSize=11.sp)
+                            if(unusual.isEmpty())Text("No unusual amounts detected in this month.")
+                            unusual.take(15).forEach{tx->TextButton(onClick={openTransaction(tx)}){Text(tx.merchant+" · "+moneyForCurrency(tx.amountMinor,tx.currency))}}
+                        }
                     }
                 }
                 if (selectedTab == "Accounts") {
@@ -839,9 +882,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 if (selectedTab == "Category Detail") {
                     if (selectedCategory == null) item { Text("Choose a category from Budget to see its monthly activity.", color = Color(0xFF8B9490)) }
-                    else { val rows = monthRows.filter { it.category.equals(selectedCategory, true) }; item { Text(rows.size.toString() + " records this month", color = Color(0xFF8B9490)) }; items(rows, key = { "category-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().clickable { openTransaction(tx) }, color = Color(0xFF14161A), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = Color(0xFFF2F4F3)); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } } }
+                    else { val rows = monthRows.filter { includesCategory(it,selectedCategory!!) }; item { Text(rows.size.toString() + " records this month", color = Color(0xFF8B9490)) }; items(rows, key = { "category-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().clickable { openTransaction(tx) }, color = Color(0xFF14161A), shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = Color(0xFFF2F4F3)); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } } }
                 }
                 if (selectedTab == "Bills & Subscriptions") {
+                    item { BillsPanel(viewModel,data) }
                     val recurring = BudgetAnalytics.recurring(transactions)
                     item { Text("Recurring merchant candidates · based on posted purchases in at least two calendar months. Verify which are actual bills or subscriptions.", color=Color(0xFF92979D),fontSize=12.sp) }
                     if (recurring.isEmpty()) item { Text("Not enough recurring history yet.",color=Color(0xFF92979D)) }
@@ -855,7 +899,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     }
                 }
                 if (selectedTab == "Goals") {
-                    item { Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("COMING SOON", color = Color(0xFF5EEAD4), fontSize = 10.sp, fontFamily = FontFamily.Monospace); Text(if (selectedTab == "Goals") "Plan and track savings targets." else "Review recurring payments.", color = Color(0xFFF2F4F3), fontSize = 18.sp); Text(if (selectedTab == "Goals") "Planned: create named goals, set target amounts and dates, assign contributions and follow progress. This will remain local to your device." else "Planned: recurring merchant insights, estimated billing cadence, due dates and subscription review. Automatic detection and scheduling are not active yet.", color = Color(0xFF8B9490), fontSize = 12.sp) } } }
+                    item { GoalsPanel(viewModel,data,currentBalances,usdToCadRate,inrToCadRate) }
                 }
                 if (selectedTab == "Search & Filters") {
                     item { OutlinedTextField(value = searchText, onValueChange = { searchText = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Merchant, account or raw text") }, singleLine = true); TextButton(onClick = { selectedTab = "Transactions"; showAdvancedFilters = true }) { Text("OPEN FILTERS & RESULTS", color = Color(0xFF5EEAD4)) }; Text(matchingTransactions.size.toString() + " matching records", color = Color(0xFF8B9490)) }
@@ -863,6 +907,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
             }
             if (selectedTab == "Portfolio") {
+
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -941,6 +986,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                                 }
                                             }
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                                TextButton(onClick = { reconcileId=account.id }, contentPadding = PaddingValues(horizontal=6.dp,vertical=0.dp)) { Text("CHECK",fontSize=10.sp) }
                                                 TextButton(onClick = { openAccountActivity(account) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("ACTIVITY", fontSize = 10.sp) }
                                                 TextButton(onClick = { editingAccount = account.copy(balanceMinor = currentBalances[account.id] ?: account.balanceMinor); showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("EDIT", fontSize = 10.sp) }
                                                 TextButton(onClick = { scope.launch { dao.removeAccount(account.id) } }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("DELETE", color = MaterialTheme.colorScheme.error, fontSize = 10.sp) }
@@ -1030,6 +1076,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         Text("Balances and investment values are entered manually. Returns use the saved cost basis and current value; dividends, fees and currency movements may not be included.", color = Color(0xFF7D8682), fontSize = 10.sp)
                     }
                 }
+                item { WealthHistoryPanel(viewModel,data,cadAssets,cadLiabilities,convertedHoldingValue,!hasUnconvertedBalances,usdToCadRate,inrToCadRate) }
             }
             if (selectedTab == "Settings") {
             item {
@@ -1062,6 +1109,18 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             OutlinedButton(onClick={backupImportLauncher.launch(arrayOf("application/json","text/*","*/*"))},modifier=Modifier.weight(1f).heightIn(min=48.dp),shape=RoundedCornerShape(12.dp)){Text("Restore")}
                         }
                         Text("Includes transactions, categories, budgets, accounts, holdings, merchant rules and preferences. Restoring replaces current app data.",color=Color(0xFF92979D),fontSize=10.sp)
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                            Column(Modifier.weight(1f)){Text("Automatic encrypted recovery");Text("Daily when opening the app · device-only",color=Color(0xFF92979D),fontSize=11.sp)}
+                            Switch(checked=autoRecovery,onCheckedChange={enabled->
+                                autoRecovery=enabled;settingsPrefs.edit().putBoolean("automatic_recovery",enabled).apply()
+                                if(enabled)scope.launch{runCatching{BackupStore.automaticRecovery(context,dao,true)}.onSuccess{recoveryStamp=DeviceBackup.file(context).lastModified()}.onFailure{dialogMessage=it.message ?: "Recovery backup failed."}}
+                            })
+                        }
+                        Text(if(recoveryStamp>0) "Last device recovery: "+Date(recoveryStamp) else "No device recovery copy yet.",fontSize=11.sp,color=Color(0xFF92979D))
+                        TextButton(onClick={scope.launch{runCatching{BackupStore.automaticRecovery(context,dao,true)}.onSuccess{recoveryStamp=DeviceBackup.file(context).lastModified();dialogMessage="Encrypted recovery created."}.onFailure{dialogMessage=it.message}}}){Text("Create recovery now")}
+                        TextButton(enabled=recoveryStamp>0,onClick={confirmRecovery=true}){Text("Restore device recovery")}
+                        Text("Device recovery is not portable and cannot survive app uninstall. Continue exporting password-encrypted backups.",color=Color(0xFFFFD18A),fontSize=10.sp)
+
                     }
                 }
             }
@@ -1103,6 +1162,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         SettingsActionRow("Import transactions",if (operationBusy) "An operation is in progress" else "Bring in a bank CSV file",{if (!operationBusy) importLauncher.launch(arrayOf("text/*","application/csv","application/vnd.ms-excel"))})
                         SettingsActionRow("Import history","Review or safely undo recent CSV imports",{showImportHistory=true})
                         SettingsActionRow("Export transactions","Create a spreadsheet-compatible CSV",{exportLauncher.launch("MyBudget-transactions.csv")})
+                        SettingsActionRow("Default card budget","Set the default for months without a custom plan",{showMonthlyBudgetDialog=true})
+                        SettingsActionRow("Data integrity check","Check account assignments, splits, links and review entries",{showIntegrity=true})
+                        SettingsActionRow("Review category suggestions","Apply learned merchant rules to uncategorized transactions",{showCategorySuggestions=true})
                         SettingsActionRow("Bulk rename transactions","Find and replace merchant or description text",{showBulkRenameDialog=true})
                     }
                 }
@@ -1194,25 +1256,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 Text("Your budgets.", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-.5).sp)
                 Text("Set monthly limits and track posted spending by category.", color = Color(0xFF8B9490), fontSize = 13.sp)
             }
-            item {
-                Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(monthName + " · Main budget", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
-                        Text("Income " + money.format(incomeMinor / 100.0) + "  ·  Expenses " + money.format(netSpentMinor / 100.0), color = Color(0xFFC7CDCA))
-                        Text("Net savings " + money.format(netIncomeMinor / 100.0), color = if (netIncomeMinor >= 0) Color(0xFF5EEAD4) else Color(0xFFFB7185))
-                        Text("Monthly limit " + money.format(monthlyBudgetMinor / 100.0) + "  ·  Remaining " + money.format((monthlyBudgetMinor-netSpentMinor) / 100.0))
-                        if (monthOffset == 0 && netSpentMinor > 0L) Text("At current daily pace: " + money.format(BudgetAnalytics.spendingProjection(netSpentMinor,LocalDate.now()) / 100.0) + " estimated month-end spending", color=Color(0xFF92979D), fontSize=11.sp)
-                        TextButton(onClick = { showMonthlyBudgetDialog = true }) { Text("EDIT MAIN BUDGET") }
-                        if (unconvertedTransactions > 0) Text("$unconvertedTransactions posted foreign-currency rows excluded until rates are set.", color = Color(0xFFFFD18A), fontSize = 11.sp)
-                    }
-                }
-            }
+            item { PlanningBudgetCard(viewModel,data,selectedMonth,summary,cardSummary,monthlyBudgetMinor,priorSummary,usdToCadRate,inrToCadRate) }
             items(budgetCategories, key = { "category-" + it.name }) { category ->
-                val categoryRows = monthRows.filter { it.category.equals(category.name, ignoreCase = true) && it.status == "POSTED" }
-                val spent = categoryRows.filter { it.kind == "PURCHASE" || it.kind == "FEE" }.sumOf { txCad(it) } -
-                    categoryRows.filter { it.kind == "REFUND" }.sumOf { txCad(it) }
+                val spent = summary.categories[category.name] ?: 0L
+                val limit = data.planning.limits.firstOrNull{it.month==selectedMonth.toString()&&it.category==category.name}?.amount ?: category.monthlyBudgetMinor
                 Card(
-                    Modifier.fillMaxWidth().clickable { selectedCategory = if (selectedCategory == category.name) null else category.name },
+                    Modifier.fillMaxWidth().clickable { selectedCategory = category.name; parentTab = "Budget"; selectedTab = "Category Detail" },
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF14161A)),
                     border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))
@@ -1220,20 +1269,20 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(category.name + if (selectedCategory == category.name) "  ✓" else "", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            TextButton(onClick = { budgetCategory = category }) { Text(if (category.monthlyBudgetMinor > 0) money.format(category.monthlyBudgetMinor / 100.0) else "Set budget") }
+                            TextButton(onClick = { budgetCategory = category }) { Text(if (limit > 0) money.format(limit / 100.0) else "Set budget") }
                         }
                         Text(
-                            if (category.monthlyBudgetMinor > 0)
-                                money.format(spent / 100.0) + " of " + money.format(category.monthlyBudgetMinor / 100.0)
+                            if (limit > 0)
+                                money.format(spent / 100.0) + " of " + money.format(limit / 100.0)
                             else money.format(spent / 100.0) + " spent",
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        if (category.monthlyBudgetMinor > 0) {
+                        if (limit > 0) {
                             LinearProgressIndicator(
-                                progress = (spent.toDouble() / category.monthlyBudgetMinor.toDouble()).coerceIn(0.0, 1.0).toFloat(),
+                                progress = (spent.toDouble() / limit.toDouble()).coerceIn(0.0, 1.0).toFloat(),
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            val remaining = category.monthlyBudgetMinor - spent
+                            val remaining = limit - spent
                             Text(
                                 if (remaining >= 0) money.format(remaining / 100.0) + " remaining"
                                 else money.format(kotlin.math.abs(remaining) / 100.0) + " over budget",
@@ -1252,6 +1301,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         if (portfolioAccountId != null) {
                             TextButton(onClick = { portfolioAccountId = null; filterAccount = "All accounts"; selectedTab = "Portfolio" }) { Text("← PORTFOLIO") }
                             Text("Account: " + (accounts.firstOrNull { it.id == portfolioAccountId }?.name ?: filterAccount), color = Color(0xFF5EEAD4))
+                            TextButton(onClick={reconcileId=portfolioAccountId}){Text("Reconcile account balance")}
                         }
                         Text("Every transaction, in one place.", color = Color(0xFF8B9490), fontSize = 12.sp)
                     }
@@ -1306,7 +1356,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                         OutlinedTextField(
                             value = searchText, onValueChange = { searchText = it }, modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Search merchant, description or account") }, singleLine = true,
+                            label = { Text("Search merchant, account, tag or note") }, singleLine = true,
                             leadingIcon = { Text("⌕", color = Color(0xFF8B9490), fontSize = 22.sp) },
                             trailingIcon = { if (searchText.isNotEmpty()) TextButton(onClick = { searchText = "" }) { Text("CLEAR", color = Color(0xFF5EEAD4), fontSize = 9.sp) } },
                             colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
@@ -1355,6 +1405,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                 FilterDropdown("Status", filterStatus, listOf("All statuses", "POSTED", "PENDING", "REVIEW", "DUPLICATE_REVIEW")) { filterStatus = it }
                                 FilterDropdown("Account / source", filterAccount, listOf("All accounts") + transactions.map { it.sourceAccount }.distinct().sorted()) { filterAccount = it; portfolioAccountId = null }
                                 FilterDropdown("Sort results", sortOrder, listOf("Newest first", "Oldest first", "Highest amount", "Lowest amount")) { sortOrder = it }
+                                TextButton(onClick={showSaveSearch=true}){Text("Save these filters")}
+                                data.planning.searches.forEach{saved->
+                                    Row(Modifier.fillMaxWidth()){
+                                        TextButton(modifier=Modifier.weight(1f),onClick={
+                                            searchText=saved.query; selectedCategory=saved.category.ifBlank{null};filterKind=saved.kind;filterStatus=saved.status;filterAccount=saved.account
+                                            portfolioAccountId=null;minAmountText=saved.min;maxAmountText=saved.max;dateFromText=saved.fromDay;dateToText=saved.toDay;sortOrder=saved.order
+                                        }){Text(saved.name)}
+                                        TextButton(onClick={viewModel.savePlanning{viewModel.planningDao.deleteSavedSearch(saved.name)}}){Text("Remove")}
+                                    }
+                                }
                             }
                         }
                     }
@@ -1386,13 +1446,13 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(if (tx.kind == "CARD_PAYMENT") "LINKED CARD PAYMENT" else "LINKED TRANSFER",
                                             color = Color(0xFF5EEAD4), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                                        Text(moneyForCurrency(tx.amountMinor,tx.currency), fontWeight = FontWeight.SemiBold,
+                                        Text(if(from.currency==to.currency)moneyForCurrency(tx.amountMinor,tx.currency) else "FX transfer", fontWeight = FontWeight.SemiBold,
                                             fontFamily = FontFamily.Monospace, color = Color(0xFF5EEAD4))
                                     }
                                     Text(from.sourceAccount + " → " + to.sourceAccount, fontWeight = FontWeight.SemiBold, color = Color(0xFFF2F4F3))
-                                    Text("− " + from.merchant + " · " + SimpleDateFormat("MMM d, yyyy",Locale.CANADA).format(Date(from.occurredAt)),
+                                    Text("− " + (if(from.currency!=to.currency)moneyForCurrency(from.amountMinor,from.currency)+" · " else "") + from.merchant + " · " + SimpleDateFormat("MMM d, yyyy",Locale.CANADA).format(Date(from.occurredAt)),
                                         color = Color(0xFFC7CDCA), fontSize = 12.sp)
-                                    Text("+ " + to.merchant + " · " + SimpleDateFormat("MMM d, yyyy",Locale.CANADA).format(Date(to.occurredAt)),
+                                    Text("+ " + (if(from.currency!=to.currency)moneyForCurrency(to.amountMinor,to.currency)+" · " else "") + to.merchant + " · " + SimpleDateFormat("MMM d, yyyy",Locale.CANADA).format(Date(to.occurredAt)),
                                         color = Color(0xFF5EEAD4), fontSize = 12.sp)
                                     Text("Two account entries · tap to view and reconcile", color = Color(0xFF92979D), fontSize = 10.sp)
                                 }
@@ -1408,7 +1468,11 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(tx.merchant, color = Color(0xFFF2F4F3), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                    Text(tx.category + "  ·  " + tx.sourceAccount, color = Color(0xFF8B9490), fontSize = 10.sp, maxLines = 1)
+                                    Text((if(FinancePlanning.validSplits(tx,splitsById[tx.id].orEmpty())) "Split categories" else tx.category) + "  ·  " + tx.sourceAccount, color = Color(0xFF8B9490), fontSize = 10.sp, maxLines = 1)
+                                    notesById[tx.id]?.tags?.takeIf{it.isNotBlank()}?.let{Text(it,color=Color(0xFF5EEAD4),fontSize=10.sp,maxLines=1)}
+                                    val purchase=data.planning.refunds.firstOrNull{it.refundId==tx.id}?.let{transactionById[it.purchaseId]}
+                                    if(purchase!=null)Text("Refund of "+purchase.merchant,color=if(FinancePlanning.refundEligible(tx,purchase))Color(0xFF5EEAD4)else Color(0xFFFFD18A),fontSize=10.sp,maxLines=1)
+                                    if(splitsById[tx.id].orEmpty().isNotEmpty()&&!FinancePlanning.validSplits(tx,splitsById[tx.id].orEmpty()))Text("Split needs review",color=Color(0xFFFFD18A),fontSize=10.sp)
                                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                         Text(SimpleDateFormat("MMM d, yyyy", Locale.CANADA).format(Date(tx.occurredAt)), color = Color(0xFF7D8682), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                                         if (tx.linkIgnored) Text("NO LINK NEEDED", color = Color(0xFF5EEAD4), fontSize = 8.sp, fontFamily = FontFamily.Monospace, letterSpacing = .8.sp)
@@ -1499,7 +1563,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     else {
                         val from = if (row.direction == "OUTFLOW") row else other
                         val to = if (row.direction == "INFLOW") row else other
-                        Text(moneyForCurrency(row.amountMinor,row.currency), style = MaterialTheme.typography.headlineSmall, color = Color(0xFF5EEAD4))
+                        Text(if(from.currency==to.currency)moneyForCurrency(row.amountMinor,row.currency) else moneyForCurrency(from.amountMinor,from.currency)+" → "+moneyForCurrency(to.amountMinor,to.currency), style = MaterialTheme.typography.headlineSmall, color = Color(0xFF5EEAD4))
                         Text(from.sourceAccount + " → " + to.sourceAccount, fontWeight = FontWeight.SemiBold)
                         Text("One transfer in Activity; two posted account entries. Excluded from income and expense totals.", style = MaterialTheme.typography.bodySmall)
                         for (leg in listOf(from,to)) {
@@ -1809,6 +1873,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             existing = editingTransaction,
             categories = categories.map { it.name },
             accounts = accounts,
+            onForeignLink = editingTransaction?.takeIf{row->row.kind in setOf("TRANSFER","CARD_PAYMENT")&&row.transferGroupId==null&&!row.linkIgnored&&row.status in setOf("POSTED","REVIEW")}?.let{row->{showTransactionDialog=false;foreignLinkId=row.id}},
+            onDetails = editingTransaction?.let { row -> { showTransactionDialog=false; detailsId=row.id } },
             onViewLink = editingTransaction?.takeIf { it.transferGroupId != null }?.let { row -> {
                 showTransactionDialog = false; transferDetailId = row.id
             } },
@@ -1854,10 +1920,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             dao.updateTransactionDetails(current.id, CategoryEngine.cleanMerchant(normalizedMerchant), amountMinor, kind, status, category, direction, occurredAt, sourceAccount?.id, sourceAccount?.name ?: "Unassigned", targetAccountId)
                             if (targetAccountId != null) transferDetailId = current.id
                         }
-                    }.onFailure { dialogMessage = it.message ?: "Could not save transaction" }
-                    if (remember) {
-                        dao.saveMerchantRule(MerchantRule(CategoryEngine.normalize(normalizedMerchant), category))
-                    }
+                    }.onSuccess { if (remember) dao.saveMerchantRule(MerchantRule(CategoryEngine.normalize(normalizedMerchant), category)) }.onFailure { dialogMessage = it.message ?: "Could not save transaction" }
                 }
                 showTransactionDialog = false
             },
@@ -2163,7 +2226,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 OutlinedTextField(
                     value = budgetText,
                     onValueChange = { budgetText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text("Total monthly budget (CAD)") },
+                    label = { Text("Default card budget (CAD)") },
                     singleLine = true
                 )
             },
@@ -2215,144 +2278,61 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
 
     budgetCategory?.let { selected ->
-        var budgetText by remember(selected.name) {
-            mutableStateOf(if (selected.monthlyBudgetMinor > 0) (selected.monthlyBudgetMinor / 100.0).toString() else "")
-        }
-        AlertDialog(
-            onDismissRequest = { budgetCategory = null },
-            title = { Text(selected.name + " budget") },
-            text = {
-                OutlinedTextField(
-                    value = budgetText,
-                    onValueChange = { budgetText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text("Monthly budget (CAD)") },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val amount = Money.parse(budgetText) ?: 0L
-                    scope.launch { dao.updateCategoryBudget(selected.name, amount.coerceAtLeast(0L)) }
-                    budgetCategory = null
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { budgetCategory = null }) { Text("Cancel") } }
-        )
+        CategoryMonthEditor(viewModel,selectedMonth,selected,data.planning.limits.firstOrNull{it.month==selectedMonth.toString()&&it.category==selected.name}){budgetCategory=null}
     }
-}
-
-
-
-@Composable
-private fun CategoryManagementDialog(
-    categories: List<Category>,
-    transactionCounts: Map<String, Int>,
-    onRename: (String, String) -> Unit,
-    onMoveDelete: (List<String>, String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var target by remember { mutableStateOf("Uncategorized") }
-    var targetMenu by remember { mutableStateOf(false) }
-    var renameText by remember { mutableStateOf("") }
-    var confirmMove by remember { mutableStateOf(false) }
-    val selectedNames = categories.map { it.name }.filter { it in selected && !it.equals("Uncategorized", ignoreCase = true) }
-    val targetOptions = (listOf("Uncategorized") + categories.map { it.name }).distinct()
-        .filterNot { candidate -> selectedNames.any { it.equals(candidate, ignoreCase = true) } }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Manage categories") },
-        text = {
-            Column(
-                Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                Text("Select one or more categories. Moving/deleting reassigns their transactions and merchant rules, so history is preserved.", color = Color(0xFF92979D), fontSize = 11.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = { selected = categories.map { it.name }.filterNot { it.equals("Uncategorized", ignoreCase = true) }.toSet() }) { Text("Select all") }
-                    TextButton(onClick = { selected = emptySet() }) { Text("Clear") }
-                }
-                categories.forEach { category ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable(enabled = !category.name.equals("Uncategorized", ignoreCase = true)) {
-                            selected = if (category.name in selected) selected - category.name else selected + category.name
-                        }.padding(vertical = 3.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = category.name in selected || category.name.equals("Uncategorized", ignoreCase = true),
-                            enabled = !category.name.equals("Uncategorized", ignoreCase = true),
-                            onCheckedChange = { checked ->
-                                selected = if (checked) selected + category.name else selected - category.name
-                            }
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text(category.name, color = Color(0xFFF2F4F3), fontSize = 13.sp)
-                            Text("${transactionCounts[category.name] ?: 0} transactions", color = Color(0xFF92979D), fontSize = 10.sp)
-                        }
-                        if (category.monthlyBudgetMinor > 0L) {
-                            Text(moneyForCurrency(category.monthlyBudgetMinor, "CAD") + "/mo", color = Color(0xFF5EEAD4), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                        }
-                    }
-                }
-                HorizontalDivider(color = Color.White.copy(alpha = .08f))
-                if (selectedNames.size == 1) {
-                    Text("RENAME CATEGORY", color = Color(0xFF5EEAD4), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
-                    OutlinedTextField(
-                        value = renameText,
-                        onValueChange = { renameText = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("New category name") },
-                        singleLine = true
-                    )
-                    TextButton(
-                        onClick = {
-                            val newName = renameText.trim()
-                            if (newName.isNotBlank()) {
-                                onRename(selectedNames.first(), newName)
-                                onDismiss()
-                            }
-                        },
-                        enabled = renameText.isNotBlank() && !renameText.trim().equals(selectedNames.first(), ignoreCase = true)
-                    ) { Text("Rename selected category") }
-                }
-                Text("MERGE / DELETE SELECTED", color = Color(0xFF5EEAD4), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
-                Box {
-                    OutlinedButton(onClick = { targetMenu = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Reassign to: $target", maxLines = 1)
-                    }
-                    DropdownMenu(expanded = targetMenu, onDismissRequest = { targetMenu = false }) {
-                        targetOptions.forEach { option ->
-                            DropdownMenuItem(text = { Text(option) }, onClick = { target = option; targetMenu = false })
-                        }
-                    }
-                }
-                Text("This removes the selected category labels after moving their transactions and merchant rules to the destination. Uncategorized is kept as a safe destination. Select all to remove every other category.", color = Color(0xFF92979D), fontSize = 10.sp)
-                Button(
-                    onClick = { confirmMove = true },
-                    enabled = selectedNames.isNotEmpty() && targetOptions.isNotEmpty() && selectedNames.none { it.equals(target, ignoreCase = true) },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Move & delete ${selectedNames.size} selected") }
+    foreignLinkId?.let{id->transactionById[id]?.let{row->
+        val candidates=transactions.filter{TransactionMatcher.canLinkForeign(row,it)&&TransferDismissal.of(row.id,it.id) !in data.transferDismissals}
+        AlertDialog(onDismissRequest={foreignLinkId=null},title={Text("Confirm FX transfer")},text={
+            Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Text(row.sourceAccount+" · "+moneyForCurrency(row.amountMinor,row.currency))
+                Text("Select the opposite, already imported transfer entry. Only confirm if both are the same movement; fees must be recorded separately. No estimated currency amount will be created.",fontSize=12.sp)
+                if(candidates.isEmpty())Text("No eligible different-currency transfer entries within five days. Import or add the other leg first, with transfer type.")
+                candidates.forEach{other->OutlinedButton(onClick={
+                    scope.launch{runCatching{dao.linkTransferPair(row.id,other.id,true)}.onSuccess{ok->if(ok){foreignLinkId=null;transferDetailId=row.id}else dialogMessage="This pair is no longer eligible."}.onFailure{dialogMessage=it.message}}
+                },modifier=Modifier.fillMaxWidth()){Text(other.sourceAccount+" · "+moneyForCurrency(other.amountMinor,other.currency)+" · "+StatementDates.localDay(other.occurredAt))}}
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
-    )
-    if (confirmMove) {
-        AlertDialog(
-            onDismissRequest = { confirmMove = false },
-            title = { Text("Confirm category deletion") },
-            text = { Text("Delete ${selectedNames.size} selected category/categories and move all their transactions and merchant rules to $target? This cannot be undone except by restoring a backup.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    onMoveDelete(selectedNames, target)
-                    confirmMove = false
-                    onDismiss()
-                }) { Text("Move & delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmMove = false }) { Text("Cancel") } }
-        )
+        },confirmButton={TextButton(onClick={foreignLinkId=null}){Text("Cancel")}})
+    }}
+    reconcileId?.let{id->accounts.firstOrNull{it.id==id}?.let { account ->
+        AccountReconciliationDialog(viewModel,account,currentBalances[id]?:account.balanceMinor,data.planning.checks.firstOrNull{it.accountId==id}){reconcileId=null}
+    }}
+    detailsId?.let{id->transactionById[id]?.let { tx -> TransactionDetailsDialog(viewModel,tx,data){detailsId=null} }}
+    if(confirmRecovery){
+        AlertDialog(onDismissRequest={confirmRecovery=false},title={Text("Replace data from device recovery?")},text={Text("All current app data will be replaced by the recorded recovery copy. A protected pre-restore recovery is saved first.")},confirmButton={TextButton(onClick={
+            confirmRecovery=false;scope.launch{runCatching{BackupStore.restoreDeviceRecovery(context,dao)}.onSuccess{
+                monthlyBudgetMinor=settingsPrefs.getLong("monthly_budget_minor",250000L);usdToCadText=settingsPrefs.getString("usd_to_cad_rate","").orEmpty();inrToCadText=settingsPrefs.getString("inr_to_cad_rate","").orEmpty();dialogMessage=it
+            }.onFailure{dialogMessage=it.message}}
+        }){Text("Restore")}},dismissButton={TextButton(onClick={confirmRecovery=false}){Text("Cancel")}})
     }
+    if(showSaveSearch){
+        var name by remember{mutableStateOf("")}
+        AlertDialog(onDismissRequest={showSaveSearch=false},title={Text("Save filter preset")},text={OutlinedTextField(name,{name=it},label={Text("Preset name")})},
+            confirmButton={TextButton(enabled=name.isNotBlank(),onClick={
+                val value=SavedSearch(name.trim(),searchText,selectedCategory.orEmpty(),filterKind,filterStatus,filterAccount,minAmountText,maxAmountText,dateFromText,dateToText,sortOrder)
+                viewModel.savePlanning{viewModel.planningDao.saveSavedSearch(value)};showSaveSearch=false
+            }){Text("Save / replace")}},dismissButton={TextButton(onClick={showSaveSearch=false}){Text("Cancel")}})
+    }
+    if(showIntegrity){
+        val accountIds=accounts.map{it.id}.toSet()
+        val issues=listOf(
+            "Transactions without a valid account" to transactions.count{it.accountId !in accountIds},
+            "Possible duplicates" to transactions.count{it.status=="DUPLICATE_REVIEW"},
+            "Unreviewed records" to transactions.count{it.status=="REVIEW"},
+            "Broken linked transfer entries" to transactions.count{it.transferGroupId!=null&&ActivityEntries.counterpart(it,transactionById)==null},
+            "Stale category splits" to splitsById.count{(id,parts)->transactionById[id]?.let{!FinancePlanning.validSplits(it,parts)}?:true},
+            "Stale refund references" to data.planning.refunds.count{link->val refund=transactionById[link.refundId];val purchase=transactionById[link.purchaseId];refund==null||purchase==null||!FinancePlanning.refundEligible(refund,purchase)},
+            "Unreconciled account checks" to data.planning.checks.count{it.difference!=0L}
+        )
+        AlertDialog(onDismissRequest={showIntegrity=false},title={Text("Data integrity check")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Read-only review. No transactions or balances are changed.")
+            issues.forEach{(label,count)->Text("$label: $count",color=if(count>0)Color(0xFFFFD18A)else Color(0xFF5EEAD4))}
+        }},confirmButton={TextButton(onClick={showIntegrity=false;selectedTab="Transactions"}){Text("Open Activity")}},dismissButton={TextButton(onClick={showIntegrity=false}){Text("Close")}})
+    }
+    if(showCategorySuggestions) {
+        CategorySuggestionsDialog(viewModel,data){showCategorySuggestions=false}
+    }
+
+
 }
 
 @Composable
@@ -2387,10 +2367,11 @@ private fun TransactionCategoryIcon(category: String, kind: String) {
 }
 
 @Composable
-private fun SpendingTrendLine(values: List<Long>) {
-    val maxValue = (values.maxOrNull() ?: 1L).coerceAtLeast(1L).toFloat()
+internal fun SpendingTrendLine(values: List<Long>) {
+    val minValue = minOf(values.minOrNull() ?: 0L,0L).toDouble()
+    val maxValue = maxOf(values.maxOrNull() ?: 1L,1L).toDouble()
     Canvas(Modifier.fillMaxWidth().height(112.dp)) {
-        val pts = values.mapIndexed { i, v -> androidx.compose.ui.geometry.Offset(if (values.size <= 1) size.width / 2 else size.width * i / (values.size - 1).toFloat(), size.height - (v.toFloat() / maxValue * size.height * .78f) - size.height * .08f) }
+        val pts = values.mapIndexed { i, v -> androidx.compose.ui.geometry.Offset(if (values.size <= 1) size.width / 2 else size.width * i / (values.size - 1).toFloat(), size.height - (((v-minValue)/(maxValue-minValue)).toFloat() * size.height * .78f) - size.height * .08f) }
         for (i in 1..3) { val y = size.height * i / 4f; drawLine(Color.White.copy(alpha = .07f), androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx()) }
         if (pts.size > 1) {
             val area = Path().apply { moveTo(pts.first().x, size.height); lineTo(pts.first().x, pts.first().y); pts.drop(1).forEach { lineTo(it.x, it.y) }; lineTo(pts.last().x, size.height); close() }
@@ -2407,6 +2388,8 @@ private fun TransactionEditor(
     existing: Transaction?,
     categories: List<String>,
     accounts: List<FinancialAccount>,
+    onDetails: (() -> Unit)?,
+    onForeignLink: (() -> Unit)?,
     onViewLink: (() -> Unit)?,
     onNoLink: (() -> Unit)?,
     onAllowLink: (() -> Unit)?,
@@ -2436,6 +2419,8 @@ private fun TransactionEditor(
         title = { Text(if (existing == null) "Add transaction" else "Edit transaction") },
         text = {
             Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if(onForeignLink!=null)OutlinedButton(onClick=onForeignLink,modifier=Modifier.fillMaxWidth()){Text("Link different-currency transfer")}
+                if (onDetails != null) OutlinedButton(onClick=onDetails,modifier=Modifier.fillMaxWidth()){Text("Splits, tags, notes & refunds")}
                 if (onViewLink != null) {
                     Text("This transaction is linked. Unlink before changing its financial fields.", color = Color(0xFFFFD18A), style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = onViewLink, modifier = Modifier.fillMaxWidth()) { Text("View linked transaction & balance") }
@@ -2754,7 +2739,7 @@ private fun CsvColumnPicker(
     }
 }
 
-private fun moneyForCurrency(amountMinor: Long, currency: String): String {
+internal fun moneyForCurrency(amountMinor: Long, currency: String): String {
     return try {
         NumberFormat.getCurrencyInstance(Locale.CANADA).apply {
             this.currency = java.util.Currency.getInstance(currency)

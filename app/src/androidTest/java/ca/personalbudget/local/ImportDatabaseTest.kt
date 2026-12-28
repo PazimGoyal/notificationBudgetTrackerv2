@@ -178,4 +178,19 @@ class ImportDatabaseTest {
         assertEquals(95000L,AccountLedger.balance(account,rows))
         assertEquals(55000L,AccountLedger.balance(requireNotNull(dao.accountById("b")),rows))
     }
+    @Test fun planningRecordsPersistAndTransactionDetailsCascade() = runBlocking {
+        CsvManager.importTransactions(db,preview(row),account,mapping)
+        val tx=dao.allTransactions().single()
+        val planning=db.planning()
+        planning.saveMonthlyPlan(MonthlyPlan("2026-12",400000,700000,250000,"2026-12-31",true))
+        planning.saveTransactionNote(TransactionNote(tx.id,"test","original note"))
+        assertTrue(runCatching{dao.undoCsvBatch(dao.observeImportBatches().first().single().id)}.isFailure)
+        dao.deleteTransaction(tx.id)
+        assertTrue(planning.allNotes().isEmpty())
+        assertEquals(400000L,planning.allPlans().single().householdLimit)
+        val encoded=PlanningBackup.encode(planning)
+        val restored=PlanningBackup.decode(encoded,4)
+        PlanningBackup.validate(restored,emptyList())
+        assertEquals(planning.allPlans(),restored.plans)
+    }
 }
