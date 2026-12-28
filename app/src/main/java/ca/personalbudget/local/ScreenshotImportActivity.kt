@@ -49,6 +49,7 @@ private data class ImportedBankRow(
 class ScreenshotImportActivity : ComponentActivity() {
  override fun onCreate(savedInstanceState: Bundle?) {
   super.onCreate(savedInstanceState)
+  window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
   val uri = if (android.os.Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, Uri::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra<Uri>(android.content.Intent.EXTRA_STREAM)
   val pdf = intent.type == "application/pdf" || uri?.let { contentResolver.getType(it) == "application/pdf" } == true
   setContent { MaterialTheme { ImportScreen(uri,pdf) } }
@@ -138,7 +139,8 @@ class ScreenshotImportActivity : ComponentActivity() {
    }
    Button(enabled = !busy && account.isNotBlank() && selectedRows.isNotEmpty(), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
     busy = true
-    val rowsToImport = parsed.filterIndexed { index, _ -> index in selectedRows }
+    val rowsToImport = parsed.toList()
+    val approvedIndices=selectedRows.toSet()
     val accountName=account.trim()
     val expectedAccountType=accountType
     Thread {
@@ -151,7 +153,7 @@ class ScreenshotImportActivity : ComponentActivity() {
        val batchIds = mutableListOf<Long>()
        val occurrences = mutableMapOf<String,Int>()
        var count = 0; var matched = 0; var review = 0
-       rowsToImport.forEach { row ->
+       rowsToImport.forEachIndexed { index,row ->
         val merchant = CategoryEngine.cleanMerchant(row.description)
         val type = ca.personalbudget.local.reconcile.TransactionClassifier.classify(merchant, row.amountMinor / 100.0).kind
         val kind = if (type in setOf("TRANSFER","CARD_PAYMENT","REFUND","FEE")) type else if (row.direction == "INFLOW") "INCOME" else "PURCHASE"
@@ -162,6 +164,7 @@ class ScreenshotImportActivity : ComponentActivity() {
         val identity = ImportReconciler.rowIdentity(tx)
         val ordinal = (occurrences[identity] ?: 0) + 1
         occurrences[identity] = ordinal
+        if(index !in approvedIndices)return@forEachIndexed
         val key = (if(pdf)"pdf:" else "screenshot:") + ImportReconciler.hash(identity + "|" + ordinal)
         val legacy = hash(accountName.lowercase(Locale.ROOT) + "|" + row.date + "|" + row.description.lowercase(Locale.ROOT) + "|" + row.amountMinor)
         val outcome = dao.ingest(if(ordinal>1)tx.copy(status="DUPLICATE_REVIEW")else tx,key,if(pdf)"PDF"else "SCREENSHOT",batchIds,if (!pdf&&ordinal == 1) legacy else null)

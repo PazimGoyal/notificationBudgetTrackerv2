@@ -96,7 +96,7 @@ abstract class BudgetDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE accounts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("CREATE TABLE IF NOT EXISTS monthly_plans (month TEXT NOT NULL PRIMARY KEY, householdLimit INTEGER NOT NULL, incomeTarget INTEGER NOT NULL, cardLimit INTEGER NOT NULL, nextPayday TEXT NOT NULL, rollover INTEGER NOT NULL)")
-                db.execSQL("CREATE TABLE IF NOT EXISTS monthly_category_limits (month TEXT NOT NULL, category TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(month,category))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS monthly_category_limits (month TEXT NOT NULL, category TEXT NOT NULL, amount INTEGER NOT NULL, fixed INTEGER NOT NULL, PRIMARY KEY(month,category))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS planned_bills (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, merchant TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL, firstDue TEXT NOT NULL, cadence TEXT NOT NULL, accountId TEXT, lastPaidDue TEXT NOT NULL)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS savings_goals (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, target INTEGER NOT NULL, targetDay TEXT NOT NULL, saved INTEGER NOT NULL, accountId TEXT)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS worth_snapshots (day TEXT NOT NULL PRIMARY KEY, assets INTEGER NOT NULL, liabilities INTEGER NOT NULL, investments INTEGER NOT NULL)")

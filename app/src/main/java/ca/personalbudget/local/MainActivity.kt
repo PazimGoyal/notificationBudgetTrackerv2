@@ -213,6 +213,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var showIntegrity by remember { mutableStateOf(false) }
     var autoRecovery by remember { mutableStateOf(settingsPrefs.getBoolean("automatic_recovery",false)) }
     var confirmRecovery by remember { mutableStateOf(false) }
+    var usePreRestore by remember{mutableStateOf(false)}
     var recoveryStamp by remember {mutableLongStateOf(DeviceBackup.file(context).lastModified())}
     var showCategorySuggestions by remember { mutableStateOf(false) }
     var showCategoryDialog by remember { mutableStateOf(false) }
@@ -1016,6 +1017,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                                 TextButton(onClick={context.startActivity(Intent(context,AccountVaultActivity::class.java).putExtra("accountId",account.id))},contentPadding=PaddingValues(horizontal=6.dp,vertical=0.dp)){Text("DETAILS",fontSize=10.sp)}
                                                 TextButton(onClick = { reconcileId=account.id }, contentPadding = PaddingValues(horizontal=6.dp,vertical=0.dp)) { Text("CHECK",fontSize=10.sp) }
+                                                }
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                                 TextButton(onClick = { openAccountActivity(account) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("ACTIVITY", fontSize = 10.sp) }
                                                 TextButton(onClick = { editingAccount = account.copy(balanceMinor = currentBalances[account.id] ?: account.balanceMinor); showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("EDIT", fontSize = 10.sp) }
                                                 TextButton(onClick = { deleteAccountId=account.id }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("DELETE", color = MaterialTheme.colorScheme.error, fontSize = 10.sp) }
@@ -1153,7 +1156,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         }
                         Text(if(recoveryStamp>0) "Last device recovery: "+Date(recoveryStamp) else "No device recovery copy yet.",fontSize=11.sp,color=Color(0xFF92979D))
                         TextButton(onClick={scope.launch{runCatching{BackupStore.automaticRecovery(context,dao,true)}.onSuccess{recoveryStamp=DeviceBackup.file(context).lastModified();dialogMessage="Encrypted recovery created."}.onFailure{dialogMessage=it.message}}}){Text("Create recovery now")}
-                        TextButton(enabled=recoveryStamp>0,onClick={confirmRecovery=true}){Text("Restore device recovery")}
+                        TextButton(enabled=recoveryStamp>0,onClick={usePreRestore=false;confirmRecovery=true}){Text("Restore device recovery")}
+                        if(java.io.File(context.noBackupFilesDir,"pre-restore-recovery.enc").exists())TextButton(onClick={usePreRestore=true;confirmRecovery=true}){Text("Restore pre-restore safety copy")}
                         Text("Device recovery is not portable and cannot survive app uninstall. Continue exporting password-encrypted backups.",color=Color(0xFFFFD18A),fontSize=10.sp)
 
                     }
@@ -1296,9 +1300,20 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 TextButton(onClick={reportLauncher.launch("Budget-$selectedMonth.csv")}){Text("Export monthly report")}
             }
             item { PlanningBudgetCard(viewModel,data,selectedMonth,summary,cardSummary,monthlyBudgetMinor,priorSummary,usdToCadRate,inrToCadRate) }
+            item {
+                val groups=budgetCategories.filter{it.name.contains(" / ")}.groupBy{it.name.substringBefore(" / ")}
+                if(groups.isNotEmpty())FinanceCard("Category groups"){
+                    groups.forEach{(group,children)->
+                        val names=(children.map{it.name}+group).toSet()
+                        Text(group+" · "+money.format(summary.categories.filterKeys{it in names}.values.sum()/100.0))
+                    }
+                    Text("Subcategories use Parent / Child names, for example Bills / Insurance.",fontSize=11.sp,color=Color(0xFF92979D))
+                }else Text("Create subcategories using Parent / Child names, e.g. Bills / Insurance.",fontSize=11.sp,color=Color(0xFF92979D))
+            }
             items(budgetCategories, key = { "category-" + it.name }) { category ->
                 val spent = summary.categories[category.name] ?: 0L
-                val limit = data.planning.limits.firstOrNull{it.month==selectedMonth.toString()&&it.category==category.name}?.amount ?: category.monthlyBudgetMinor
+                val categoryPlan=data.planning.limits.firstOrNull{it.month==selectedMonth.toString()&&it.category==category.name}
+                val limit = categoryPlan?.amount ?: category.monthlyBudgetMinor
                 Card(
                     Modifier.fillMaxWidth().clickable { selectedCategory = category.name; parentTab = "Budget"; selectedTab = "Category Detail" },
                     shape = RoundedCornerShape(18.dp),
@@ -1307,7 +1322,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(category.name + if (selectedCategory == category.name) "  ✓" else "", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(category.name + (if(categoryPlan?.fixed==true)" · Fixed" else "") + if (selectedCategory == category.name) "  ✓" else "", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             TextButton(onClick = { budgetCategory = category }) { Text(if (limit > 0) money.format(limit / 100.0) else "Set budget") }
                         }
                         Text(
@@ -2366,7 +2381,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
     if(confirmRecovery){
         AlertDialog(onDismissRequest={confirmRecovery=false},title={Text("Replace data from device recovery?")},text={Text("All current app data will be replaced by the recorded recovery copy. A protected pre-restore recovery is saved first.")},confirmButton={TextButton(onClick={
-            confirmRecovery=false;scope.launch{runCatching{BackupStore.restoreDeviceRecovery(context,dao)}.onSuccess{
+            confirmRecovery=false;scope.launch{runCatching{BackupStore.restoreDeviceRecovery(context,dao,usePreRestore)}.onSuccess{
                 monthlyBudgetMinor=settingsPrefs.getLong("monthly_budget_minor",250000L);usdToCadText=settingsPrefs.getString("usd_to_cad_rate","").orEmpty();inrToCadText=settingsPrefs.getString("inr_to_cad_rate","").orEmpty();dialogMessage=it
             }.onFailure{dialogMessage=it.message}}
         }){Text("Restore")}},dismissButton={TextButton(onClick={confirmRecovery=false}){Text("Cancel")}})

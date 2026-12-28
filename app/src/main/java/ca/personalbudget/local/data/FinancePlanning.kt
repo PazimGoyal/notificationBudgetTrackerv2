@@ -11,7 +11,7 @@ data class MonthlyPlan(@PrimaryKey val month: String, val householdLimit: Long, 
                        val cardLimit: Long, val nextPayday: String, val rollover: Boolean)
 
 @Entity(tableName = "monthly_category_limits", primaryKeys = ["month", "category"])
-data class MonthlyCategoryLimit(val month: String, val category: String, val amount: Long)
+data class MonthlyCategoryLimit(val month: String, val category: String, val amount: Long, val fixed: Boolean = false)
 
 @Entity(tableName = "planned_bills")
 data class PlannedBill(@PrimaryKey val id: String, val name: String, val merchant: String,

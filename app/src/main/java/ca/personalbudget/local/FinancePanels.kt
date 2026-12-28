@@ -95,6 +95,12 @@ internal fun PlanningBudgetCard(vm: BudgetViewModel, data: BudgetData, month: Ye
         Detail("Expected income",plan?.incomeTarget?.takeIf{it>0}?.let(::cad) ?: "Not set")
         Detail("Actual income",cad(summary.income))
         Detail("Expenses",cad(summary.expenses))
+        val fixedCategories=data.planning.limits.filter{it.month==month.toString()&&it.fixed}.map{it.category}.toSet()
+        if(fixedCategories.isNotEmpty()){
+            val fixedSpend=summary.categories.filterKeys{it in fixedCategories}.values.sum()
+            Detail("Fixed category expenses",cad(fixedSpend))
+            Detail("Other / flexible expenses",cad(summary.expenses-fixedSpend))
+        }
         Detail("Net savings",cad(summary.savings),summary.savings<0)
         if(summary.unconverted>0)Text("${summary.unconverted} foreign-currency rows excluded until rates are set.",color=amber,fontSize=11.sp)
         if (summary.income>0) Detail("Savings rate","%.1f%%".format(java.util.Locale.CANADA,summary.savings.toDouble()/summary.income*100))
@@ -152,11 +158,13 @@ internal fun PlanningBudgetCard(vm: BudgetViewModel, data: BudgetData, month: Ye
 @Composable
 internal fun CategoryMonthEditor(vm: BudgetViewModel, month: YearMonth, category: Category, current: MonthlyCategoryLimit?, close: ()->Unit) {
     var amount by remember { mutableStateOf(minorText(current?.amount ?: category.monthlyBudgetMinor)) }
+    var fixed by remember{mutableStateOf(current?.fixed?:false)}
     val parsed=Money.parse(amount)
     FinanceDialog("${category.name} · $month",close,{
-        vm.savePlanning { vm.planningDao.saveMonthlyCategoryLimit(MonthlyCategoryLimit(month.toString(),category.name,parsed!!)) };close()
+        vm.savePlanning { vm.planningDao.saveMonthlyCategoryLimit(MonthlyCategoryLimit(month.toString(),category.name,parsed!!,fixed)) };close()
     },parsed!=null&&parsed>=0) {
         Field("Limit for this month (CAD)",amount){amount=it}
+        Row{Checkbox(fixed,{fixed=it});Text("Fixed / essential category",Modifier.padding(top=12.dp))}
         Text("Default category limit: "+cad(category.monthlyBudgetMinor),color=muted)
         TextButton(onClick={vm.savePlanning{vm.planningDao.deleteLimit(month.toString(),category.name)};close()}){Text("Use default category limit")}
         TextButton(enabled=parsed!=null&&parsed>=0,onClick={vm.savePlanning{vm.dao.updateCategoryBudget(category.name,parsed!!)};close()}){Text("Save as default for all unplanned months")}

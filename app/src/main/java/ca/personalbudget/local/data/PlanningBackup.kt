@@ -9,7 +9,7 @@ object PlanningBackup {
     private fun row(vararg fields: Pair<String,Any?>) = JSONObject().apply { fields.forEach { (k,v) -> put(k,v ?: JSONObject.NULL) } }
     suspend fun encode(dao: PlanningDao): JSONObject = JSONObject().apply {
         put("Plans",JSONArray().apply { dao.allPlans().forEach { put(row("month" to it.month,"householdLimit" to it.householdLimit,"incomeTarget" to it.incomeTarget,"cardLimit" to it.cardLimit,"nextPayday" to it.nextPayday,"rollover" to it.rollover)) } })
-        put("Limits",JSONArray().apply { dao.allLimits().forEach { put(row("month" to it.month,"category" to it.category,"amount" to it.amount)) } })
+        put("Limits",JSONArray().apply { dao.allLimits().forEach { put(row("month" to it.month,"category" to it.category,"amount" to it.amount,"fixed" to it.fixed)) } })
         put("Bills",JSONArray().apply { dao.allBills().forEach { put(row("id" to it.id,"name" to it.name,"merchant" to it.merchant,"amount" to it.amount,"currency" to it.currency,"firstDue" to it.firstDue,"cadence" to it.cadence,"accountId" to it.accountId,"lastPaidDue" to it.lastPaidDue)) } })
         put("Goals",JSONArray().apply { dao.allGoals().forEach { put(row("id" to it.id,"name" to it.name,"target" to it.target,"targetDay" to it.targetDay,"saved" to it.saved,"accountId" to it.accountId)) } })
         put("Worth",JSONArray().apply { dao.allWorth().forEach { put(row("day" to it.day,"assets" to it.assets,"liabilities" to it.liabilities,"investments" to it.investments)) } })
@@ -29,7 +29,7 @@ object PlanningBackup {
         }
         return PlanningData(
             plans = read("Plans") { x -> MonthlyPlan(x.getString("month"),x.getLong("householdLimit"),x.getLong("incomeTarget"),x.getLong("cardLimit"),x.getString("nextPayday"),x.getBoolean("rollover")) },
-            limits = read("Limits") { x -> MonthlyCategoryLimit(x.getString("month"),x.getString("category"),x.getLong("amount")) },
+            limits = read("Limits") { x -> MonthlyCategoryLimit(x.getString("month"),x.getString("category"),x.getLong("amount"),x.optBoolean("fixed",false)) },
             bills = read("Bills") { x -> PlannedBill(x.getString("id"),x.getString("name"),x.getString("merchant"),x.getLong("amount"),x.getString("currency"),x.getString("firstDue"),x.getString("cadence"),if(x.isNull("accountId")) null else x.getString("accountId"),x.getString("lastPaidDue")) },
             goals = read("Goals") { x -> SavingsGoal(x.getString("id"),x.getString("name"),x.getLong("target"),x.getString("targetDay"),x.getLong("saved"),if(x.isNull("accountId")) null else x.getString("accountId")) },
             worth = read("Worth") { x -> WorthSnapshot(x.getString("day"),x.getLong("assets"),x.getLong("liabilities"),x.getLong("investments")) },

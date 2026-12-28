@@ -54,6 +54,7 @@ object AccountVault {
             init(builder.build());generateKey()
         }
     }
+    @Synchronized fun prepare() { key(true) }
     private fun aad(id:String)=("$FORMAT:"+id).toByteArray(Charsets.UTF_8)
     @Synchronized fun read(context:Context,id:String):Map<String,String> {
         val f=file(context,id)

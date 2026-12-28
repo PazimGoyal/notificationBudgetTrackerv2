@@ -38,6 +38,7 @@ class AccountVaultActivity : ComponentActivity() {
     private val values=mutableStateMapOf<String,String>()
     private var authenticationPending by mutableStateOf(false)
     private var visible=false
+    private var accountVerified by mutableStateOf(false)
     private val auth=registerForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
         authenticationPending=false
         if(result.resultCode==Activity.RESULT_OK)openVault() else {lock();error="Device authentication was cancelled."}
@@ -49,7 +50,7 @@ class AccountVaultActivity : ComponentActivity() {
         lifecycleScope.launch {
             val account=accountId?.let{BudgetDatabase.get(this@AccountVaultActivity).transactions().accountById(it)}
             if(account==null){finish();return@launch}
-            name=account.name
+            name=account.name;accountVerified=true
         }
         setContent { MaterialTheme(colorScheme=darkColorScheme(primary=Color(0xFF5EEAD4),background=Color(0xFF0A0B0D),surface=Color(0xFF14161A))) { VaultScreen() } }
     }
@@ -62,7 +63,13 @@ class AccountVaultActivity : ComponentActivity() {
         if(manager?.isDeviceSecure!=true){error="Set a secure device screen lock before creating a vault.";return}
         val intent=manager.createConfirmDeviceCredentialIntent("Unlock account vault","Authenticate with your device screen lock")
         if(intent==null){error="Device credential authentication is unavailable.";return}
-        error=null;authenticationPending=true;auth.launch(intent)
+        error=null;loading=true
+        lifecycleScope.launch {
+            val ready=runCatching{withContext(Dispatchers.IO){AccountVault.prepare()}}
+            loading=false
+            ready.onSuccess{if(visible){authenticationPending=true;auth.launch(intent)}}
+                .onFailure{error="Unable to create or access the secure device key. Check your device screen lock."}
+        }
     }
     private fun openVault(){
         val id=accountId?:return
@@ -91,14 +98,14 @@ class AccountVaultActivity : ComponentActivity() {
         var erase by remember(session){mutableStateOf(false)}
         LaunchedEffect(unlocked,session){if(unlocked){delay(240_000);lock();error="Vault locked after four minutes."}}
         Surface(Modifier.fillMaxSize(),color=Color(0xFF0A0B0D)){
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 TextButton(onClick={finish()}){Text("← Back")}
                 Text("Account details",style=MaterialTheme.typography.headlineSmall,color=Color(0xFFF2F4F3))
                 Text(name,color=Color(0xFF5EEAD4),style=MaterialTheme.typography.titleMedium)
                 Text("Private device vault · encrypted with a screen-lock-protected key · excluded from normal backups.",color=Color(0xFF92979D))
                 error?.let{Text(it,color=Color(0xFFFFD18A))}
                 if(!unlocked){
-                    Button(enabled=!loading&&!authenticationPending,onClick={authenticate()},modifier=Modifier.fillMaxWidth()){Text(if(loading)"Unlocking…" else "Authenticate to open vault")}
+                    Button(enabled=accountVerified&&!loading&&!authenticationPending,onClick={authenticate()},modifier=Modifier.fillMaxWidth()){Text(if(loading)"Unlocking…" else "Authenticate to open vault")}
                     Text("Vault details cannot be recovered after uninstall, device replacement or key invalidation. Prefer your password manager for bank PINs and passwords.",color=Color(0xFF92979D))
                 }else{
                     Row{Checkbox(revealed,{revealed=it});Text("Reveal sensitive fields",Modifier.padding(top=12.dp))}

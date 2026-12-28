@@ -54,8 +54,8 @@ object BackupStore {
         if(force || !target.exists() || System.currentTimeMillis()-target.lastModified()>=86_400_000L)
             DeviceBackup.write(target,DeviceBackup.encrypt(payload(context,dao).toString()))
     }
-    suspend fun restoreDeviceRecovery(context:Context,dao:TransactionDao):String = withContext(Dispatchers.IO) {
-        val raw=android.util.AtomicFile(DeviceBackup.file(context)).readFully().toString(Charsets.UTF_8)
+    suspend fun restoreDeviceRecovery(context:Context,dao:TransactionDao,preRestore:Boolean=false):String = withContext(Dispatchers.IO) {
+        val raw=android.util.AtomicFile(if(preRestore) java.io.File(context.noBackupFilesDir,"pre-restore-recovery.enc") else DeviceBackup.file(context)).readFully().toString(Charsets.UTF_8)
         restorePayload(context,dao,DeviceBackup.decrypt(raw))
     }
     suspend fun restore(context:Context, uri:Uri, dao:TransactionDao, password: CharArray = charArrayOf()):String = withContext(Dispatchers.IO) {
