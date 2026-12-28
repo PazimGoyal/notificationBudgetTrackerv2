@@ -1,6 +1,11 @@
 package ca.personalbudget.local
 
 import androidx.compose.foundation.layout.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -285,6 +290,20 @@ internal fun TransactionDetailsDialog(vm:BudgetViewModel,tx:Transaction,data:Bud
     val note=data.planning.notes.firstOrNull{it.transactionId==tx.id}
     val link=data.planning.refunds.firstOrNull{it.refundId==tx.id}
     var tags by remember {mutableStateOf(note?.tags.orEmpty())}; var text by remember {mutableStateOf(note?.note.orEmpty())}
+    val context=LocalContext.current
+    var receiptUri by remember{mutableStateOf(note?.receiptUri.orEmpty())}
+    var receiptName by remember{mutableStateOf(note?.receiptName.orEmpty())}
+    var receiptError by remember{mutableStateOf("")}
+    var edits by remember{mutableStateOf<List<ManualEdit>>(emptyList())}
+    LaunchedEffect(tx.id){edits=vm.dao.manualEdits(tx.id)}
+    val receiptPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)runCatching{
+            require(uri.scheme=="content"){"Select a document from Android's file picker."}
+            context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            receiptName=context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{cursor->if(cursor.moveToFirst())cursor.getString(0)else null}?:"Receipt"
+            receiptUri=uri.toString()
+        }.onFailure{receiptError="Could not retain access to this receipt."}
+    }
     var mode by remember {mutableStateOf(if(prior.isEmpty())"NONE" else "SPLIT")}
     val parts=remember {mutableStateListOf<Pair<String,String>>().apply{addAll(prior.map{it.category to minorText(it.amount)})}}
     val cat=data.categories.map{it.name}.filter{it !in setOf("Income","Transfers")}
@@ -311,13 +330,33 @@ internal fun TransactionDetailsDialog(vm:BudgetViewModel,tx:Transaction,data:Bud
                 }
             } else vm.planningDao.deleteRefundLink(tx.id)
             vm.planningDao.clearTransactionSplits(tx.id);vm.planningDao.restoreSplits(allocations)
-            if(tags.isBlank()&&text.isBlank())vm.planningDao.deleteTransactionNote(tx.id)
-            else vm.planningDao.saveTransactionNote(TransactionNote(tx.id,tags.split(",").map{it.trim()}.filter{it.isNotBlank()}.distinct().joinToString(", "),text.trim()))
+            if(tags.isBlank()&&text.isBlank()&&receiptUri.isBlank())vm.planningDao.deleteTransactionNote(tx.id)
+            else vm.planningDao.saveTransactionNote(TransactionNote(tx.id,tags.split(",").map{it.trim()}.filter{it.isNotBlank()}.distinct().joinToString(", "),text.trim(),receiptUri,receiptName))
         };close()
     },splitOk&&(tx.kind!="REFUND"||refund.isBlank()||refundCandidates.any{it.id.toString()==refund})) {
         Text(tx.merchant,fontWeight=FontWeight.SemiBold);Detail("Original amount",moneyForCurrency(tx.amountMinor,tx.currency))
         Field("Tags (comma-separated)",tags){tags=it}
         OutlinedTextField(text,{text=it},label={Text("Notes")},modifier=Modifier.fillMaxWidth(),maxLines=4)
+        if(receiptUri.isNotBlank()){
+            Text(receiptName,color=mint)
+            TextButton(onClick={runCatching{
+                val uri=Uri.parse(receiptUri);require(uri.scheme=="content")
+                context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,context.contentResolver.getType(uri)?:"application/octet-stream").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }.onFailure{receiptError="Receipt file unavailable; attach again."}}){Text("Open receipt")}
+            TextButton(onClick={receiptUri="";receiptName=""}){Text("Remove receipt link")}
+        }
+        TextButton(onClick={receiptPicker.launch(arrayOf("image/*","application/pdf"))}){Text("Attach receipt file")}
+        Text("The original receipt stays in its chosen folder. Backups preserve the reference, not the file.",fontSize=11.sp,color=muted)
+        if(receiptError.isNotBlank())Text(receiptError,color=amber,fontSize=11.sp)
+        if(edits.isNotEmpty()){
+            HorizontalDivider();Text("Manual edit history")
+            edits.take(10).forEach{edit->
+                Text(StatementDates.localDay(edit.changedAt).toString()+" · Previously "+edit.oldMerchant+" · "+moneyForCurrency(edit.oldAmount,edit.oldCurrency)+" · "+edit.oldCategory,fontSize=11.sp)
+                if(edit.undoneAt==null&&tx.transferGroupId==null&&ImportAudit.transaction(tx)==edit.afterSignature)
+                    TextButton(onClick={vm.savePlanning{vm.dao.undoManualEdit(edit.id)};close()}){Text("Undo this edit")}
+                else if(edit.undoneAt!=null)Text("Undone",color=muted,fontSize=10.sp)
+            }
+        }
         if(eligible||prior.isNotEmpty()){
             Choice("Category allocation",mode,listOf("NONE" to "One category","SPLIT" to "Split categories")){mode=it;if(it=="SPLIT"&&parts.isEmpty())parts.add(tx.category to minorText(tx.amountMinor))}
             if(mode=="SPLIT"){

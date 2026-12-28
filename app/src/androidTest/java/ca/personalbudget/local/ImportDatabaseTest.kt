@@ -193,4 +193,14 @@ class ImportDatabaseTest {
         PlanningBackup.validate(restored,emptyList())
         assertEquals(planning.allPlans(),restored.plans)
     }
+    @Test fun manualEditUndoRestoresOriginalAndRefusesChangedRow() = runBlocking {
+        CsvManager.importTransactions(db,preview(row),account,mapping)
+        val tx=dao.allTransactions().single()
+        dao.updateTransactionDetails(tx.id,"New name",tx.amountMinor,tx.kind,tx.status,tx.category,tx.direction,tx.occurredAt,tx.accountId,tx.sourceAccount)
+        val edit=dao.manualEdits(tx.id).single()
+        dao.undoManualEdit(edit.id)
+        assertEquals(tx,dao.transactionById(tx.id))
+        assertNotNull(dao.manualEdits(tx.id).single().undoneAt)
+        assertTrue(runCatching{dao.undoManualEdit(edit.id)}.isFailure)
+    }
 }

@@ -15,7 +15,7 @@ object PlanningBackup {
         put("Worth",JSONArray().apply { dao.allWorth().forEach { put(row("day" to it.day,"assets" to it.assets,"liabilities" to it.liabilities,"investments" to it.investments)) } })
         put("Checks",JSONArray().apply { dao.allChecks().forEach { put(row("accountId" to it.accountId,"checkedAt" to it.checkedAt,"bankBalance" to it.bankBalance,"appBalance" to it.appBalance,"currency" to it.currency)) } })
         put("Splits",JSONArray().apply { dao.allSplits().forEach { put(row("id" to it.id,"transactionId" to it.transactionId,"category" to it.category,"amount" to it.amount,"currency" to it.currency,"kind" to it.kind)) } })
-        put("Notes",JSONArray().apply { dao.allNotes().forEach { put(row("transactionId" to it.transactionId,"tags" to it.tags,"note" to it.note)) } })
+        put("Notes",JSONArray().apply { dao.allNotes().forEach { put(row("transactionId" to it.transactionId,"tags" to it.tags,"note" to it.note,"receiptUri" to it.receiptUri,"receiptName" to it.receiptName)) } })
         put("Refunds",JSONArray().apply { dao.allRefunds().forEach { put(row("refundId" to it.refundId,"purchaseId" to it.purchaseId)) } })
         put("Events",JSONArray().apply { dao.allEvents().forEach { put(row("id" to it.id,"holdingId" to it.holdingId,"name" to it.name,"day" to it.day,"kind" to it.kind,"currency" to it.currency,"amount" to it.amount,"notes" to it.notes)) } })
         put("Maturities",JSONArray().apply { dao.allMaturities().forEach { put(row("holdingId" to it.holdingId,"maturityDay" to it.maturityDay)) } })
@@ -35,7 +35,7 @@ object PlanningBackup {
             worth = read("Worth") { x -> WorthSnapshot(x.getString("day"),x.getLong("assets"),x.getLong("liabilities"),x.getLong("investments")) },
             checks = read("Checks") { x -> AccountCheck(x.getString("accountId"),x.getLong("checkedAt"),x.getLong("bankBalance"),x.getLong("appBalance"),x.getString("currency")) },
             splits = read("Splits") { x -> TransactionSplit(x.getString("id"),x.getLong("transactionId"),x.getString("category"),x.getLong("amount"),x.getString("currency"),x.getString("kind")) },
-            notes = read("Notes") { x -> TransactionNote(x.getLong("transactionId"),x.getString("tags"),x.getString("note")) },
+            notes = read("Notes") { x -> TransactionNote(x.getLong("transactionId"),x.getString("tags"),x.getString("note"),x.optString("receiptUri",""),x.optString("receiptName","")) },
             refunds = read("Refunds") { x -> RefundLink(x.getLong("refundId"),x.getLong("purchaseId")) },
             events = read("Events") { x -> InvestmentEvent(x.getString("id"),x.getString("holdingId"),x.getString("name"),x.getString("day"),x.getString("kind"),x.getString("currency"),x.getLong("amount"),x.getString("notes")) },
             maturities = read("Maturities") { x -> HoldingMaturity(x.getString("holdingId"),x.getString("maturityDay")) },

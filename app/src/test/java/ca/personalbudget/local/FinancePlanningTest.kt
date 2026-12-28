@@ -58,4 +58,12 @@ class FinancePlanningTest {
         assertFalse(FinancePlanning.refundEligible(refund.copy(amountMinor=26000),purchase))
         assertFalse(FinancePlanning.refundEligible(refund.copy(direction="OUTFLOW"),purchase))
     }
+    @Test fun plainLanguageSearchUsesExplicitFilters() {
+        val q=FinanceSearch.interpret("Show me Costco over 100 last month",LocalDate.parse("2026-12-28"))
+        assertEquals("Costco",q.merchant)
+        assertEquals("100.01",q.minimum)
+        assertEquals("2026-11-01",q.from);assertEquals("2026-11-30",q.to)
+        assertEquals(1234L,HoldingPrices.total("1.2345","10.00"))
+        assertNull(HoldingPrices.total("-1","10"))
+    }
 }

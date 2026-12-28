@@ -38,7 +38,7 @@ data class TransactionSplit(@PrimaryKey val id: String, val transactionId: Long,
 
 @Entity(tableName = "transaction_notes",
     foreignKeys = [ForeignKey(entity = Transaction::class, parentColumns = ["id"], childColumns = ["transactionId"], onDelete = ForeignKey.CASCADE)])
-data class TransactionNote(@PrimaryKey val transactionId: Long, val tags: String, val note: String)
+data class TransactionNote(@PrimaryKey val transactionId: Long, val tags: String, val note: String, val receiptUri: String = "", val receiptName: String = "")
 
 @Entity(tableName = "refund_links",
     foreignKeys = [
@@ -58,6 +58,13 @@ data class HoldingMaturity(@PrimaryKey val holdingId: String, val maturityDay: S
 data class SavedSearch(@PrimaryKey val name: String, val query: String, val category: String, val kind: String,
                        val status: String, val account: String, val min: String, val max: String,
                        val fromDay: String, val toDay: String, val order: String)
+
+@Entity(tableName="manual_edit_history",foreignKeys=[ForeignKey(entity=Transaction::class,parentColumns=["id"],childColumns=["transactionId"],onDelete=ForeignKey.CASCADE)],indices=[Index(value=["transactionId"])])
+data class ManualEdit(@PrimaryKey val id:String,val transactionId:Long,val changedAt:Long,
+                      val oldMerchant:String,val oldCategory:String,val oldAmount:Long,val oldCurrency:String,
+                      val oldKind:String,val oldStatus:String,val oldDirection:String,val oldDate:Long,
+                      val oldAccountId:String?,val oldSource:String,val oldConfirmed:Boolean,
+                      val afterSignature:String,val undoneAt:Long?)
 
 data class PlanningData(
     val plans: List<MonthlyPlan> = emptyList(), val limits: List<MonthlyCategoryLimit> = emptyList(),
@@ -97,7 +104,7 @@ object FinancePlanning {
     fun nextUnpaid(bill: PlannedBill, today: LocalDate): LocalDate? {
         val paid = bill.lastPaidDue.takeIf { it.isNotBlank() }?.let(LocalDate::parse)
         val first = LocalDate.parse(bill.firstDue)
-        val from = if (paid != null) paid.plusDays(1) else maxOf(first, today.minusYears(1))
+        val from = if (paid != null) paid.plusDays(1) else first
         return dueDates(bill,today.plusYears(2),from).firstOrNull()
     }
     fun cardRows(rows: List<Transaction>, accounts: List<FinancialAccount>): List<Transaction> {

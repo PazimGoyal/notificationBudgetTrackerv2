@@ -17,6 +17,22 @@ interface TransactionDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveAccount(account: FinancialAccount)
 
+    @Query("UPDATE accounts SET archived=:archived WHERE id=:id")
+    suspend fun setAccountArchived(id:String,archived:Boolean)
+    @Query("SELECT COUNT(*) FROM asset_holdings WHERE accountId=:id")
+    suspend fun holdingCount(id:String):Int
+    @androidx.room.Transaction
+    suspend fun archiveAccount(id:String,archive:Boolean) {
+        val account=requireNotNull(accountById(id))
+        if(archive) {
+            val rows=allTransactions().filter{it.accountId==id}
+            require(AccountLedger.balance(account,rows)==0L && holdingCount(id)==0 && rows.all{it.status=="POSTED"}) {
+                "Close the balance, resolve pending/review entries and move holdings before archiving."
+            }
+        }
+        setAccountArchived(id,archive)
+    }
+
     @Query("SELECT * FROM accounts ORDER BY type, name COLLATE NOCASE")
     fun observeAccounts(): Flow<List<FinancialAccount>>
 
@@ -398,6 +414,32 @@ interface TransactionDao {
     @Query("UPDATE transactions SET currency=:currency WHERE id=:id")
     suspend fun updateCurrency(id: Long, currency: String)
 
+    @Insert(onConflict=OnConflictStrategy.ABORT)
+    suspend fun recordManualEdit(edit:ManualEdit)
+    @Query("SELECT * FROM manual_edit_history WHERE transactionId=:id ORDER BY changedAt DESC")
+    suspend fun manualEdits(id:Long):List<ManualEdit>
+    @Query("SELECT * FROM manual_edit_history ORDER BY changedAt DESC")
+    suspend fun allManualEdits():List<ManualEdit>
+    @Insert(onConflict=OnConflictStrategy.ABORT)
+    suspend fun restoreManualEdits(rows:List<ManualEdit>)
+    @Query("SELECT * FROM manual_edit_history WHERE id=:id")
+    suspend fun manualEdit(id:String):ManualEdit?
+    @Query("UPDATE manual_edit_history SET undoneAt=:at WHERE id=:id")
+    suspend fun markManualEditUndone(id:String,at:Long)
+    @Query("UPDATE transactions SET userConfirmed=:confirmed WHERE id=:id")
+    suspend fun restoreConfirmed(id:Long,confirmed:Boolean)
+    @androidx.room.Transaction
+    suspend fun undoManualEdit(id:String){
+        val edit=requireNotNull(manualEdit(id)){"Edit no longer exists."}
+        val latest=requireNotNull(transactionById(edit.transactionId)){"Transaction removed."}
+        require(edit.undoneAt==null&&latest.transferGroupId==null&&latest.matchedTransactionId==null&&ImportAudit.transaction(latest)==edit.afterSignature){"Cannot undo: transaction changed or was linked after this edit."}
+        require(edit.oldAccountId==null||accountById(edit.oldAccountId)?.currency==edit.oldCurrency){"Previous account is unavailable."}
+        require(findCategory(edit.oldCategory)!=null){"Previous category no longer exists."}
+        updateTransactionFields(latest.id,edit.oldMerchant,edit.oldAmount,edit.oldKind,edit.oldStatus,edit.oldCategory,edit.oldDirection,edit.oldDate,edit.oldAccountId,edit.oldSource)
+        updateCurrency(latest.id,edit.oldCurrency);restoreConfirmed(latest.id,edit.oldConfirmed)
+        markManualEditUndone(id,System.currentTimeMillis())
+    }
+
     @androidx.room.Transaction
     suspend fun updateTransactionDetails(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String, direction: String, occurredAt: Long, accountId: String?, sourceAccount: String, targetAccountId: String? = null) {
         val old = transactionById(id) ?: return
@@ -409,6 +451,11 @@ interface TransactionDao {
             category, direction, occurredAt, accountId, sourceAccount)
         if (accountId != old.accountId) accountId?.let { accountById(it) }?.let { updateCurrency(id, it.currency) }
         if (targetAccountId != null) createMissingCounterpart(id, targetAccountId)
+        val after=transactionById(id)
+        if(after!=null&&after!=old&&old.transferGroupId==null&&old.matchedTransactionId==null&&after.transferGroupId==null&&after.matchedTransactionId==null) {
+            recordManualEdit(ManualEdit(java.util.UUID.randomUUID().toString(),old.id,System.currentTimeMillis(),old.merchant,old.category,
+                old.amountMinor,old.currency,old.kind,old.status,old.direction,old.occurredAt,old.accountId,old.sourceAccount,old.userConfirmed,ImportAudit.transaction(after),null))
+        }
     }
 
     @Query("UPDATE transactions SET category=:category, kind=:kind, status=:status, userConfirmed=1 WHERE id IN (:ids)")
@@ -454,7 +501,7 @@ interface TransactionDao {
         removeTransactions(ids)
     }
 
-    @Query("SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transactionId=:id UNION ALL SELECT 1 FROM transaction_notes WHERE transactionId=:id UNION ALL SELECT 1 FROM refund_links WHERE refundId=:id OR purchaseId=:id)")
+    @Query("SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transactionId=:id UNION ALL SELECT 1 FROM transaction_notes WHERE transactionId=:id UNION ALL SELECT 1 FROM refund_links WHERE refundId=:id OR purchaseId=:id UNION ALL SELECT 1 FROM manual_edit_history WHERE transactionId=:id)")
     suspend fun hasPlanningDetails(id: Long): Boolean
 
     @androidx.room.Transaction

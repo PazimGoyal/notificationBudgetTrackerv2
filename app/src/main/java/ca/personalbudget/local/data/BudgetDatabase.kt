@@ -8,7 +8,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class, TransferDismissal::class, MonthlyPlan::class, MonthlyCategoryLimit::class, PlannedBill::class, SavingsGoal::class, WorthSnapshot::class, AccountCheck::class, TransactionSplit::class, TransactionNote::class, RefundLink::class, InvestmentEvent::class, HoldingMaturity::class, SavedSearch::class],
+    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class, TransferDismissal::class, MonthlyPlan::class, MonthlyCategoryLimit::class, PlannedBill::class, SavingsGoal::class, WorthSnapshot::class, AccountCheck::class, TransactionSplit::class, TransactionNote::class, RefundLink::class, InvestmentEvent::class, HoldingMaturity::class, SavedSearch::class, ManualEdit::class],
     version = 10,
     exportSchema = false
 )
@@ -94,6 +94,7 @@ abstract class BudgetDatabase : RoomDatabase() {
 
         internal val MIGRATION_9_10 = object : Migration(9, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE accounts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("CREATE TABLE IF NOT EXISTS monthly_plans (month TEXT NOT NULL PRIMARY KEY, householdLimit INTEGER NOT NULL, incomeTarget INTEGER NOT NULL, cardLimit INTEGER NOT NULL, nextPayday TEXT NOT NULL, rollover INTEGER NOT NULL)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS monthly_category_limits (month TEXT NOT NULL, category TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(month,category))")
                 db.execSQL("CREATE TABLE IF NOT EXISTS planned_bills (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, merchant TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL, firstDue TEXT NOT NULL, cadence TEXT NOT NULL, accountId TEXT, lastPaidDue TEXT NOT NULL)")
@@ -102,11 +103,13 @@ abstract class BudgetDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS account_checks (accountId TEXT NOT NULL PRIMARY KEY, checkedAt INTEGER NOT NULL, bankBalance INTEGER NOT NULL, appBalance INTEGER NOT NULL, currency TEXT NOT NULL)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS transaction_splits (id TEXT NOT NULL PRIMARY KEY, transactionId INTEGER NOT NULL, category TEXT NOT NULL, amount INTEGER NOT NULL, currency TEXT NOT NULL, kind TEXT NOT NULL, FOREIGN KEY(transactionId) REFERENCES transactions(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_transaction_splits_transactionId ON transaction_splits(transactionId)")
-                db.execSQL("CREATE TABLE IF NOT EXISTS transaction_notes (transactionId INTEGER NOT NULL PRIMARY KEY, tags TEXT NOT NULL, note TEXT NOT NULL, FOREIGN KEY(transactionId) REFERENCES transactions(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS transaction_notes (transactionId INTEGER NOT NULL PRIMARY KEY, tags TEXT NOT NULL, note TEXT NOT NULL, receiptUri TEXT NOT NULL, receiptName TEXT NOT NULL, FOREIGN KEY(transactionId) REFERENCES transactions(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS refund_links (refundId INTEGER NOT NULL PRIMARY KEY, purchaseId INTEGER NOT NULL, FOREIGN KEY(refundId) REFERENCES transactions(id) ON UPDATE NO ACTION ON DELETE CASCADE, FOREIGN KEY(purchaseId) REFERENCES transactions(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_refund_links_purchaseId ON refund_links(purchaseId)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS investment_events (id TEXT NOT NULL PRIMARY KEY, holdingId TEXT NOT NULL, name TEXT NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL, currency TEXT NOT NULL, amount INTEGER NOT NULL, notes TEXT NOT NULL)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS holding_maturities (holdingId TEXT NOT NULL PRIMARY KEY, maturityDay TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS manual_edit_history (id TEXT NOT NULL PRIMARY KEY, transactionId INTEGER NOT NULL, changedAt INTEGER NOT NULL, oldMerchant TEXT NOT NULL, oldCategory TEXT NOT NULL, oldAmount INTEGER NOT NULL, oldCurrency TEXT NOT NULL, oldKind TEXT NOT NULL, oldStatus TEXT NOT NULL, oldDirection TEXT NOT NULL, oldDate INTEGER NOT NULL, oldAccountId TEXT, oldSource TEXT NOT NULL, oldConfirmed INTEGER NOT NULL, afterSignature TEXT NOT NULL, undoneAt INTEGER, FOREIGN KEY(transactionId) REFERENCES transactions(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_manual_edit_history_transactionId ON manual_edit_history(transactionId)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS saved_searches (name TEXT NOT NULL PRIMARY KEY, query TEXT NOT NULL, category TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, account TEXT NOT NULL, min TEXT NOT NULL, max TEXT NOT NULL, fromDay TEXT NOT NULL, toDay TEXT NOT NULL, `order` TEXT NOT NULL)")
             }
         }
