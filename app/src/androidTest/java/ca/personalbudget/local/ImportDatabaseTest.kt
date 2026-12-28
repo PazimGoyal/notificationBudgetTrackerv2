@@ -83,4 +83,13 @@ class ImportDatabaseTest {
         assertEquals(0L, BudgetAnalytics.summarize(rows, null, null).income)
         assertTrue(runCatching { dao.undoCsvBatch(dao.observeImportBatches().first().first().id) }.isFailure)
     }
+
+    @Test fun identicalRowsWithoutBankReferenceRequireDuplicateReview() = runBlocking {
+        val result = CsvManager.importTransactions(db, preview(row, row), account, mapping)
+        assertEquals(2, result.imported)
+        assertEquals(1, result.duplicateReview)
+        assertEquals(1, dao.allTransactions().count { it.status == "DUPLICATE_REVIEW" })
+        assertEquals(2, CsvManager.importTransactions(db, preview(row, row), account, mapping).duplicates)
+        assertEquals(2, dao.allTransactions().size)
+    }
 }

@@ -193,7 +193,10 @@ object CsvManager {
                     val key = "csv:" + ImportReconciler.hash(
                         if (bankId != null) listOf(linkedAccount?.id ?: source, bankId, currency, direction).joinToString("|")
                         else identity + "|" + ordinal)
-                    val result = dao.ingest(tx, key, "CSV", batchIds, if (ordinal == 1) legacyFingerprint else null)
+                    // Without a bank reference, identical rows on one statement cannot be distinguished
+                    // from an accidental doubled CSV line. Keep the extra occurrence out of normal posting.
+                    val candidate = if (bankId == null && ordinal > 1) tx.copy(status = "DUPLICATE_REVIEW") else tx
+                    val result = dao.ingest(candidate, key, "CSV", batchIds, if (ordinal == 1) legacyFingerprint else null)
                     result.id?.let { batchIds.add(it) }
                     when (result.outcome) {
                         IngestOutcome.REPLAY, IngestOutcome.MATCHED -> duplicates++

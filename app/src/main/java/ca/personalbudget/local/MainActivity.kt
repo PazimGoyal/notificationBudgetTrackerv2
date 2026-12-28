@@ -426,7 +426,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         val closingBalance = Money.parse(csvClosingBalanceText)
         val canImport = preview != null && csvDateColumn != null && csvDescriptionColumn != null &&
             (csvAmountColumn != null || csvDebitColumn != null || csvCreditColumn != null) &&
-            invalidRows == 0 && rows.isNotEmpty() &&
+            invalidRows == 0 && rows.isNotEmpty() && (importAccountId == null || selectedImportAccount != null) &&
             (selectedImportAccount?.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0L))
         AlertDialog(
             onDismissRequest = { showImportAccountDialog = false; pendingCsvUri = null; csvPreview = null },

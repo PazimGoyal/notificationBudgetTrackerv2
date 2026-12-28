@@ -225,7 +225,7 @@ interface TransactionDao {
         }
         val category = resolveCategory(incoming.category)
         insertCategory(Category(category))
-        val review = candidates.isNotEmpty()
+        val review = candidates.isNotEmpty() || incoming.status == "DUPLICATE_REVIEW"
         val id = insert(incoming.copy(externalFingerprint = key, category = category,
             status = if (review) "DUPLICATE_REVIEW" else incoming.status))
         addReceipt(ImportReceipt(key, channel, id))
