@@ -178,6 +178,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
     var expanded by remember { mutableStateOf<BudgetGroup?>(null) }
     var editing by remember { mutableStateOf<BudgetGroup?>(null) }
     var assigning by remember { mutableStateOf(false) }
+    var managingGroup by remember { mutableStateOf<BudgetGroup?>(null) }
     val active = if (scope == BudgetScope.HOUSEHOLD) household else card
     val master = if (scope == BudgetScope.HOUSEHOLD) householdLimit else cardLimit
     val groups = BudgetGroups.calculate(active,data.categories,data.planning.groupLimits,month.toString(),scope)
@@ -210,6 +211,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
             TextButton(onClick={expanded=if(expanded==group.group)null else group.group}) {
                 Text(if(expanded==group.group) "Hide categories" else "View categories ("+group.children.size+")")
             }
+            TextButton(onClick={managingGroup=group.group}) { Text("Add / manage categories") }
             if (expanded==group.group) {
                 if (group.children.isEmpty()) Text("No categories assigned.",color=muted,fontSize=11.sp)
                 group.children.toList().sortedByDescending { it.second }.forEach { (name,spent) -> Detail(name,cad(spent)) }
@@ -231,6 +233,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
             }){Text("Clear limit")}
         }
     }
+    managingGroup?.let { group -> GroupCategoryEditor(vm,data.categories,group) { managingGroup=null } }
     if (assigning) {
         val editable = data.categories.filter { BudgetGroups.expenseCategory(it.name) }
         val assignments = remember(editable) { mutableStateMapOf<String,String>().apply { editable.forEach { put(it.name,it.budgetGroup) } } }
@@ -247,6 +250,67 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
             editable.forEach { category ->
                 Choice(category.name,assignments[category.name].orEmpty(),
                     listOf("" to ("Automatic: "+BudgetGroups.automatic(category.name).label))+BudgetGroup.entries.map { it.name to it.label }) { assignments[category.name]=it }
+            }
+        }
+    }
+}
+
+/** One category has one effective group. Reassignment never edits transaction amounts or labels. */
+@Composable
+private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>, group: BudgetGroup, close: ()->Unit) {
+    val eligible=categories.filter { BudgetGroups.expenseCategory(it.name) }.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }
+    val members=eligible.filter { BudgetGroups.groupOf(it.name,categories)==group }
+    val others=eligible.filterNot { it in members }
+    var search by remember(group) { mutableStateOf("") }
+    var newName by remember(group) { mutableStateOf("") }
+    val selected=remember(group) { mutableStateMapOf<String,Boolean>() }
+    val moves=remember(group) { mutableStateMapOf<String,String>() }
+    val cleaned=newName.trim()
+    val nameError=if(cleaned.isBlank()) null else BudgetGroups.newCategoryError(cleaned,categories)
+    FinanceDialog("Categories · "+group.label,close,{
+        vm.savePlanning {
+            // Reject a stale selection rather than creating or overwriting an unintended category.
+            selected.filterValues { it }.keys.forEach { name ->
+                val actual=requireNotNull(vm.dao.findCategory(name)) { "Category changed. Reopen the editor." }
+                require(BudgetGroups.expenseCategory(actual.name))
+                vm.dao.updateCategoryGroup(actual.name,group.name)
+            }
+            moves.forEach { (name,id) ->
+                val actual=requireNotNull(vm.dao.findCategory(name)) { "Category changed. Reopen the editor." }
+                require(BudgetGroups.expenseCategory(actual.name)&&BudgetGroups.validAssignment(id))
+                vm.dao.updateCategoryGroup(actual.name,id)
+            }
+            if(cleaned.isNotEmpty()) {
+                require(BudgetGroups.newCategoryError(cleaned,vm.dao.allCategories())==null) { "Category already exists or is reserved." }
+                require(vm.dao.resolveCategory(cleaned)==cleaned) { "This name was previously renamed or merged. Choose the existing category instead." }
+                vm.dao.insertCategory(Category(name=cleaned,budgetGroup=group.name))
+            }
+        }; close()
+    },nameError==null&&(cleaned.isNotEmpty()||selected.values.any { it }||moves.isNotEmpty())) {
+        Text("Changes apply to both budget views and all months. Moving a category does not change any transaction.",color=muted,fontSize=12.sp)
+        Text("Create a category",fontWeight=FontWeight.SemiBold)
+        OutlinedTextField(newName,{newName=it},label={Text("New category name")},singleLine=true,modifier=Modifier.fillMaxWidth(),isError=nameError!=null)
+        nameError?.let { Text(it,color=amber,fontSize=11.sp) }
+        Text("Add existing categories",fontWeight=FontWeight.SemiBold)
+        Field("Search categories",search){search=it}
+        val visible=others.filter { it.name.contains(search.trim(),true) }
+        if(visible.isEmpty()) Text("No other matching expense categories.",color=muted,fontSize=11.sp)
+        visible.forEach { cat ->
+            Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                Checkbox(checked=selected[cat.name]==true,onCheckedChange={selected[cat.name]=it})
+                Column(Modifier.weight(1f)) {
+                    Text(cat.name,fontSize=13.sp)
+                    Text("Currently in "+BudgetGroups.groupOf(cat.name,categories).label,color=muted,fontSize=11.sp)
+                }
+            }
+        }
+        HorizontalDivider()
+        Text("Current categories",fontWeight=FontWeight.SemiBold)
+        if(members.isEmpty())Text("No categories assigned yet.",color=muted,fontSize=11.sp)
+        members.filter { it.name.contains(search.trim(),true) }.forEach { cat ->
+            Choice(cat.name,moves[cat.name]?:cat.budgetGroup,
+                listOf("" to ("Automatic: "+BudgetGroups.automatic(cat.name).label))+BudgetGroup.entries.map { it.name to it.label }) {
+                if(it==cat.budgetGroup)moves.remove(cat.name) else moves[cat.name]=it
             }
         }
     }

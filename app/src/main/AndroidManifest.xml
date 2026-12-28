@@ -13,9 +13,20 @@
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/bank_screen_reader_config"/>
         </service>
-        <receiver android:name=".widget.BudgetWidgetProvider" android:exported="true">
+        <activity android:name=".widget.WidgetConfigActivity" android:exported="true" android:label="Choose finance widget">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/></intent-filter>
+        </activity>
+        <receiver android:name=".widget.BudgetWidgetProvider" android:exported="false" android:label="Budget overview">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/budget_widget_info"/>
+        </receiver>
+        <receiver android:name=".widget.FinanceMetricWidgetProvider" android:exported="false" android:label="Finance metric">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/finance_metric_widget_info"/>
+        </receiver>
+        <receiver android:name=".widget.FinanceChartWidgetProvider" android:exported="false" android:label="Finance chart">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/finance_chart_widget_info"/>
         </receiver>
     </application>
 </manifest>

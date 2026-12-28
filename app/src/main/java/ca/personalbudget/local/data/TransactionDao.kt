@@ -224,6 +224,9 @@ interface TransactionDao {
     @Query("SELECT * FROM asset_holdings ORDER BY assetType, name COLLATE NOCASE")
     fun observeHoldings(): Flow<List<AssetHolding>>
 
+    @Query("SELECT * FROM asset_holdings ORDER BY assetType, name COLLATE NOCASE")
+    suspend fun allHoldings(): List<AssetHolding>
+
     @Query("DELETE FROM asset_holdings WHERE id=:id")
     suspend fun deleteHolding(id: String)
 
@@ -238,6 +241,9 @@ interface TransactionDao {
 
     @Query("SELECT * FROM categories ORDER BY name COLLATE NOCASE")
     fun observeCategories(): Flow<List<Category>>
+
+    @Query("SELECT * FROM categories ORDER BY name COLLATE NOCASE")
+    suspend fun allCategories(): List<Category>
 
     @Query("UPDATE categories SET monthlyBudgetMinor = :budgetMinor WHERE name = :name")
     suspend fun updateCategoryBudget(name: String, budgetMinor: Long)

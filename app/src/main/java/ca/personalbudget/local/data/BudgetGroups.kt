@@ -47,6 +47,15 @@ object BudgetGroups {
     fun validAssignment(id: String): Boolean = id.isEmpty() || BudgetGroup.entries.any { it.name == id }
     fun expenseCategory(name: String) = normalize(name) !in setOf("income", "transfers")
 
+    /** Validate new names before inserting; aliases are checked against the database at save time. */
+    fun newCategoryError(name: String, categories: List<Category>): String? = when {
+        name.trim().isEmpty() -> "Enter a category name."
+        name.trim().length > 80 -> "Use 80 characters or fewer."
+        !expenseCategory(name) -> "Income and Transfers are not expense categories."
+        categories.any { normalize(it.name)==normalize(name) } -> "Already exists. Select the existing category instead."
+        else -> null
+    }
+
     /** Aggregate the already-reconciled net expense allocations, never the raw account movements. */
     fun calculate(summary: MonthlySummary, categories: List<Category>, limits: List<MonthlyGroupLimit>,
                   month: String, scope: BudgetScope): List<GroupBudget> {
