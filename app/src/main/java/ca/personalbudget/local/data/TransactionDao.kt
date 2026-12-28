@@ -130,6 +130,39 @@ interface TransactionDao {
         if (duplicateIds.isNotEmpty()) deleteTransactions(duplicateIds)
     }
 
+    @Query("SELECT * FROM categories WHERE name=:name LIMIT 1")
+    suspend fun findCategory(name: String): Category?
+
+    @Query("UPDATE transactions SET category=:target WHERE category=:source")
+    suspend fun reassignTransactionsForCategory(source: String, target: String)
+
+    @Query("UPDATE merchant_rules SET category=:target WHERE category=:source")
+    suspend fun reassignMerchantRulesForCategory(source: String, target: String)
+
+    @Query("DELETE FROM categories WHERE name=:name")
+    suspend fun deleteCategory(name: String)
+
+    @androidx.room.Transaction
+    suspend fun moveAndDeleteCategories(sourceNames: List<String>, targetName: String) {
+        insertCategory(Category(targetName))
+        sourceNames.distinct().filterNot { it.equals(targetName, ignoreCase = true) }.forEach { source ->
+            reassignTransactionsForCategory(source, targetName)
+            reassignMerchantRulesForCategory(source, targetName)
+            deleteCategory(source)
+        }
+    }
+
+    @androidx.room.Transaction
+    suspend fun renameCategory(sourceName: String, newName: String) {
+        val source = findCategory(sourceName) ?: return
+        val cleaned = newName.trim()
+        if (cleaned.isBlank() || cleaned.equals(sourceName, ignoreCase = true)) return
+        insertCategory(Category(cleaned, source.monthlyBudgetMinor))
+        reassignTransactionsForCategory(sourceName, cleaned)
+        reassignMerchantRulesForCategory(sourceName, cleaned)
+        deleteCategory(sourceName)
+    }
+
     @Query("DELETE FROM transactions WHERE id=:id")
     suspend fun deleteTransaction(id: Long)
     @Query("DELETE FROM transactions") suspend fun clearTransactions()
