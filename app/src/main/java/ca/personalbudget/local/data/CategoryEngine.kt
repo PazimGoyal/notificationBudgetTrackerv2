@@ -6,14 +6,14 @@ object CategoryEngine {
     val defaults = listOf("Bills", "Groceries", "Shopping", "Eating Out", "Fuel", "Transport", "Entertainment", "Health", "Bank fees / interest", "Transfers", "Income", "Other")
 
     private val rules = linkedMapOf(
-        "Groceries" to listOf("WALMART", "WAL-MART", "FOODASIA", "COSTCO", "MAXI", "METRO", "SHOPPERS DRUG MART", "FOOD BASICS", "NO FRILLS", "LOBLAWS", "FRESHCO", "SOBEYS"),
-        "Fuel" to listOf("SHELL", "ULTRAMAR", "PETRO-CANADA", "PETROCANADA", "ESSO", "GAS+", "COSTCO GAS", "COUCHE-TARD"),
-        "Bills" to listOf("FIDO", "INSURANCE", "ROGERS", "AVIVA", "ENBRIDGE", "ALECTRA", "ENERCARE", "BELL", "TELUS", "HYDRO"),
-        "Eating Out" to listOf("TIM HORTONS", "TIMHORTONS", "MCDONALD", "UBEREATS", "UBER EATS", "RESTAURANT", "SUBWAY", "CHATIME", "PIZZA", "KINTON", "BOUSTAN", "ONROUTE"),
-        "Shopping" to listOf("AMAZON", "WINNERS", "MARSHALLS", "HOMESENSE", "IKEA", "CANADIAN TIRE", "DOLLARAMA", "BEST BUY", "HOME DEPOT"),
-        "Transport" to listOf("UBER", "LYFT", "PRESTO", "GO TRANSIT", "TTC", "PARKING"),
-        "Health" to listOf("PHARMACY", "DENTAL", "DENTIST", "CLINIC", "HOSPITAL"),
-        "Entertainment" to listOf("NETFLIX", "SPOTIFY", "CINEPLEX", "DISNEY", "YOUTUBE", "PRIME VIDEO")
+        "Groceries" to listOf("WALMART", "WAL-MART", "FOODASIA", "COSTCO", "MAXI", "METRO", "FOOD BASICS", "NO FRILLS", "LOBLAWS", "FRESHCO", "SOBEYS", "FORTINOS", "LONGOS", "LONGO S", "REAL CANADIAN SUPERSTORE", "T AND T", "NATIONS FRESH FOODS", "FARM BOY"),
+        "Fuel" to listOf("SHELL", "ULTRAMAR", "PETRO-CANADA", "PETROCANADA", "ESSO", "GAS+", "COSTCO GAS", "COSTCO GASOLINE", "COSTCO FUEL", "COUCHE-TARD", "PIONEER GAS", "CANADIAN TIRE GAS"),
+        "Bills" to listOf("FIDO", "INSURANCE", "ROGERS", "AVIVA", "ENBRIDGE", "ALECTRA", "ENERCARE", "BELL", "TELUS", "HYDRO", "PEEL WATER", "KOO DOO", "KOODO", "VIRGIN PLUS", "FREEDOM MOBILE", "PROPERTY TAX"),
+        "Eating Out" to listOf("TIM HORTONS", "TIMHORTONS", "MCDONALD", "MCDONALDS", "MCDONALD S", "UBEREATS", "UBER EATS", "RESTAURANT", "SUBWAY", "CHATIME", "PIZZA", "KINTON", "BOUSTAN", "ONROUTE", "TACO BELL", "DOORDASH", "SKIPTHEDISHES", "STARBUCKS", "A W", "POPEYES"),
+        "Shopping" to listOf("AMAZON", "WINNERS", "MARSHALLS", "HOMESENSE", "IKEA", "CANADIAN TIRE", "DOLLARAMA", "BEST BUY", "HOME DEPOT", "RONA", "WALMART ONLINE", "TEMU", "SHEIN", "APPLE STORE"),
+        "Transport" to listOf("UBER", "LYFT", "PRESTO", "GO TRANSIT", "TTC", "PARKING", "BRAMPTON TRANSIT", "MIWAY", "407 ETR", "METROLINX"),
+        "Health" to listOf("PHARMACY", "DENTAL", "DENTIST", "CLINIC", "HOSPITAL", "SHOPPERS DRUG MART", "REXALL", "LIFELABS"),
+        "Entertainment" to listOf("NETFLIX", "SPOTIFY", "CINEPLEX", "DISNEY", "YOUTUBE", "PRIME VIDEO", "AMAZON PRIME VIDEO", "APPLE MUSIC", "DISNEY PLUS")
     )
 
     /** Strip only anchored, known account labels; keep the original description in rawText. */
@@ -31,16 +31,19 @@ object CategoryEngine {
 
     fun categorize(text: String, merchantRules: List<MerchantRule> = emptyList()): String {
         val normalized = normalize(text)
-        merchantRules.firstOrNull { rule ->
+        merchantRules.sortedByDescending { normalize(it.keyword).length }.firstOrNull { rule ->
             val keyword = normalize(rule.keyword)
             keyword.isNotBlank() && normalized.contains(keyword)
         }?.let { return it.category }
-        if (normalized.contains("COSTCO GAS")) return "Fuel"
-        rules.forEach { (category, keywords) ->
-            if (keywords.any { normalized.contains(normalize(it)) }) return category
-        }
-        if (listOf("PAYROLL", "DEPOSIT", "SALARY", "CREDIT RECEIVED").any(normalized::contains)) return "Income"
-        if (listOf("TRANSFER", "E TRANSFER", "INTERAC").any(normalized::contains)) return "Transfers"
+        fun containsPhrase(keyword: String): Boolean = (" " + normalized + " ").contains(" " + normalize(keyword) + " ")
+        // Prefer the longest matching phrase, not the first category in a map.
+        // This keeps Costco Gas, Uber Eats and Taco Bell out of groceries, transit and bills.
+        rules.flatMap { (category, keywords) -> keywords.map { category to it } }
+            .filter { (_, keyword) -> containsPhrase(keyword) }
+            .maxByOrNull { (_, keyword) -> normalize(keyword).length }
+            ?.let { return it.first }
+        if (listOf("PAYROLL", "DEPOSIT", "SALARY", "CREDIT RECEIVED").any(::containsPhrase)) return "Income"
+        if (listOf("TRANSFER", "E TRANSFER", "INTERAC").any(::containsPhrase)) return "Transfers"
         return "Other"
     }
 }

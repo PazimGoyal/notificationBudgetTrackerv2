@@ -8,6 +8,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.saveable.rememberSaveable
+import ca.personalbudget.local.data.StatementSnapshot
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -37,7 +41,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ca.personalbudget.local.capture.BankNotificationListener
-import ca.personalbudget.local.data.BudgetDatabase
 import ca.personalbudget.local.data.BackupStore
 import ca.personalbudget.local.data.Category
 import ca.personalbudget.local.data.CategoryEngine
@@ -54,7 +57,6 @@ import ca.personalbudget.local.data.TransactionDao
 import ca.personalbudget.local.reconcile.DuplicateDetector
 import ca.personalbudget.local.data.FinancialAccount
 import ca.personalbudget.local.data.AssetHolding
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
@@ -76,7 +78,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val dao = BudgetDatabase.get(this).transactions()
+        val viewModel = ViewModelProvider(this)[BudgetViewModel::class.java]
         requiresUnlock = securityPrefs.getBoolean("app_lock",false)
         if (requiresUnlock || securityPrefs.getBoolean("protect_screen",false)) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
@@ -101,7 +103,7 @@ class MainActivity : ComponentActivity() {
                 }
                 var unlockMessage by remember { mutableStateOf("") }
                 BudgetScreen(
-                    dao = dao,
+                    viewModel = viewModel,
                     onNotificationAccess = {
                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     }
@@ -145,15 +147,19 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) {
+private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () -> Unit) {
+    val dao = viewModel.dao
+    val data by viewModel.data.collectAsStateWithLifecycle()
+    val operationBusy by viewModel.busy.collectAsStateWithLifecycle()
+    val operationMessage by viewModel.message.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedTab by remember { mutableStateOf("Home") }
-    var parentTab by remember { mutableStateOf("Home") }
-    var transactions by remember { mutableStateOf<List<Transaction>>(emptyList()) }
-    var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
-    var accounts by remember { mutableStateOf<List<FinancialAccount>>(emptyList()) }
-    var holdings by remember { mutableStateOf<List<AssetHolding>>(emptyList()) }
+    var selectedTab by rememberSaveable { mutableStateOf("Home") }
+    var parentTab by rememberSaveable { mutableStateOf("Home") }
+    val transactions = data.transactions
+    val categories = data.categories
+    val accounts = data.accounts
+    val holdings = data.holdings
     var showAccountDialog by remember { mutableStateOf(false) }
     var pendingCsvUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var showImportAccountDialog by remember { mutableStateOf(false) }
@@ -236,17 +242,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     val lastCaptureAt = remember(captureDiagnosticsVersion) { capturePrefs.getLong("last_event_at", 0L) }
     val listenerConnected = remember(captureDiagnosticsVersion) { capturePrefs.getBoolean("listener_connected", false) }
 
-    LaunchedEffect(dao) {
-        dao.seedCategories()
-        dao.cleanExistingMerchants()
-        dao.reconcileExistingExact()
-        dao.validateExistingTransferGroups()
-        TransactionMatcher.linkUnambiguous(dao)
-        launch { dao.observeAll().collectLatest { transactions = it } }
-        launch { dao.observeCategories().collectLatest { categories = it } }
-        launch { dao.observeAccounts().collectLatest { accounts = it } }
-        launch { dao.observeHoldings().collectLatest { holdings = it } }
-    }
+    var showImportHistory by rememberSaveable { mutableStateOf(false) }
+    var undoBatchId by remember { mutableStateOf<Long?>(null) }
+
 
     val month = remember(monthOffset) {
         Calendar.getInstance().apply {
@@ -542,9 +540,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             },
             confirmButton = {
                 TextButton(
-                    enabled = canImport && !csvPreviewLoading,
+                    enabled = canImport && !csvPreviewLoading && !operationBusy,
                     onClick = {
-                        val uri = pendingCsvUri
+                        val approvedPreview = preview ?: return@TextButton
                         val account = selectedImportAccount
                         val mapping = CsvManager.ImportMapping(
                             dateColumn = csvDateColumn!!,
@@ -562,21 +560,13 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         if (account != null) settingsPrefs.edit().putString("csv_date_"+account.id,csvDateFormat).putString("csv_direction_"+account.id,csvPositiveDirection).apply()
                         showImportAccountDialog = false
                         pendingCsvUri = null
-                        if (uri != null) scope.launch {
-                            runCatching {
-                                val result = CsvManager.importTransactions(context, uri, dao, account, mapping)
-                                if (result.skipped == 0 && result.errors.isEmpty() && account != null) {
-                                    if (!account.isLiability && runningBalanceCurrencyMatches && balanceSnapshot != null) {
-                                        dao.updateAccountSnapshotIfNewer(account.id, balanceSnapshot.second, StatementDates.endOfDay(balanceSnapshot.first))
-                                    } else if (account.type == "CREDIT_CARD" && closingBalance != null && previewDates.isNotEmpty()) {
-                                        dao.updateAccountSnapshotIfNewer(account.id, closingBalance, StatementDates.endOfDay(previewDates.last()))
-                                    }
-                                }
-                                result
-                            }
-                                .onSuccess { dialogMessage = "CSV import complete\n\n" + it.summary() + "\n\nNew unlinked rows are in Review; confirmed internal transfer pairs are linked." }
-                                .onFailure { dialogMessage = "CSV import failed: " + (it.message ?: "Unknown error") }
-                        }
+                        val snapshot = if (account != null && !account.isLiability && runningBalanceCurrencyMatches && balanceSnapshot != null)
+                            StatementSnapshot(balanceSnapshot.second, StatementDates.endOfDay(balanceSnapshot.first))
+                        else if (account?.type == "CREDIT_CARD" && closingBalance != null && previewDates.isNotEmpty())
+                            StatementSnapshot(closingBalance, StatementDates.endOfDay(previewDates.last()))
+                        else null
+                        viewModel.importCsv(approvedPreview, account, mapping, snapshot)
+                        csvPreview = null
                     }
                 ) { Text("Import to Review") }
             },
@@ -1047,7 +1037,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 SettingsGroupLabel("IMPORT & EXPORT")
                 Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF14161A)),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))) {
                     Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                        SettingsActionRow("Import transactions","Bring in a bank CSV file",{importLauncher.launch(arrayOf("text/*","application/csv","application/vnd.ms-excel"))})
+                        SettingsActionRow("Import transactions",if (operationBusy) "An operation is in progress" else "Bring in a bank CSV file",{if (!operationBusy) importLauncher.launch(arrayOf("text/*","application/csv","application/vnd.ms-excel"))})
+                        SettingsActionRow("Import history","Review or safely undo recent CSV imports",{showImportHistory=true})
                         SettingsActionRow("Export transactions","Create a spreadsheet-compatible CSV",{exportLauncher.launch("MyBudget-transactions.csv")})
                         SettingsActionRow("Bulk rename transactions","Find and replace merchant or description text",{showBulkRenameDialog=true})
                     }
@@ -1552,6 +1543,51 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
         )
     }
 
+    if (showImportHistory) {
+        AlertDialog(
+            onDismissRequest = { showImportHistory = false },
+            title = { Text("Import history") },
+            text = {
+                Column(Modifier.heightIn(max = 490.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Undo removes only untouched new review records and reverses the unchanged balance snapshot. Existing matches remain.",
+                        style = MaterialTheme.typography.bodySmall)
+                    if (data.importBatches.isEmpty()) Text("No CSV imports recorded yet.")
+                    data.importBatches.forEach { batch ->
+                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1B1E23))) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(batch.accountName, fontWeight = FontWeight.SemiBold)
+                                Text(SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.CANADA).format(Date(batch.importedAt)),
+                                    style = MaterialTheme.typography.bodySmall)
+                                Text("${batch.added} added · ${batch.matched} already known · ${batch.duplicateReview} possible duplicates")
+                                Text("${batch.linked} pairs linked · Balance " +
+                                    if (batch.appliedSnapshotSignature != null) "updated" else "unchanged",
+                                    style = MaterialTheme.typography.bodySmall)
+                                if (batch.undoneAt != null) Text("Undone", color = Color(0xFF5EEAD4))
+                                else if (batch.added > 0 || batch.appliedSnapshotSignature != null) {
+                                    TextButton(onClick = { undoBatchId = batch.id; showImportHistory = false },
+                                        enabled = !operationBusy) { Text("Undo if safe") }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showImportHistory = false }) { Text("Close") } }
+        )
+    }
+    undoBatchId?.let { id ->
+        AlertDialog(onDismissRequest = { undoBatchId = null }, title = { Text("Undo CSV import?") },
+            text = { Text("Only untouched review records can be removed. The app will refuse the entire undo if any record or balance changed. You can import the file again afterward.") },
+            confirmButton = { TextButton(enabled = !operationBusy, onClick = { undoBatchId = null; viewModel.undoImport(id) }) { Text("Undo") } },
+            dismissButton = { TextButton(onClick = { undoBatchId = null }) { Text("Cancel") } })
+    }
+    if (operationMessage != null) {
+        AlertDialog(onDismissRequest = viewModel::clearMessage, title = { Text("Import & data integrity") },
+            text = { Text(operationMessage.orEmpty()) },
+            confirmButton = { TextButton(onClick = viewModel::clearMessage) { Text("OK") } })
+    }
+
     if (dialogMessage != null) {
         AlertDialog(
             onDismissRequest = { dialogMessage = null },
@@ -1884,8 +1920,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             transactionCounts = transactions.groupingBy { it.category }.eachCount(),
             onRename = { source, target ->
                 scope.launch {
-                    runCatching { dao.renameCategory(source, target) }.onFailure { dialogMessage = it.message ?: "Could not rename category" }
-                    dialogMessage = "Category renamed. Transactions and merchant rules were moved."
+                    runCatching { dao.renameCategory(source, target) }
+                        .onSuccess { dialogMessage = "Category renamed. Transactions and merchant rules were moved." }
+                        .onFailure { dialogMessage = it.message ?: "Could not rename category" }
                 }
             },
             onMoveDelete = { sources, target ->
@@ -2178,6 +2215,10 @@ private fun TransactionEditor(
         text = {
             Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = merchant, onValueChange = { merchant = it }, label = { Text("Merchant / description") }, singleLine = true)
+                val suggestedCategory = remember(merchant) { CategoryEngine.categorize(merchant) }
+                if (suggestedCategory != "Other" && suggestedCategory != category && suggestedCategory in categories) {
+                    TextButton(onClick = { category = suggestedCategory }) { Text("Suggested category: $suggestedCategory") }
+                }
                 Box {
                     OutlinedButton(onClick = { accountMenu = true }, modifier = Modifier.fillMaxWidth()) {
                         Text("Account: " + (accounts.firstOrNull { it.id == accountId }?.name ?: "Unassigned"))

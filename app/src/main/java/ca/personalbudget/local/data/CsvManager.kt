@@ -2,6 +2,7 @@ package ca.personalbudget.local.data
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -50,40 +51,46 @@ object CsvManager {
         val skipped: Int,
         val linked: Int,
         val errors: List<String>,
-        val duplicateReview: Int = 0
+        val duplicateReview: Int = 0,
+        val snapshotUpdated: Boolean = false
     ) {
         fun summary(): String =
             "Imported: " + imported + "\nDuplicates skipped: " + duplicates + "\nRows skipped: " + skipped + "\nCross-account pairs linked: " + linked + "\nPossible duplicates in Review: " + duplicateReview +
-                if (errors.isEmpty()) "" else "\n\n" + errors.take(5).joinToString("\n")
+                "\nAccount balance snapshot: " + (if (snapshotUpdated) "Updated" else "Unchanged") +
+                (if (errors.isEmpty()) "" else "\n\n" + errors.take(5).joinToString("\n"))
     }
 
     suspend fun importTransactions(
-        context: Context,
-        uri: Uri,
-        dao: TransactionDao,
+        database: BudgetDatabase,
+        preview: CsvPreview,
         selectedAccount: FinancialAccount?,
-        mapping: ImportMapping
-    ): ImportResult =
-        withContext(Dispatchers.IO) {
+        mapping: ImportMapping,
+        snapshot: StatementSnapshot? = null
+    ): ImportResult = withContext(Dispatchers.IO) {
+        // Use the exact data approved in the preview; no second read of the external file.
+        database.withTransaction {
+            val dao = database.transactions()
+            val account = selectedAccount?.let { chosen ->
+                requireNotNull(dao.accountById(chosen.id)) { "The selected account was deleted." }.also {
+                    require(it.currency == chosen.currency && it.type == chosen.type) { "Account type or currency changed; preview again." }
+                }
+            }
             var imported = 0
             var duplicates = 0
             var skipped = 0
             val errors = mutableListOf<String>()
-            val text = context.contentResolver.openInputStream(uri)?.use { input ->
-                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
-            } ?: return@withContext ImportResult(0, 0, 0, 0, listOf("Could not open the selected file."))
-
-            val records = parseCsv(text.removePrefix("\uFEFF"))
-            if (records.size < 2) return@withContext ImportResult(0, 0, 0, 0, listOf("CSV has no transaction rows."))
+            val records = preview.rows
+            require(records.size >= 2) { "CSV has no transaction rows." }
 
             val headers = records.first().map(::header)
             val rules = dao.getMerchantRules()
             dao.seedCategories()
             val dates = records.drop(1).mapNotNull { it.getOrNull(mapping.dateColumn)?.trim()?.takeIf(String::isNotBlank) }
             val effectiveFormat = if (mapping.dateFormat == "AUTO") StatementDates.infer(dates)
-                ?: return@withContext ImportResult(0,0,0,0,listOf("Choose one date format before importing."))
+                ?: throw IllegalArgumentException("Choose one date format before importing.")
                 else mapping.dateFormat
             val batchIds = mutableListOf<Long>()
+            val createdIds = mutableListOf<Long>()
             val occurrences = mutableMapOf<String,Int>()
             var duplicateReview = 0
 
@@ -167,7 +174,7 @@ object CsvManager {
                         else -> CategoryEngine.categorize(merchant, rules)
                     }
                     val accountName = auto("account", "source", "source account")
-                    val linkedAccount = selectedAccount ?: accountName?.let { dao.findAccountByName(it) }
+                    val linkedAccount = account ?: accountName?.let { dao.findAccountByName(it) }
                     val source = linkedAccount?.name ?: accountName ?: "CSV Import"
                     val currency = (value("currency") ?: linkedAccount?.currency ?: "CAD").uppercase(Locale.ROOT)
                     require(Money.validCurrency(currency)) { "Unsupported currency: " + currency }
@@ -190,17 +197,36 @@ object CsvManager {
                     result.id?.let { batchIds.add(it) }
                     when (result.outcome) {
                         IngestOutcome.REPLAY, IngestOutcome.MATCHED -> duplicates++
-                        IngestOutcome.INSERTED -> imported++
-                        IngestOutcome.DUPLICATE_REVIEW -> { imported++; duplicateReview++ }
+                        IngestOutcome.INSERTED -> { imported++; createdIds.add(requireNotNull(result.id)) }
+                        IngestOutcome.DUPLICATE_REVIEW -> { imported++; duplicateReview++; createdIds.add(requireNotNull(result.id)) }
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
-                    skipped++
-                    if (errors.size < 10) errors.add("Row " + (index + 2) + ": " + (e.message ?: "Invalid row"))
+                    // Fail the whole batch rather than leaving a partially committed statement.
+                    throw IllegalArgumentException("Row " + (index + 2) + ": " + (e.message ?: "Invalid row") +
+                        ". No rows or balance changes were saved.", e)
                 }
             }
-            ImportResult(imported, duplicates, skipped, TransactionMatcher.linkUnambiguous(dao), errors, duplicateReview)
+            require(imported + duplicates > 0) { "CSV has no valid transaction rows." }
+            // Only advance a snapshot which is newer than the stored one; equal dates are not overwritten.
+            val before = account?.takeIf { snapshot != null && snapshot.asOf > it.updatedAt }
+            val applied = if (before != null && snapshot != null) {
+                require(!before.isLiability || snapshot.balance >= 0L) { "Liability balance cannot be negative." }
+                dao.updateAccountSnapshotIfNewer(before.id, snapshot.balance, snapshot.asOf)
+                requireNotNull(dao.accountById(before.id))
+            } else null
+            val linked = TransactionMatcher.linkUnambiguous(dao, createdIds.toSet())
+            val batch = dao.addImportBatch(ImportBatch(accountId = account?.id,
+                accountName = account?.name ?: "From CSV / Unassigned", importedAt = System.currentTimeMillis(),
+                added = imported, matched = duplicates, duplicateReview = duplicateReview, linked = linked,
+                previousBalance = before?.balanceMinor, previousAsOf = before?.updatedAt,
+                previousRecordedAt = before?.snapshotRecordedAt, appliedSnapshotSignature = applied?.let(ImportAudit::account)))
+            dao.addImportBatchItems(createdIds.map { id ->
+                ImportBatchItem(batch, id, ImportAudit.transaction(requireNotNull(dao.transactionById(id))))
+            })
+            ImportResult(imported, duplicates, skipped, linked, errors, duplicateReview, applied != null)
         }
+    }
 
     suspend fun exportTransactions(context: Context, uri: Uri, dao: TransactionDao) =
         withContext(Dispatchers.IO) {

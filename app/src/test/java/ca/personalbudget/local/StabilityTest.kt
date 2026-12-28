@@ -93,4 +93,35 @@ class StabilityTest {
         assertEquals("example financial data",BackupCrypto.decrypt(encrypted,pass))
         assertTrue(runCatching { BackupCrypto.decrypt(encrypted,"wrong".toCharArray()) }.isFailure)
     }
+
+    @Test fun importUndoProtectsConfirmedEditedOrCorroboratedRecords() {
+        val row = tx(status = "REVIEW").copy(externalFingerprint = "csv:test")
+        val item = ImportBatchItem(1, row.id, ImportAudit.transaction(row))
+        val receipt = ImportReceipt(row.externalFingerprint, "CSV", row.id)
+        assertTrue(ImportAudit.canUndo(row, item, listOf(receipt)))
+        assertFalse(ImportAudit.canUndo(row.copy(status = "POSTED"), item, listOf(receipt)))
+        assertFalse(ImportAudit.canUndo(row.copy(category = "Groceries"), item, listOf(receipt)))
+        assertFalse(ImportAudit.canUndo(row.copy(transferGroupId = "pair"), item, listOf(receipt)))
+        assertFalse(ImportAudit.canUndo(row, item, listOf(receipt, ImportReceipt("notification:1","NOTIFICATION",row.id))))
+        assertFalse(ImportAudit.canUndo(row.copy(rawText = "updated"), item, listOf(receipt)))
+        assertFalse(ImportAudit.canUndo(row, item, emptyList()))
+    }
+
+    @Test fun merchantSpecificityAndWordBoundaries() {
+        assertEquals("Fuel", CategoryEngine.categorize("CIBC COSTCO WORLD - Costco Gasoline #123"))
+        assertEquals("Eating Out", CategoryEngine.categorize("UBER EATS"))
+        assertEquals("Eating Out", CategoryEngine.categorize("TACO BELL"))
+        assertEquals("Health", CategoryEngine.categorize("SHOPPERS DRUG MART"))
+        assertEquals("Entertainment", CategoryEngine.categorize("AMAZON PRIME VIDEO"))
+        assertEquals("Other", CategoryEngine.categorize("BELLWOOD"))
+        assertEquals("Custom", CategoryEngine.categorize("COSTCO GAS", listOf(MerchantRule("COSTCO GAS", "Custom"))))
+    }
+
+    @Test fun transferSuggestionsExcludeWrongCurrenciesAndDirections() {
+        val a = tx(kind = "TRANSFER")
+        val b = tx(id = 2, account = "b", kind = "TRANSFER", direction = "INFLOW")
+        val c = b.copy(id = 3, currency = "USD")
+        val d = b.copy(id = 4, direction = "OUTFLOW", accountId = "d", amountMinor = 999)
+        assertEquals(listOf(a to b), TransactionMatcher.suggestions(listOf(a, b, c, d)))
+    }
 }
