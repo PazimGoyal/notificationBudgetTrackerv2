@@ -1,0 +1,6 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="110dp" android:minHeight="85dp" android:minResizeWidth="110dp" android:minResizeHeight="85dp"
+    android:targetCellWidth="2" android:targetCellHeight="2"
+    android:updatePeriodMillis="1800000" android:initialLayout="@layout/budget_widget"
+    android:previewLayout="@layout/budget_widget" android:configure="ca.personalbudget.local.widget.WidgetConfigActivity"
+    android:widgetFeatures="reconfigurable" android:resizeMode="horizontal|vertical" android:widgetCategory="home_screen"/>
