@@ -8,8 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class],
-    version = 8,
+    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class, TransferDismissal::class],
+    version = 9,
     exportSchema = false
 )
 abstract class BudgetDatabase : RoomDatabase() {
@@ -82,12 +82,21 @@ abstract class BudgetDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transactions ADD COLUMN linkIgnored INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN balanceTreatment TEXT NOT NULL DEFAULT 'AUTO'")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN balanceTreatmentSnapshotAt INTEGER")
+                db.execSQL("CREATE TABLE IF NOT EXISTS transfer_dismissals (leftId INTEGER NOT NULL, rightId INTEGER NOT NULL, PRIMARY KEY(leftId, rightId))")
+            }
+        }
+
         fun get(context: Context): BudgetDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(
                 context.applicationContext,
                 BudgetDatabase::class.java,
                 "personal-budget.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build().also { INSTANCE = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build().also { INSTANCE = it }
         }
     }
 }

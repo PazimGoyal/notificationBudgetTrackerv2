@@ -19,7 +19,8 @@ data class BudgetData(
     val categories: List<Category> = emptyList(),
     val accounts: List<FinancialAccount> = emptyList(),
     val holdings: List<AssetHolding> = emptyList(),
-    val importBatches: List<ImportBatch> = emptyList()
+    val importBatches: List<ImportBatch> = emptyList(),
+    val transferDismissals: List<TransferDismissal> = emptyList()
 )
 
 /** Owns the database and long-running operations independently of the activity lifecycle. */
@@ -28,7 +29,7 @@ class BudgetRepository(private val database: BudgetDatabase) {
     val data = combine(dao.observeAll(), dao.observeCategories(), dao.observeAccounts(),
         dao.observeHoldings(), dao.observeImportBatches()) { rows, categories, accounts, holdings, batches ->
         BudgetData(rows, categories, accounts, holdings, batches)
-    }
+    }.combine(dao.observeTransferDismissals()) { current, dismissals -> current.copy(transferDismissals = dismissals) }
 
     suspend fun maintain() = database.withTransaction {
         dao.seedCategories()

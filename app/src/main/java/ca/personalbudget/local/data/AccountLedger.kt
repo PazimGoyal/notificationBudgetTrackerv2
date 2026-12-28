@@ -1,17 +1,32 @@
 package ca.personalbudget.local.data
 
-/** A balance is a statement/manual snapshot. Only later posted movements affect it. */
+enum class BalanceEffect { APPLIED, COVERED_BY_SNAPSHOT, NOT_POSTED, WRONG_ACCOUNT }
+
+/** Account balances are statement/manual snapshots plus later posted movements.
+ * A confirmed reconciliation exception belongs only to the current snapshot and linked pair.
+ */
 object AccountLedger {
-    fun balance(account: FinancialAccount, rows: List<Transaction>): Long {
-        return account.balanceMinor + rows.asSequence()
-            .filter { it.accountId == account.id && it.currency.equals(account.currency, true) &&
-                it.status == "POSTED" && it.kind != "HOLD" && (it.occurredAt > account.updatedAt ||
-                    (it.externalFingerprint.startsWith("manual:") && it.capturedAt > account.snapshotRecordedAt &&
-                        StatementDates.localDay(it.occurredAt) == StatementDates.localDay(account.updatedAt) &&
-                        StatementDates.localDay(it.occurredAt) == StatementDates.localDay(it.capturedAt))) }
-            .sumOf { tx ->
-                val signed = if (tx.direction == "INFLOW") tx.amountMinor else -tx.amountMinor
-                if (account.isLiability) -signed else signed
-            }
+    fun effect(account: FinancialAccount, tx: Transaction): BalanceEffect {
+        if (tx.accountId != account.id || !tx.currency.equals(account.currency, true)) return BalanceEffect.WRONG_ACCOUNT
+        if (tx.status != "POSTED" || tx.kind == "HOLD") return BalanceEffect.NOT_POSTED
+        if (tx.transferGroupId != null && tx.matchedTransactionId != null &&
+            tx.balanceTreatmentSnapshotAt == account.snapshotRecordedAt) {
+            if (tx.balanceTreatment == "APPLY") return BalanceEffect.APPLIED
+            if (tx.balanceTreatment == "INCLUDED") return BalanceEffect.COVERED_BY_SNAPSHOT
+        }
+        return if (tx.occurredAt > account.updatedAt ||
+            (tx.externalFingerprint.startsWith("manual:") && tx.capturedAt > account.snapshotRecordedAt &&
+                StatementDates.localDay(tx.occurredAt) == StatementDates.localDay(account.updatedAt) &&
+                StatementDates.localDay(tx.occurredAt) == StatementDates.localDay(tx.capturedAt)))
+            BalanceEffect.APPLIED else BalanceEffect.COVERED_BY_SNAPSHOT
     }
+
+    fun signedMovement(account: FinancialAccount, tx: Transaction): Long {
+        if (effect(account, tx) != BalanceEffect.APPLIED) return 0L
+        val signed = if (tx.direction == "INFLOW") tx.amountMinor else -tx.amountMinor
+        return if (account.isLiability) -signed else signed
+    }
+
+    fun balance(account: FinancialAccount, rows: List<Transaction>): Long =
+        account.balanceMinor + rows.sumOf { signedMovement(account, it) }
 }

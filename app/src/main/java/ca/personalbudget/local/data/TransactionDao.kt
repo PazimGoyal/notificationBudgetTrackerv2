@@ -39,14 +39,91 @@ interface TransactionDao {
     @Query("SELECT * FROM transactions")
     suspend fun allTransactions(): List<Transaction>
 
-    @Query("UPDATE transactions SET matchedTransactionId=NULL, transferGroupId=NULL, status='REVIEW' WHERE id=:id OR matchedTransactionId=:id")
+    @Query("UPDATE transactions SET matchedTransactionId=NULL, transferGroupId=NULL, status='REVIEW', balanceTreatment='AUTO', balanceTreatmentSnapshotAt=NULL WHERE id=:id OR matchedTransactionId=:id")
     suspend fun unlinkTransfer(id: Long)
+
+    @Query("SELECT * FROM transfer_dismissals")
+    fun observeTransferDismissals(): Flow<List<TransferDismissal>>
+    @Query("SELECT * FROM transfer_dismissals")
+    suspend fun allTransferDismissals(): List<TransferDismissal>
+    @Query("SELECT EXISTS(SELECT 1 FROM transfer_dismissals WHERE leftId=:left AND rightId=:right)")
+    suspend fun isTransferDismissed(left: Long, right: Long): Boolean
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun saveTransferDismissal(row: TransferDismissal)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun restoreTransferDismissals(rows: List<TransferDismissal>)
+    @Query("DELETE FROM transfer_dismissals WHERE leftId=:left AND rightId=:right")
+    suspend fun deleteTransferDismissal(left: Long, right: Long)
+    @Query("DELETE FROM transfer_dismissals WHERE leftId IN (:ids) OR rightId IN (:ids)")
+    suspend fun deleteTransferDismissalsFor(ids: List<Long>)
+    @Query("DELETE FROM transfer_dismissals")
+    suspend fun clearTransferDismissals()
+
+    @androidx.room.Transaction
+    suspend fun dismissTransferPair(left: Long, right: Long) {
+        val a = transactionById(left) ?: return
+        val b = transactionById(right) ?: return
+        require(TransactionMatcher.canLink(a, b)) { "This pair is no longer eligible." }
+        saveTransferDismissal(TransferDismissal.of(left, right))
+    }
+
+    @androidx.room.Transaction
+    suspend fun unlinkAndDismiss(id: Long) {
+        val row = transactionById(id) ?: return
+        val other = row.matchedTransactionId?.let { transactionById(it) }
+        require(other != null && row.transferGroupId != null && other.matchedTransactionId == id &&
+            other.transferGroupId == row.transferGroupId) { "No valid linked counterpart found." }
+        saveTransferDismissal(TransferDismissal.of(id, other.id))
+        unlinkTransfer(id)
+    }
+
+    @Query("UPDATE transactions SET linkIgnored=1, status='POSTED', kind=:kind, category=:category, userConfirmed=1 WHERE id=:id")
+    suspend fun postStandalone(id: Long, kind: String, category: String)
+    @Query("UPDATE transactions SET linkIgnored=1 WHERE id=:id")
+    suspend fun markLinkIgnored(id: Long)
+    @Query("UPDATE transactions SET linkIgnored=0 WHERE id=:id")
+    suspend fun allowTransferMatching(id: Long)
+
+    @androidx.room.Transaction
+    suspend fun confirmNoLink(id: Long, kind: String) {
+        val row = requireNotNull(transactionById(id)) { "Transaction no longer exists." }
+        require(row.transferGroupId == null && row.matchedTransactionId == null) { "Unlink the pair first." }
+        require(row.status !in setOf("DUPLICATE_REVIEW", "PENDING") && row.kind != "HOLD") { "Resolve the pending or duplicate record first." }
+        require(kind in setOf("PURCHASE","INCOME","REFUND","FEE","TRANSFER","CARD_PAYMENT")) { "Choose how this transaction should be counted." }
+        require((kind !in setOf("INCOME","REFUND") || row.direction == "INFLOW") &&
+            (kind !in setOf("PURCHASE","FEE") || row.direction == "OUTFLOW")) { "Choose a classification matching the money direction." }
+        val category = resolveCategory(when {
+            kind == "INCOME" -> "Income"
+            kind == "FEE" -> "Bank fees / interest"
+            kind in setOf("TRANSFER","CARD_PAYMENT") -> "Transfers"
+            row.category in setOf("Income","Transfers") -> "Other"
+            else -> row.category
+        })
+        insertCategory(Category(category))
+        postStandalone(id, kind, category)
+    }
+
+    @Query("UPDATE transactions SET balanceTreatment=:mode, balanceTreatmentSnapshotAt=:snapshotAt WHERE id=:id")
+    suspend fun updateBalanceTreatment(id: Long, mode: String, snapshotAt: Long?)
+
+    @androidx.room.Transaction
+    suspend fun reconcileLinkedSide(id: Long, expectedGroupId: String, expectedSnapshotAt: Long, mode: String) {
+        require(mode in setOf("AUTO","APPLY","INCLUDED")) { "Unknown balance treatment." }
+        val row = requireNotNull(transactionById(id)) { "Transaction no longer exists." }
+        val other = row.matchedTransactionId?.let { transactionById(it) }
+        require(other != null && row.transferGroupId == expectedGroupId && other.transferGroupId == expectedGroupId &&
+            other.matchedTransactionId == id && row.status == "POSTED" && other.status == "POSTED") { "The transfer link changed." }
+        val account = requireNotNull(row.accountId?.let { accountById(it) }) { "Account no longer exists." }
+        require(account.snapshotRecordedAt == expectedSnapshotAt) { "The saved account balance changed; review it again." }
+        updateBalanceTreatment(id, mode, if (mode == "AUTO") null else account.snapshotRecordedAt)
+    }
 
     @androidx.room.Transaction
     suspend fun linkTransferPair(leftId: Long, rightId: Long): Boolean {
         val left = transactionById(leftId) ?: return false
         val right = transactionById(rightId) ?: return false
-        if (!TransactionMatcher.canLink(left, right)) return false
+        val pair = TransferDismissal.of(leftId, rightId)
+        if (!TransactionMatcher.canLink(left, right) || isTransferDismissed(pair.leftId, pair.rightId)) return false
         val group = java.util.UUID.randomUUID().toString()
         val leftAccount = left.accountId?.let { accountById(it) }
         val rightAccount = right.accountId?.let { accountById(it) }
@@ -56,6 +133,8 @@ interface TransactionDao {
             left.kind == "CARD_PAYMENT" || right.kind == "CARD_PAYMENT") "CARD_PAYMENT" else "TRANSFER"
         val category = resolveCategory("Transfers")
         insertCategory(Category(category))
+        updateBalanceTreatment(leftId, "AUTO", null)
+        updateBalanceTreatment(rightId, "AUTO", null)
         linkTransferSide(leftId, group, rightId, kind, category)
         linkTransferSide(rightId, group, leftId, kind, category)
         return true
@@ -72,7 +151,7 @@ interface TransactionDao {
                 a.accountId?.let { accountById(it)?.currency?.equals(a.currency,true) } == true &&
                 b.accountId?.let { accountById(it)?.currency?.equals(b.currency,true) } == true
             if (!valid) group.forEach { unlinkTransfer(it.id) }
-            else if (b != null && (a.kind !in setOf("TRANSFER","CARD_PAYMENT") || b.kind != a.kind)) {
+            else if (b != null && (a.kind !in setOf("TRANSFER","CARD_PAYMENT") || b.kind != a.kind || a.status != "POSTED" || b.status != "POSTED")) {
                 val kind = if (a.kind == "CARD_PAYMENT" || b.kind == "CARD_PAYMENT") "CARD_PAYMENT" else "TRANSFER"
                 val category = resolveCategory("Transfers")
                 insertCategory(Category(category))
@@ -94,6 +173,28 @@ interface TransactionDao {
             "Transfer could not be safely linked. Review existing duplicate or transfer candidates first."
         }
     }
+    @androidx.room.Transaction
+    suspend fun createMissingCounterpart(id: Long, targetId: String) {
+        val row = requireNotNull(transactionById(id)) { "Transaction no longer exists." }
+        val target = requireNotNull(accountById(targetId)) { "Destination account no longer exists." }
+        require(row.accountId != null && row.accountId != target.id && row.currency.equals(target.currency, true) &&
+            row.kind in setOf("TRANSFER","CARD_PAYMENT") && row.status !in setOf("PENDING","DUPLICATE_REVIEW") &&
+            !row.linkIgnored && row.transferGroupId == null && row.matchedTransactionId == null) { "Choose an eligible transfer and a different account with the same currency." }
+        val opposite = if (row.direction == "INFLOW") "OUTFLOW" else "INFLOW"
+        val possible = allTransactions().any { it.accountId == targetId && it.currency.equals(row.currency,true) &&
+            it.amountMinor == row.amountMinor && it.direction == opposite && it.kind != "HOLD" &&
+            it.status != "PENDING" && StatementDates.daysApart(it.occurredAt, row.occurredAt) <= 5 }
+        require(!possible) { "An opposite entry already exists in that account. Use Find Transfer Matches instead of creating a duplicate." }
+        val candidate = row.copy(id = 0, sourceAccount = target.name, accountId = target.id, direction = opposite,
+            capturedAt = System.currentTimeMillis(), rawText = "User-created counterpart for transaction #$id",
+            externalFingerprint = "manual:" + java.util.UUID.randomUUID(), userConfirmed = true, status = "REVIEW",
+            matchedTransactionId = null, transferGroupId = null, linkIgnored = false, balanceTreatment = "AUTO", balanceTreatmentSnapshotAt = null)
+        val inserted = ingest(candidate, candidate.externalFingerprint, "MANUAL", emptyList())
+        require(inserted.outcome == IngestOutcome.INSERTED && inserted.id != null && linkTransferPair(id, inserted.id)) {
+            "Could not safely create and link the other side. Review possible duplicates first."
+        }
+    }
+
     @Query("DELETE FROM asset_holdings WHERE accountId=:accountId")
     suspend fun deleteHoldingsForAccount(accountId: String)
 
@@ -176,6 +277,7 @@ interface TransactionDao {
         // SQLite bind limits: use small chunks, all in the same transaction.
         for (ids in items.map { it.transactionId }.chunked(400)) {
             removeReceiptsFor(ids)
+            deleteTransferDismissalsFor(ids)
             removeTransactions(ids)
         }
         markBatchUndone(id, System.currentTimeMillis())
@@ -296,15 +398,16 @@ interface TransactionDao {
     suspend fun updateCurrency(id: Long, currency: String)
 
     @androidx.room.Transaction
-    suspend fun updateTransactionDetails(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String, direction: String, occurredAt: Long, accountId: String?, sourceAccount: String) {
+    suspend fun updateTransactionDetails(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String, direction: String, occurredAt: Long, accountId: String?, sourceAccount: String, targetAccountId: String? = null) {
         val old = transactionById(id) ?: return
         require(old.status != "DUPLICATE_REVIEW" || status != "POSTED") { "Resolve this possible duplicate first." }
         val changed = old.amountMinor != amountMinor || old.kind != kind || old.direction != direction ||
             old.occurredAt != occurredAt || old.accountId != accountId || old.status != status
-        if (old.transferGroupId != null && changed) unlinkTransfer(id)
-        updateTransactionFields(id, merchant, amountMinor, kind, if (old.transferGroupId != null && changed) "REVIEW" else status,
+        require(old.transferGroupId == null || !changed) { "Unlink this transfer before changing its amount, direction, date, account, type or status." }
+        updateTransactionFields(id, merchant, amountMinor, kind, status,
             category, direction, occurredAt, accountId, sourceAccount)
         if (accountId != old.accountId) accountId?.let { accountById(it) }?.let { updateCurrency(id, it.currency) }
+        if (targetAccountId != null) createMissingCounterpart(id, targetAccountId)
     }
 
     @Query("UPDATE transactions SET category=:category, kind=:kind, status=:status, userConfirmed=1 WHERE id IN (:ids)")
@@ -346,6 +449,7 @@ interface TransactionDao {
     suspend fun deleteTransactions(ids: List<Long>) {
         ids.forEach { id -> transactionById(id)?.takeIf { it.transferGroupId != null }?.let { unlinkTransfer(id) } }
         reassignReceipts(ids, null)
+        ids.chunked(400).forEach { deleteTransferDismissalsFor(it) }
         removeTransactions(ids)
     }
 
@@ -361,6 +465,15 @@ interface TransactionDao {
         if (copies.isNotEmpty()) {
             val ids = copies.map { it.id }
             reassignReceipts(ids, keepId)
+            // Carry explicit no-link decisions and dismissed pair partners over to the surviving ID.
+            if (copies.any { it.linkIgnored } && keeper.transferGroupId == null) markLinkIgnored(keepId)
+            val removed = ids.toSet()
+            allTransferDismissals().filter { it.leftId in removed || it.rightId in removed }.forEach { pair ->
+                val left = if (pair.leftId in removed) keepId else pair.leftId
+                val right = if (pair.rightId in removed) keepId else pair.rightId
+                if (left != right) saveTransferDismissal(TransferDismissal.of(left, right))
+            }
+            ids.chunked(400).forEach { deleteTransferDismissalsFor(it) }
             removeTransactions(ids)
         }
     }
@@ -451,10 +564,10 @@ interface TransactionDao {
 
     @androidx.room.Transaction
     suspend fun replaceBackup(tx: List<Transaction>, cats: List<Category>, accounts: List<FinancialAccount>,
-        holdings: List<AssetHolding>, rules: List<MerchantRule>, receipts: List<ImportReceipt>, aliases: List<CategoryAlias>) {
-        clearImportBatchItems(); clearImportBatches(); clearReceipts(); clearCategoryAliases(); clearTransactions(); clearCategories(); clearMerchantRules(); clearHoldings(); clearAccounts()
+        holdings: List<AssetHolding>, rules: List<MerchantRule>, receipts: List<ImportReceipt>, aliases: List<CategoryAlias>, dismissals: List<TransferDismissal> = emptyList()) {
+        clearTransferDismissals(); clearImportBatchItems(); clearImportBatches(); clearReceipts(); clearCategoryAliases(); clearTransactions(); clearCategories(); clearMerchantRules(); clearHoldings(); clearAccounts()
         restoreAccounts(accounts); restoreTransactions(tx); restoreCategories(cats); restoreHoldings(holdings); restoreMerchantRules(rules)
-        restoreReceipts(receipts); restoreCategoryAliases(aliases)
+        restoreReceipts(receipts); restoreCategoryAliases(aliases); restoreTransferDismissals(dismissals)
     }
     @Query("DELETE FROM transactions") suspend fun clearTransactions()
     @Query("DELETE FROM categories") suspend fun clearCategories()

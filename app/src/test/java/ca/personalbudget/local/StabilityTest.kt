@@ -162,4 +162,46 @@ class StabilityTest {
     @Test fun invalidDateDoesNotOverrideValidFormatEvidence() {
         assertEquals("DD/MM/YYYY", StatementDates.infer(listOf("13/08/2026", "08/99/2026")))
     }
+
+    @Test fun linkedTransferAppearsOnceEvenWhenOnlyOneSideMatchesFilter() {
+        val from = tx(kind="TRANSFER",amount=2500).copy(matchedTransactionId=2,transferGroupId="pair")
+        val to = tx(id=2,account="b",kind="TRANSFER",amount=2500,direction="INFLOW").copy(matchedTransactionId=1,transferGroupId="pair")
+        val other = tx(id=3)
+        val all = listOf(to,other,from)
+        val grouped = ActivityEntries.group(all, all)
+        assertEquals(2,grouped.size)
+        assertEquals(from,grouped.first().from)
+        assertEquals(to,grouped.first().to)
+        val filtered = ActivityEntries.group(listOf(from),all).single()
+        assertEquals(to,filtered.counterpart)
+        assertEquals(grouped.first().key,filtered.key)
+        assertEquals(2,ActivityEntries.group(listOf(from,to.copy(matchedTransactionId=3)),listOf(from,to.copy(matchedTransactionId=3))).size)
+    }
+
+    @Test fun linkedReconciliationUpdatesBothAccountsWithoutDoubleCountingNewSnapshots() {
+        val from = tx(kind="TRANSFER",amount=2500).copy(matchedTransactionId=2,transferGroupId="pair")
+        val to = tx(id=2,account="b",kind="TRANSFER",amount=2500,direction="INFLOW").copy(matchedTransactionId=1,transferGroupId="pair")
+        val a = FinancialAccount("a","A",type="CHEQUING",balanceMinor=10000,updatedAt=date("2026-12-26"),snapshotRecordedAt=10)
+        val b = FinancialAccount("b","B",type="SAVINGS",balanceMinor=5000,updatedAt=date("2026-12-28"),snapshotRecordedAt=20)
+        assertEquals(BalanceEffect.COVERED_BY_SNAPSHOT,AccountLedger.effect(b,to))
+        val reconciled = to.copy(balanceTreatment="APPLY",balanceTreatmentSnapshotAt=20)
+        val rows = listOf(from,reconciled)
+        assertEquals(7500L,AccountLedger.balance(a,rows))
+        assertEquals(7500L,AccountLedger.balance(b,rows))
+        assertEquals(15000L,AccountLedger.balance(a,rows)+AccountLedger.balance(b,rows))
+        val newer = b.copy(balanceMinor=7500,updatedAt=date("2026-12-29"),snapshotRecordedAt=30)
+        assertEquals(7500L,AccountLedger.balance(newer,rows))
+        assertEquals(2500L,AccountLedger.balance(b.copy(type="CREDIT_CARD",balanceMinor=5000),rows))
+        assertEquals(0L,BudgetAnalytics.summarize(rows,null,null).income)
+        assertEquals(0L,BudgetAnalytics.summarize(rows,null,null).expenses)
+    }
+
+    @Test fun ignoredTransactionsAndDismissedPairsCannotBeAutomaticallySuggested() {
+        val a = tx(kind="TRANSFER")
+        val b = tx(id=2,account="b",kind="TRANSFER",direction="INFLOW")
+        assertEquals(1,TransactionMatcher.suggestions(listOf(a,b)).size)
+        assertTrue(TransactionMatcher.suggestions(listOf(a,b),setOf(TransferDismissal.of(2,1))).isEmpty())
+        assertTrue(TransactionMatcher.suggestions(listOf(a.copy(linkIgnored=true),b)).isEmpty())
+        assertFalse(TransactionMatcher.canLink(a,b.copy(linkIgnored=true)))
+    }
 }
