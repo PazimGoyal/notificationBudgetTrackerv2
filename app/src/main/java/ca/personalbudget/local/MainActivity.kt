@@ -188,6 +188,19 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var csvClosingBalanceText by remember { mutableStateOf("") }
     var editingAccount by remember { mutableStateOf<FinancialAccount?>(null) }
     val settingsPrefs = remember { context.getSharedPreferences("wealth_settings", android.content.Context.MODE_PRIVATE) }
+    var homeCards by remember { mutableStateOf(HomeDashboard.load(settingsPrefs.getString("home_card_order",null))) }
+    var showHomeEditor by remember { mutableStateOf(false) }
+    DisposableEffect(settingsPrefs){
+        val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs,key ->
+            if(key=="home_card_order")homeCards=HomeDashboard.load(prefs.getString(key,null))
+        }
+        settingsPrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose{settingsPrefs.unregisterOnSharedPreferenceChangeListener(listener)}
+    }
+
+    var showPortfolioHoldings by rememberSaveable { mutableStateOf(false) }
+    var showPortfolioHistory by rememberSaveable { mutableStateOf(false) }
+
     var monthlyBudgetMinor by remember { mutableLongStateOf(settingsPrefs.getLong("monthly_budget_minor", 250000L)) }
     var usdToCadText by remember { mutableStateOf(settingsPrefs.getString("usd_to_cad_rate", "").orEmpty()) }
     var inrToCadText by remember { mutableStateOf(settingsPrefs.getString("inr_to_cad_rate", "").orEmpty()) }
@@ -337,6 +350,15 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     val cadAssets = convertedAccountAssets + convertedHoldingValue
     val cadLiabilities = convertedAccountLiabilities
     val cadNetWorth = cadAssets - cadLiabilities
+    val portfolioOverview = remember(accounts,holdings,currentBalances,transactions,usdToCadRate,inrToCadRate) {
+        PortfolioPresentation.overview(accounts,holdings,currentBalances,transactions,usdToCadRate,inrToCadRate)
+    }
+    val spendingByAccount = remember(monthRows,accounts,usdToCadRate,inrToCadRate) {
+        SpendingByAccount.summarize(monthRows,accounts,usdToCadRate,inrToCadRate)
+    }
+    val homeData = HomeCardData(selectedMonth,monthRows,householdMonthRows,data,summary,priorSummary,cardSummary,
+        portfolioOverview,currentBalances,spendingByAccount,usdToCadRate,inrToCadRate,monthlyBudgetMinor)
+
     val budgetCategories = categories.filterNot { it.name == "Income" || it.name == "Transfers" }
     val minAmountMinor = Money.parse(minAmountText)
     val maxAmountMinor = Money.parse(maxAmountText)
@@ -778,13 +800,11 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text("HOUSEHOLD  /  OVERVIEW", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.7.sp)
                                 Text("Your money.", color = Color(0xFFF2F4F3), fontSize = 30.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.7).sp)
                             }
-                            Surface(color = Color(0xFF14161A), shape = RoundedCornerShape(50), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
-                                Text("LOCAL", Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Color(0xFF5EEAD4), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
-                            }
+                            TextButton(onClick={showHomeEditor=true}) { Text("Edit Home", color=Color(0xFF5EEAD4),fontSize=12.sp) }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             Text(monthName.uppercase(Locale.CANADA), color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
@@ -795,7 +815,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         }
                     }
                 }
-                item {
+                homeCards.forEach { cardId ->
+                    when(cardId) {
+                        "net_worth" -> {
+                item(key="home-net-worth") {
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Text("NET WORTH", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.7.sp)
@@ -819,7 +842,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         }
                     }
                 }
-                item {
+                        }
+                        "card_budget" -> {
+                item(key="home-card-budget") {
                     val fraction = if (chosenCardLimit > 0) (cardSummary.expenses.toFloat() / chosenCardLimit).coerceIn(0f, 1f) else 0f
                     val sweep by androidx.compose.animation.core.animateFloatAsState(fraction, androidx.compose.animation.core.tween(250), label = "budget-ring")
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
@@ -865,7 +890,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         }
                     }
                 }
-                item {
+                        }
+                        "weekly_trend" -> {
+                item(key="home-weekly-trend") {
                     Surface(Modifier.fillMaxWidth(), color = Color(0xFF14161A), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f))) {
                         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -878,6 +905,17 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         }
                     }
                 }
+                        }
+                        else -> item(key="home-"+cardId) {
+                            ExtraHomeCard(cardId,homeData,::openTransaction,::openAccountActivity,
+                                {selectedTab="Budget"},{selectedTab="Portfolio"})
+                        }
+                    }
+                }
+                if(homeCards.isEmpty())item { FinanceCard("Your dashboard is empty") {
+                    Text("Choose the cards you want to see.",color=Color(0xFF92979D))
+                    TextButton(onClick={showHomeEditor=true}){Text("Choose cards")}
+                } }
                 item {
                     Button(onClick = { editingTransaction = null; showTransactionDialog = true }, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5EEAD4), contentColor = Color(0xFF0A0B0D))) {
                         Text("+  ADD TRANSACTION", fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
@@ -945,120 +983,36 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
             }
             if (selectedTab == "Portfolio") {
-
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("YOUR FINANCES", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.8.sp)
-                                Text("Portfolio", color = Color(0xFFF2F4F3), fontSize = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.8).sp)
-                                Text("A complete view of your accounts and assets.", color = Color(0xFF92979D), fontSize = 12.sp)
+                item(key="portfolio-account-grid") {
+                    PortfolioOverviewPanel(portfolioOverview,
+                        onAdd={editingAccount=null;showAccountDialog=true},
+                        onOpen=::openAccountActivity,
+                        onAction={account,action->
+                            when(action){
+                                PortfolioAction.DETAILS->context.startActivity(Intent(context,AccountVaultActivity::class.java).putExtra("accountId",account.id))
+                                PortfolioAction.CHECK->reconcileId=account.id
+                                PortfolioAction.EDIT->{editingAccount=if(account.valueTracked)account else account.copy(balanceMinor=currentBalances[account.id]?:account.balanceMinor);showAccountDialog=true}
+                                PortfolioAction.DELETE->deleteAccountId=account.id
+                                PortfolioAction.INVESTMENT->investmentTrackingId=account.id
+                                PortfolioAction.ARCHIVE->viewModel.savePlanning{dao.archiveAccount(account.id,!account.archived)}
                             }
-                            Surface(color = Color(0xFF1B2926), shape = RoundedCornerShape(14.dp), modifier = Modifier.clickable { editingAccount = null; showAccountDialog = true }) {
-                                Text("+ Account", color = Color(0xFF5EEAD4), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp))
+                        })
+                }
+                item(key="portfolio-holdings-toggle"){
+                    Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(16.dp),color=Color(0xFF14161A)) {
+                        Row(Modifier.padding(horizontal=12.dp,vertical=5.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                            Column(Modifier.weight(1f).clickable{showPortfolioHoldings=!showPortfolioHoldings}.padding(vertical=8.dp)){
+                                Text("Holdings & performance",fontWeight=FontWeight.SemiBold,fontSize=14.sp)
+                                Text("${holdings.size} assets · "+money.format(convertedHoldingValue/100.0)+" detailed value",color=Color(0xFF92979D),fontSize=11.sp)
                             }
+                            TextButton(onClick={editingHolding=null;showHoldingDialog=true}){Text("+ Asset",fontSize=11.sp)}
+                            TextButton(onClick={showPortfolioHoldings=!showPortfolioHoldings}){Text(if(showPortfolioHoldings)"Hide" else "Show",fontSize=11.sp)}
                         }
-                        Surface(Modifier.fillMaxWidth(), color = Color(0xFF142522), shape = RoundedCornerShape(24.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF5EEAD4).copy(alpha = .22f))) {
-                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                Text("TOTAL NET WORTH", color = Color(0xFF9ABAB1), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
-                                Text(money.format(cadNetWorth / 100.0), color = Color(0xFFF4FAF7), fontSize = 32.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                                Text("Balance snapshots + posted activity + holdings · CAD equivalent", color = Color(0xFF9ABAB1), fontSize = 10.sp)
-                                HorizontalDivider(color = Color.White.copy(alpha = .12f))
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("ASSETS", color = Color(0xFF9ABAB1), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                                        Text(money.format(cadAssets / 100.0), color = Color(0xFF5EEAD4), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text("LIABILITIES", color = Color(0xFF9ABAB1), fontSize = 9.sp, fontFamily = FontFamily.Monospace)
-                                        Text(money.format(cadLiabilities / 100.0), color = Color(0xFFFFA6A6), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-                        if (hasUnconvertedBalances) {
-                            Surface(Modifier.fillMaxWidth(), color = Color(0xFF302719), shape = RoundedCornerShape(12.dp)) {
-                                Text("Foreign-currency balances without a configured rate are excluded from CAD totals. Set USD and INR rates in Settings.", color = Color(0xFFFFD18A), fontSize = 11.sp, modifier = Modifier.padding(12.dp))
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("BANK & CASH ACCOUNTS", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.3.sp)
-                                Text("Everyday money", color = Color(0xFFF2F4F3), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("＋ Add", color = Color(0xFF5EEAD4)) }
-                        }
-                        val accountGroups = listOf(
-                            "CHEQUING & SAVINGS" to activeAccounts.filter { it.type in setOf("CHEQUING", "SAVINGS") },
-                            "CASH & OTHER ACCOUNTS" to activeAccounts.filter { it.type !in setOf("CHEQUING", "SAVINGS", "CREDIT_CARD") && !it.isLiability },
-                            "CREDIT CARDS & LOANS" to activeAccounts.filter { it.isLiability || it.type == "CREDIT_CARD" },
-                            "ARCHIVED ACCOUNTS" to accounts.filter { it.archived }
-                        )
-                        accountGroups.forEach { (heading, group) ->
-                            if (group.isNotEmpty()) {
-                                Text(heading, color = Color(0xFF8B9490), fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
-                                group.forEach { account ->
-                                    val brandColor = when (account.institution.lowercase(Locale.ROOT)) {
-                                        "scotia", "scotiabank" -> Color(0xFFE53935)
-                                        "td", "td canada trust" -> Color(0xFF2E9B50)
-                                        "cibc" -> Color(0xFFC62828)
-                                        "rbc", "royal bank" -> Color(0xFF2874C8)
-                                        "sbi", "state bank of india" -> Color(0xFF2874C8)
-                                        "hdfc", "hdfc bank" -> Color(0xFF315A9B)
-                                        else -> Color(0xFF56616B)
-                                    }
-                                    Card(Modifier.fillMaxWidth().clickable { openAccountActivity(account) }, shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF171A1F)), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .07f))) {
-                                        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                                                Surface(color = brandColor.copy(alpha = .18f), shape = RoundedCornerShape(13.dp)) {
-                                                    Box(Modifier.size(44.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                                                        Text(account.institution.take(2).uppercase().ifBlank { "?" }, color = brandColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                    }
-                                                }
-                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                    Text(account.name, color = Color(0xFFF2F4F3), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                                    Text(account.institution.ifBlank { "Other institution" } + " · " + account.type.replace("_", " ").lowercase(Locale.ROOT).replaceFirstChar { it.uppercase() }, color = Color(0xFF92979D), fontSize = 10.sp)
-                                                }
-                                                Column(horizontalAlignment = androidx.compose.ui.Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(if (account.valueTracked) "EST. VALUE" else if (account.isLiability || account.type == "CREDIT_CARD") "OWED" else "BALANCE", color = Color(0xFF7D8682), fontSize = 8.sp, fontFamily = FontFamily.Monospace)
-                                                    Text(moneyForCurrency(currentBalances[account.id] ?: account.balanceMinor, account.currency), color = if (account.isLiability || account.type == "CREDIT_CARD") Color(0xFFFFA6A6) else Color(0xFFF2F4F3), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
-                                                }
-                                            }
-                                            if (account.type == "INVESTMENT") {
-                                                if (account.valueTracked) InvestmentFundingSummary(account, transactions)
-                                                TextButton(onClick = { investmentTrackingId = account.id }) {
-                                                    Text(if (account.valueTracked) "Update value / contributions" else "Track deposits + total value")
-                                                }
-                                            }
-                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                                TextButton(onClick={context.startActivity(Intent(context,AccountVaultActivity::class.java).putExtra("accountId",account.id))},contentPadding=PaddingValues(horizontal=6.dp,vertical=0.dp)){Text("DETAILS",fontSize=10.sp)}
-                                                TextButton(onClick = { reconcileId=account.id }, contentPadding = PaddingValues(horizontal=6.dp,vertical=0.dp)) { Text("CHECK",fontSize=10.sp) }
-                                                }
-                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                                TextButton(onClick = { openAccountActivity(account) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("ACTIVITY", fontSize = 10.sp) }
-                                                TextButton(onClick = { editingAccount = if (account.valueTracked) account else account.copy(balanceMinor = currentBalances[account.id] ?: account.balanceMinor); showAccountDialog = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("EDIT", fontSize = 10.sp) }
-                                                TextButton(onClick = { deleteAccountId=account.id }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("DELETE", color = MaterialTheme.colorScheme.error, fontSize = 10.sp) }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (accounts.isEmpty()) {
-                            Surface(Modifier.fillMaxWidth(), color = Color(0xFF171A1F), shape = RoundedCornerShape(16.dp)) {
-                                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("No accounts added yet", color = Color(0xFFF2F4F3), fontWeight = FontWeight.SemiBold)
-                                    Text("Add chequing, savings, credit-card or cash accounts to include them in your net worth.", color = Color(0xFF92979D), fontSize = 12.sp)
-                                }
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text("INVESTMENTS", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.3.sp)
-                                Text("Your assets", color = Color(0xFFF2F4F3), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(onClick = { editingHolding = null; showHoldingDialog = true }) { Text("＋ Add asset", color = Color(0xFF5EEAD4)) }
-                        }
+                    }
+                }
+                if(showPortfolioHoldings){
+                    item(key="portfolio-holdings-detail"){
+                        Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                         Surface(Modifier.fillMaxWidth(), color = Color(0xFF171A1F), shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .07f))) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1123,15 +1077,29 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             }
                         }
                         Text("Balances and investment values are entered manually. Returns use the saved cost basis and current value; dividends, fees and currency movements may not be included.", color = Color(0xFF7D8682), fontSize = 10.sp)
+
+                        }
                     }
-                }
                 item {
                     FinanceCard("Bulk price update") {
                         Text("Import a price list with symbol, price and currency. Review calculated holding values before updating. No online quote service is connected.",fontSize=11.sp,color=Color(0xFF92979D))
                         TextButton(onClick={pricesLauncher.launch(arrayOf("text/*","application/csv","application/octet-stream"))}){Text("Import price CSV")}
                     }
                 }
-                item { WealthHistoryPanel(viewModel,data,cadAssets,cadLiabilities,convertedHoldingValue + aggregateInvestmentValue,!hasUnconvertedBalances,usdToCadRate,inrToCadRate) }
+
+                }
+                item(key="portfolio-history-toggle"){
+                    Surface(Modifier.fillMaxWidth().clickable{showPortfolioHistory=!showPortfolioHistory},shape=RoundedCornerShape(16.dp),color=Color(0xFF14161A)){
+                        Row(Modifier.padding(14.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                            Column(Modifier.weight(1f)){
+                                Text("History & investment journal",fontWeight=FontWeight.SemiBold,fontSize=14.sp)
+                                Text("${data.planning.worth.size} saved net worth snapshots",color=Color(0xFF92979D),fontSize=11.sp)
+                            }
+                            Text(if(showPortfolioHistory)"Hide" else "Show",color=Color(0xFF5EEAD4),fontSize=12.sp)
+                        }
+                    }
+                }
+                if(showPortfolioHistory){ item { WealthHistoryPanel(viewModel,data,cadAssets,cadLiabilities,convertedHoldingValue + aggregateInvestmentValue,!hasUnconvertedBalances,usdToCadRate,inrToCadRate) } }
             }
             if (selectedTab == "Settings") {
             item {
@@ -1317,6 +1285,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 TextButton(onClick={reportLauncher.launch("Budget-$selectedMonth.csv")}){Text("Export monthly report")}
             }
             item { PlanningBudgetCard(viewModel,data,selectedMonth,summary,cardSummary,monthlyBudgetMinor,priorSummary,usdToCadRate,inrToCadRate) }
+            item(key="budget-account-spending"){ AccountSpendingPanel(spendingByAccount,monthName,::openTransaction) }
+            item(key="budget-groups") {
+                val p=data.planning.plans.firstOrNull{it.month==selectedMonth.toString()}
+                val prior=data.planning.plans.firstOrNull{it.month==selectedMonth.minusMonths(1).toString()}
+                val base=p?.householdLimit?:0L
+                val rollover=if(p?.rollover==true&&prior!=null&&prior.householdLimit>0&&priorSummary.unconverted==0)
+                    (prior.householdLimit-priorSummary.expenses.coerceAtLeast(0)).coerceAtLeast(0) else 0L
+                BudgetGroupPanel(viewModel,data,selectedMonth,summary,cardSummary,base+rollover,chosenCardLimit)
+            }
+
             item {
                 val groups=budgetCategories.filter{it.name.contains(" / ")}.groupBy{it.name.substringBefore(" / ")}
                 if(groups.isNotEmpty())FinanceCard("Category groups"){
@@ -1377,6 +1355,11 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
 
                             TextButton(onClick={reconcileId=portfolioAccountId}){Text("Reconcile account balance")}
                             TextButton(onClick={context.startActivity(Intent(context,AccountVaultActivity::class.java).putExtra("accountId",portfolioAccountId))}){Text("Private account details") }
+                            if(active?.type=="INVESTMENT"){
+                                if(active.valueTracked&&InvestmentTracking.validAccount(active))FinanceCard("Investment funding"){InvestmentFundingSummary(active,transactions)}
+                                TextButton(onClick={investmentTrackingId=active.id}){Text(if(active.valueTracked)"Update value / contributions" else "Track deposits + total value")}
+                            }
+
                         }
                         Text("Every transaction, in one place.", color = Color(0xFF8B9490), fontSize = 12.sp)
                     }
@@ -1845,6 +1828,11 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             text = { Column { Text("Raw visible text only. No transactions have been imported.", style = MaterialTheme.typography.bodySmall); Text(screenPreviewText.ifBlank { "No readable text was captured." }, style = MaterialTheme.typography.bodySmall) } },
             confirmButton = { TextButton(onClick = { showScreenPreview = false }) { Text("Close") } }
         )
+    }
+    if(showHomeEditor)HomeEditor(homeCards,{showHomeEditor=false}){selection->
+        homeCards=HomeDashboard.normalize(selection)
+        settingsPrefs.edit().putString("home_card_order",homeCards.joinToString(",")).apply()
+        showHomeEditor=false
     }
     investmentTrackingId?.let { id -> accounts.firstOrNull { it.id == id }?.let { account ->
         InvestmentTrackingDialog(account, onDismiss = { investmentTrackingId = null }, onSave = { saved ->

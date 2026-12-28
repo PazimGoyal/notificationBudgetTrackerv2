@@ -8,8 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class, TransferDismissal::class, MonthlyPlan::class, MonthlyCategoryLimit::class, PlannedBill::class, SavingsGoal::class, WorthSnapshot::class, AccountCheck::class, TransactionSplit::class, TransactionNote::class, RefundLink::class, InvestmentEvent::class, HoldingMaturity::class, SavedSearch::class, ManualEdit::class],
-    version = 11,
+    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class, TransferDismissal::class, MonthlyPlan::class, MonthlyCategoryLimit::class, PlannedBill::class, SavingsGoal::class, WorthSnapshot::class, AccountCheck::class, TransactionSplit::class, TransactionNote::class, RefundLink::class, InvestmentEvent::class, HoldingMaturity::class, SavedSearch::class, ManualEdit::class, MonthlyGroupLimit::class],
+    version = 12,
     exportSchema = false
 )
 abstract class BudgetDatabase : RoomDatabase() {
@@ -123,12 +123,19 @@ abstract class BudgetDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE categories ADD COLUMN budgetGroup TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE TABLE IF NOT EXISTS monthly_group_limits (month TEXT NOT NULL, groupId TEXT NOT NULL, scope TEXT NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY(month,groupId,scope))")
+            }
+        }
+
         fun get(context: Context): BudgetDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(
                 context.applicationContext,
                 BudgetDatabase::class.java,
                 "personal-budget.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11).build().also { INSTANCE = it }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build().also { INSTANCE = it }
         }
     }
 }

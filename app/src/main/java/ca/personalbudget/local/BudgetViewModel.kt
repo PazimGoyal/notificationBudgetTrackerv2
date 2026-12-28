@@ -34,6 +34,7 @@ class BudgetRepository(private val database: BudgetDatabase) {
         PlanningData(checks=checks,splits=splits,notes=notes,refunds=refunds)
     }) { a,b -> a.copy(checks=b.checks,splits=b.splits,notes=b.notes,refunds=b.refunds) }
         .combine(combine(planningDao.observeEvents(),planningDao.observeMaturities(),planningDao.observeSearches()) { events,maturities,searches -> PlanningData(events=events,maturities=maturities,searches=searches) }) { a,b -> a.copy(events=b.events,maturities=b.maturities,searches=b.searches) }
+        .combine(planningDao.observeGroupLimits()) { p, limits -> p.copy(groupLimits=limits) }
     val data = combine(dao.observeAll(), dao.observeCategories(), dao.observeAccounts(),
         dao.observeHoldings(), dao.observeImportBatches()) { rows, categories, accounts, holdings, batches ->
         BudgetData(rows, categories, accounts, holdings, batches)
