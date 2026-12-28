@@ -111,6 +111,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
     var csvPreview by remember { mutableStateOf<CsvManager.CsvPreview?>(null) }
     var csvPreviewLoading by remember { mutableStateOf(false) }
     var csvDateColumn by remember { mutableStateOf<Int?>(null) }
+    var csvDateFormat by remember { mutableStateOf("AUTO") }
+    var csvDateFormatMenu by remember { mutableStateOf(false) }
     var csvDescriptionColumn by remember { mutableStateOf<Int?>(null) }
     var csvAmountColumn by remember { mutableStateOf<Int?>(null) }
     var csvDebitColumn by remember { mutableStateOf<Int?>(null) }
@@ -271,6 +273,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
             csvPreview = null
             csvPreviewLoading = true
             csvClosingBalanceText = ""
+            csvDateFormat = "AUTO"
             showImportAccountDialog = true
             scope.launch {
                 runCatching { CsvManager.readPreview(context, uri) }
@@ -319,7 +322,7 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 else -> 0.0
             }
         }
-        val previewDates = rows.mapNotNull { row -> cell(row, csvDateColumn)?.let { parseFilterDate(it, false) } }.sorted()
+        val previewDates = rows.mapNotNull { row -> cell(row, csvDateColumn)?.let { CsvManager.parseDateForPreview(it, csvDateFormat) } }.sorted()
         val previewDateRange = if (previewDates.isNotEmpty()) {
             SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.first())) + " → " +
                 SimpleDateFormat("yyyy-MM-dd", Locale.CANADA).format(Date(previewDates.last()))
@@ -329,8 +332,9 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                 (amountAt(row, csvAmountColumn) == null && amountAt(row, csvDebitColumn) == null && amountAt(row, csvCreditColumn) == null)
         }
         val potentialDuplicates = rows.count { row ->
-            val dateStart = cell(row, csvDateColumn)?.let { parseFilterDate(it, false) }
-            val dateEnd = cell(row, csvDateColumn)?.let { parseFilterDate(it, true) }
+            val parsedDate = cell(row, csvDateColumn)?.let { CsvManager.parseDateForPreview(it, csvDateFormat) }
+            val dateStart = parsedDate
+            val dateEnd = parsedDate?.plus(24L * 60L * 60L * 1000L - 1L)
             val merchant = cell(row, csvDescriptionColumn)
             val debit = amountAt(row, csvDebitColumn)
             val credit = amountAt(row, csvCreditColumn)
@@ -386,6 +390,16 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                         Text("2 · MAP CSV COLUMNS", color = Color(0xFF5EEAD4), fontWeight = FontWeight.SemiBold)
                         Text("Choose which columns contain each value. The import will not guess after you confirm these mappings.")
                         CsvColumnPicker("Date *", preview.headers, csvDateColumn, { csvDateColumn = it })
+                        Box {
+                            OutlinedButton(onClick = { csvDateFormatMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("Date format: " + if (csvDateFormat == "AUTO") "Auto (reject ambiguous dates)" else csvDateFormat)
+                            }
+                            DropdownMenu(expanded = csvDateFormatMenu, onDismissRequest = { csvDateFormatMenu = false }) {
+                                listOf("AUTO", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD", "YYYYMMDD").forEach { option ->
+                                    DropdownMenuItem(text = { Text(if (option == "AUTO") "Auto (reject ambiguous dates)" else option) }, onClick = { csvDateFormat = option; csvDateFormatMenu = false })
+                                }
+                            }
+                        }
                         CsvColumnPicker("Description / merchant *", preview.headers, csvDescriptionColumn, { csvDescriptionColumn = it })
                         CsvColumnPicker("Amount (signed)", preview.headers, csvAmountColumn, { csvAmountColumn = it }, allowNone = true)
                         if (csvAmountColumn != null) {
@@ -465,7 +479,8 @@ private fun BudgetScreen(dao: TransactionDao, onNotificationAccess: () -> Unit) 
                             currencyColumn = csvCurrencyColumn,
                             categoryColumn = csvCategoryColumn,
                             typeColumn = csvTypeColumn,
-                            positiveAmountDirection = csvPositiveDirection
+                            positiveAmountDirection = csvPositiveDirection,
+                            dateFormat = csvDateFormat
                         )
                         showImportAccountDialog = false
                         pendingCsvUri = null
