@@ -242,6 +242,9 @@ interface TransactionDao {
     @Query("UPDATE categories SET monthlyBudgetMinor = :budgetMinor WHERE name = :name")
     suspend fun updateCategoryBudget(name: String, budgetMinor: Long)
 
+    @Query("UPDATE categories SET budgetGroup=:groupId WHERE name=:name")
+    suspend fun updateCategoryGroup(name: String, groupId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveMerchantRule(rule: MerchantRule)
 
@@ -603,7 +606,7 @@ interface TransactionDao {
         val cleaned = newName.trim()
         if (cleaned.isBlank() || cleaned.equals(sourceName, ignoreCase = true)) return
         require(findCategory(cleaned) == null) { "That category already exists. Use Merge instead." }
-        insertCategory(Category(cleaned, source.monthlyBudgetMinor))
+        insertCategory(source.copy(name=cleaned, budgetGroup=source.budgetGroup.ifBlank { BudgetGroups.automatic(source.name).name }))
         saveCategoryAlias(CategoryAlias(sourceName, cleaned))
         redirectCategoryAliases(sourceName, cleaned)
         reassignTransactionsForCategory(sourceName, cleaned)

@@ -252,6 +252,23 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                 }
                 TextButton(onClick=onBudget){Text("Open budget")}
             }
+            "budget_groups"->{
+                var groupScope by remember { mutableStateOf(BudgetScope.HOUSEHOLD) }
+                Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                    BudgetScope.entries.forEach{option->FilterChip(selected=groupScope==option,onClick={groupScope=option},label={Text(option.label)})}
+                }
+                val groupSummary=if(groupScope==BudgetScope.HOUSEHOLD)c.summary else c.cardSummary
+                val groups=BudgetGroups.calculate(groupSummary,c.data.categories,c.data.planning.groupLimits,c.month.toString(),groupScope)
+                groups.forEach{group->
+                    val limit=group.limit
+                    AmountRow(group.group.label,if(limit==null)cad(group.spent) else cad(group.spent)+" / "+cad(limit),
+                        if(limit!=null&&group.spent>limit)rose else Color(0xFFF2F4F3))
+                    if(limit!=null&&limit>0)LinearProgressIndicator(progress={(group.spent.toDouble()/limit).toFloat().coerceIn(0f,1f)},
+                        modifier=Modifier.fillMaxWidth().height(4.dp),color=if(group.spent>limit)rose else mint)
+                }
+                RateNotice(groupSummary.unconverted)
+                TextButton(onClick=onBudget){Text("Manage budget groups")}
+            }
             "spending_pace"->{
                 val days=if(c.month==YearMonth.from(today))today.dayOfMonth else c.month.lengthOfMonth()
                 MetricValue(cad(net/days),"Average net expenses per day")

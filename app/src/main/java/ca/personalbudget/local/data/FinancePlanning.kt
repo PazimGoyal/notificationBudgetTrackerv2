@@ -72,7 +72,8 @@ data class PlanningData(
     val worth: List<WorthSnapshot> = emptyList(), val checks: List<AccountCheck> = emptyList(),
     val splits: List<TransactionSplit> = emptyList(), val notes: List<TransactionNote> = emptyList(),
     val refunds: List<RefundLink> = emptyList(), val events: List<InvestmentEvent> = emptyList(),
-    val maturities: List<HoldingMaturity> = emptyList(), val searches: List<SavedSearch> = emptyList()
+    val maturities: List<HoldingMaturity> = emptyList(), val searches: List<SavedSearch> = emptyList(),
+    val groupLimits: List<MonthlyGroupLimit> = emptyList()
 )
 
 object FinancePlanning {
@@ -137,6 +138,13 @@ object FinancePlanning {
 
 @Dao
 interface PlanningDao {
+    @Query("SELECT * FROM monthly_group_limits ORDER BY month, groupId, scope") fun observeGroupLimits(): Flow<List<MonthlyGroupLimit>>
+    @Query("SELECT * FROM monthly_group_limits ORDER BY month, groupId, scope") suspend fun allGroupLimits(): List<MonthlyGroupLimit>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveGroupLimit(row: MonthlyGroupLimit)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun restoreGroupLimits(rows: List<MonthlyGroupLimit>)
+    @Query("DELETE FROM monthly_group_limits") suspend fun clearGroupLimits()
+    @Query("DELETE FROM monthly_group_limits WHERE month=:month AND groupId=:groupId AND scope=:scope")
+    suspend fun deleteGroupLimit(month: String, groupId: String, scope: String)
     @Query("SELECT * FROM monthly_plans ORDER BY month") fun observePlans(): Flow<List<MonthlyPlan>>
     @Query("SELECT * FROM monthly_plans ORDER BY month") suspend fun allPlans(): List<MonthlyPlan>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun saveMonthlyPlan(row: MonthlyPlan)

@@ -1286,6 +1286,15 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             }
             item { PlanningBudgetCard(viewModel,data,selectedMonth,summary,cardSummary,monthlyBudgetMinor,priorSummary,usdToCadRate,inrToCadRate) }
             item(key="budget-account-spending"){ AccountSpendingPanel(spendingByAccount,monthName,::openTransaction) }
+            item(key="budget-groups") {
+                val p=data.planning.plans.firstOrNull{it.month==selectedMonth.toString()}
+                val prior=data.planning.plans.firstOrNull{it.month==selectedMonth.minusMonths(1).toString()}
+                val base=p?.householdLimit?:0L
+                val rollover=if(p?.rollover==true&&prior!=null&&prior.householdLimit>0&&priorSummary.unconverted==0)
+                    (prior.householdLimit-priorSummary.expenses.coerceAtLeast(0)).coerceAtLeast(0) else 0L
+                BudgetGroupPanel(viewModel,data,selectedMonth,summary,cardSummary,base+rollover,chosenCardLimit)
+            }
+
             item {
                 val groups=budgetCategories.filter{it.name.contains(" / ")}.groupBy{it.name.substringBefore(" / ")}
                 if(groups.isNotEmpty())FinanceCard("Category groups"){

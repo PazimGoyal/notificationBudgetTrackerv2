@@ -210,6 +210,24 @@ class ImportDatabaseTest {
         PlanningBackup.validate(restored,emptyList())
         assertEquals(planning.allPlans(),restored.plans)
     }
+    @Test fun groupLimitsAndCategoryOverridesPersistAndRestore() = runBlocking {
+        dao.insertCategory(Category("Travel"))
+        dao.updateCategoryGroup("Travel","LIFESTYLE")
+        assertEquals("LIFESTYLE",dao.findCategory("Travel")!!.budgetGroup)
+        dao.renameCategory("Travel","Trips")
+        assertEquals("LIFESTYLE",dao.findCategory("Trips")!!.budgetGroup)
+        val planning=db.planning()
+        val limit=MonthlyGroupLimit("2026-12","FOOD","CARD",80000)
+        planning.saveGroupLimit(limit)
+        val encoded=PlanningBackup.encode(planning)
+        val restored=PlanningBackup.decode(encoded,6)
+        PlanningBackup.validate(restored,emptyList())
+        assertEquals(listOf(limit),restored.groupLimits)
+        planning.clearGroupLimits()
+        PlanningBackup.replace(planning,restored)
+        assertEquals(listOf(limit),planning.allGroupLimits())
+        assertTrue(PlanningBackup.decode(encoded,5).groupLimits.isEmpty())
+    }
     @Test fun manualEditUndoRestoresOriginalAndRefusesChangedRow() = runBlocking {
         CsvManager.importTransactions(db,preview(row),account,mapping)
         val tx=dao.allTransactions().single()

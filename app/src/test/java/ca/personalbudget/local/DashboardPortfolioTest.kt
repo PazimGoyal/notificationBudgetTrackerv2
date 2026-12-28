@@ -24,7 +24,12 @@ class DashboardPortfolioTest {
             tx(9,"USD","PURCHASE",1000,currency="USD"),tx(10,null,"PURCHASE",200),
             tx(11,"Scotia","HOLD",1000,status="PENDING"))
         val by=SpendingByAccount.summarize(rows,accounts,1.5,null)
-        assertEquals(BudgetAnalytics.summarize(rows,1.5,null,accounts=accounts).expenses,by.sumOf{it.expenses})
+        val household=BudgetAnalytics.summarize(rows,1.5,null,accounts=accounts)
+        assertEquals(household.expenses,by.sumOf{it.expenses})
+        assertEquals(household.expenses,BudgetGroups.calculate(household,emptyList(),emptyList(),"2020-01",BudgetScope.HOUSEHOLD).sumOf{it.spent})
+        val cardSummary=BudgetAnalytics.summarize(FinancePlanning.cardRows(rows,accounts),1.5,null)
+        assertEquals(by.filter{it.account?.type=="CREDIT_CARD"}.sumOf{it.expenses},
+            BudgetGroups.calculate(cardSummary,emptyList(),emptyList(),"2020-01",BudgetScope.CARD).sumOf{it.spent})
         assertEquals(4_500L,by.first{it.account==credit}.expenses)
         assertEquals(5_000L,by.first{it.account==credit}.outflow)
         assertEquals(5_300L,by.first{it.account==bank}.outflow)
@@ -65,9 +70,9 @@ class DashboardPortfolioTest {
         assertTrue(PortfolioPresentation.ledgerTrend(bank,emptyList()).isEmpty())
     }
 
-    @Test fun dashboardHasThirtyUniqueOptionsAndRoundTripsOrder(){
-        assertEquals(30,HomeDashboard.options.size)
-        assertEquals(30,HomeDashboard.options.map{it.id}.distinct().size)
+    @Test fun dashboardHasThirtyOneUniqueOptionsAndRoundTripsOrder(){
+        assertEquals(31,HomeDashboard.options.size)
+        assertEquals(31,HomeDashboard.options.map{it.id}.distinct().size)
         assertEquals(HomeDashboard.defaults,HomeDashboard.load(null))
         assertTrue(HomeDashboard.load("").isEmpty())
         val order=HomeDashboard.normalize(listOf("income","expenses","income","unknown","net_worth"))

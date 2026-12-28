@@ -33,6 +33,7 @@ object HomeDashboard {
         Option("refunds","Purchases & refunds","Gross spending, refunds and net total"),
         Option("income_sources","Income sources","Posted income by merchant"),
         Option("category_limits","Category limits","Actual spend versus planned category limits"),
+        Option("budget_groups","Budget groups","Progress against household or card group limits"),
         Option("spending_pace","Spending pace","Average daily net expenses and projection")
     )
     val defaults=listOf("net_worth","card_budget","weekly_trend","account_spending")
