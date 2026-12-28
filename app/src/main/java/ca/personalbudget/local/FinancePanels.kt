@@ -1,0 +1,485 @@
+package ca.personalbudget.local
+
+import androidx.compose.foundation.layout.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import ca.personalbudget.local.data.*
+import java.math.BigDecimal
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.temporal.ChronoUnit
+import java.util.UUID
+
+private val mint = Color(0xFF5EEAD4)
+private val muted = Color(0xFF92979D)
+private val amber = Color(0xFFFFD18A)
+private fun minorText(value: Long) = BigDecimal.valueOf(value,2).toPlainString()
+private fun cad(value: Long) = moneyForCurrency(value,"CAD")
+private fun iso(value: String) = runCatching { LocalDate.parse(value) }.getOrNull()
+private fun newId() = UUID.randomUUID().toString()
+
+@Composable
+internal fun FinanceCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape=RoundedCornerShape(16.dp), color=Color(0xFF14161A)) {
+        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(title,color=mint,fontWeight=FontWeight.SemiBold)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Detail(label: String, value: String, warning: Boolean = false) {
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        Text(label,Modifier.weight(1f),color=muted,fontSize=12.sp)
+        Text(value,color=if(warning) amber else Color(0xFFF2F4F3),fontFamily=FontFamily.Monospace,fontSize=12.sp)
+    }
+}
+
+@Composable
+private fun Field(label: String, value: String, change: (String)->Unit) {
+    OutlinedTextField(value,change,label={Text(label)},modifier=Modifier.fillMaxWidth(),singleLine=true)
+}
+
+@Composable
+private fun Choice(label: String, value: String, items: List<Pair<String,String>>, change: (String)->Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick={expanded=true},modifier=Modifier.fillMaxWidth()) { Text(label+": "+(items.firstOrNull{it.first==value}?.second ?: "Unavailable")) }
+        DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
+            items.forEach { (id,name) -> DropdownMenuItem(text={Text(name)},onClick={change(id);expanded=false}) }
+        }
+    }
+}
+
+@Composable
+private fun FinanceDialog(title: String, close: ()->Unit, save: ()->Unit, valid: Boolean = true, content: @Composable ColumnScope.()->Unit) {
+    AlertDialog(onDismissRequest=close,title={Text(title)},text={
+        Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)
+    }, confirmButton={TextButton(onClick=save,enabled=valid){Text("Save")}},dismissButton={TextButton(onClick=close){Text("Cancel")}})
+}
+
+@Composable
+internal fun PlanningBudgetCard(vm: BudgetViewModel, data: BudgetData, month: YearMonth, summary: MonthlySummary,
+                                cardSummary: MonthlySummary, legacyLimit: Long, previousSummary: MonthlySummary,
+                                usd: Double?, inr: Double?) {
+    val plan = data.planning.plans.firstOrNull { it.month == month.toString() }
+    val previous = data.planning.plans.firstOrNull { it.month == month.minusMonths(1).toString() }
+    val roll = if (plan?.rollover == true && previous != null && previous.householdLimit > 0 && previousSummary.unconverted == 0)
+        (previous.householdLimit-previousSummary.expenses.coerceAtLeast(0)).coerceAtLeast(0) else 0L
+    val limit = plan?.householdLimit ?: 0L
+    val cardLimit = plan?.cardLimit ?: legacyLimit
+    var edit by remember { mutableStateOf(false) }
+    val today=LocalDate.now()
+    val bills = data.planning.bills.flatMap { b ->
+        FinancePlanning.dueDates(b,month.atEndOfMonth(),month.atDay(1)).map { b to it }
+    }
+    val plannedBills = bills.mapNotNull { (bill,_) -> Money.cad(bill.amount,bill.currency,usd,inr) }.sum()
+    val remainingBills = bills.filter { (b,d) -> b.lastPaidDue.isBlank() || d > LocalDate.parse(b.lastPaidDue) }
+        .mapNotNull { (b,_) -> Money.cad(b.amount,b.currency,usd,inr) }.sum()
+    FinanceCard("Household plan · $month") {
+        Detail("Expected income",plan?.incomeTarget?.takeIf{it>0}?.let(::cad) ?: "Not set")
+        Detail("Actual income",cad(summary.income))
+        Detail("Expenses",cad(summary.expenses))
+        val fixedCategories=data.planning.limits.filter{it.month==month.toString()&&it.fixed}.map{it.category}.toSet()
+        if(fixedCategories.isNotEmpty()){
+            val fixedSpend=summary.categories.filterKeys{it in fixedCategories}.values.sum()
+            Detail("Fixed category expenses",cad(fixedSpend))
+            Detail("Other / flexible expenses",cad(summary.expenses-fixedSpend))
+        }
+        Detail("Net savings",cad(summary.savings),summary.savings<0)
+        if(summary.unconverted>0)Text("${summary.unconverted} foreign-currency rows excluded until rates are set.",color=amber,fontSize=11.sp)
+        if (summary.income>0) Detail("Savings rate","%.1f%%".format(java.util.Locale.CANADA,summary.savings.toDouble()/summary.income*100))
+        Detail("Household limit",if(limit>0) cad(limit+roll) else "Not set")
+        if (roll>0) Detail("Rollover from prior month",cad(roll))
+        if (limit>0) {
+            Detail("Remaining",cad(limit+roll-summary.expenses),summary.expenses>limit+roll)
+            LinearProgressIndicator(progress={(summary.expenses.toDouble()/(limit+roll)).coerceIn(0.0,1.0).toFloat()},modifier=Modifier.fillMaxWidth())
+        }
+        Detail("Scheduled bills",cad(plannedBills)); Detail("Not confirmed paid",cad(remainingBills))
+        if (bills.any { (b,_) -> Money.cad(b.amount,b.currency,usd,inr)==null }) Text("Some bill amounts excluded; set exchange rates.",color=amber,fontSize=11.sp)
+        if (month==YearMonth.from(today)) {
+            val projection = BudgetAnalytics.spendingProjection(summary.expenses,today)
+            Detail("Projected expenses (daily pace)",cad(projection))
+            if ((plan?.incomeTarget ?: 0L)>0) Detail("Projected savings",cad(requireNotNull(plan).incomeTarget-projection))
+            val payday = plan?.nextPayday?.let(::iso)
+            if (payday!=null && payday>=today && limit>0) {
+                val days=ChronoUnit.DAYS.between(today,payday).coerceAtLeast(1)
+                Detail("Daily allowance until payday",cad((limit+roll-summary.expenses-remainingBills).coerceAtLeast(0)/days))
+                Text("Estimate reserves unconfirmed scheduled bills; not a bank balance.",color=muted,fontSize=11.sp)
+            }
+        }
+        HorizontalDivider()
+        Text("Credit-card budget",fontWeight=FontWeight.SemiBold)
+        Detail("Posted net card spending",cad(cardSummary.expenses))
+        Detail("Card limit",if(cardLimit>0) cad(cardLimit) else "Not set")
+        if(cardLimit>0) {
+            Detail("Remaining",cad(cardLimit-cardSummary.expenses),cardSummary.expenses>cardLimit)
+            LinearProgressIndicator(progress={(cardSummary.expenses.toDouble()/cardLimit).coerceIn(0.0,1.0).toFloat()},modifier=Modifier.fillMaxWidth())
+        }
+        if(data.accounts.none{it.type=="CREDIT_CARD"}) Text("Add/assign credit-card accounts to track this budget.",color=amber,fontSize=11.sp)
+        if(cardSummary.unconverted>0) Text("Card totals omit unconverted amounts.",color=amber,fontSize=11.sp)
+        TextButton(onClick={edit=true}){Text("Edit monthly plan")}
+    }
+    if(edit) {
+        var household by remember { mutableStateOf(minorText(limit)) }
+        var income by remember { mutableStateOf(minorText(plan?.incomeTarget?:0)) }
+        var card by remember { mutableStateOf(minorText(cardLimit)) }
+        var payday by remember { mutableStateOf(plan?.nextPayday.orEmpty()) }
+        var rollover by remember { mutableStateOf(plan?.rollover?:false) }
+        val h=Money.parse(household); val i=Money.parse(income); val c=Money.parse(card)
+        FinanceDialog("Plan for $month",{edit=false},{
+            vm.savePlanning { vm.planningDao.saveMonthlyPlan(MonthlyPlan(month.toString(),h!!,i!!,c!!,payday,rollover)) };edit=false
+        },h!=null&&h>=0&&i!=null&&i>=0&&c!=null&&c>=0&&(payday.isBlank()||iso(payday)!=null)) {
+            Field("Household limit (CAD, 0 = unset)",household){household=it}
+            Field("Expected income (CAD)",income){income=it}
+            Field("Credit-card limit (CAD)",card){card=it}
+            Field("Next payday (YYYY-MM-DD, optional)",payday){payday=it}
+            Row { Checkbox(rollover,{rollover=it}); Text("Carry unused prior month's household budget",Modifier.padding(top=12.dp)) }
+            Text("This plan applies only to $month. Prior month rollover is calculated from actual recorded spending.",color=muted,fontSize=11.sp)
+        }
+    }
+}
+
+@Composable
+internal fun CategoryMonthEditor(vm: BudgetViewModel, month: YearMonth, category: Category, current: MonthlyCategoryLimit?, close: ()->Unit) {
+    var amount by remember { mutableStateOf(minorText(current?.amount ?: category.monthlyBudgetMinor)) }
+    var fixed by remember{mutableStateOf(current?.fixed?:false)}
+    val parsed=Money.parse(amount)
+    FinanceDialog("${category.name} · $month",close,{
+        vm.savePlanning { vm.planningDao.saveMonthlyCategoryLimit(MonthlyCategoryLimit(month.toString(),category.name,parsed!!,fixed)) };close()
+    },parsed!=null&&parsed>=0) {
+        Field("Limit for this month (CAD)",amount){amount=it}
+        Row{Checkbox(fixed,{fixed=it});Text("Fixed / essential category",Modifier.padding(top=12.dp))}
+        Text("Default category limit: "+cad(category.monthlyBudgetMinor),color=muted)
+        TextButton(onClick={vm.savePlanning{vm.planningDao.deleteLimit(month.toString(),category.name)};close()}){Text("Use default category limit")}
+        TextButton(enabled=parsed!=null&&parsed>=0,onClick={vm.savePlanning{vm.dao.updateCategoryBudget(category.name,parsed!!)};close()}){Text("Save as default for all unplanned months")}
+    }
+}
+
+@Composable
+internal fun BillsPanel(vm: BudgetViewModel, data: BudgetData) {
+    var edit by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<PlannedBill?>(null) }
+    val today=LocalDate.now()
+    val scheduled = data.planning.bills.map { it to FinancePlanning.nextUnpaid(it,today) }
+        .sortedBy { it.second ?: LocalDate.MAX }
+    FinanceCard("Payment calendar") {
+        Text("Confirm bills as paid only after the corresponding payment is recorded. Schedules never create transactions.",color=muted,fontSize=12.sp)
+        if(scheduled.isEmpty()) Text("No scheduled payments yet.",color=muted)
+        scheduled.forEach { (bill,due) ->
+            HorizontalDivider()
+            Text(bill.name,fontWeight=FontWeight.SemiBold)
+            Detail(bill.cadence.lowercase().replaceFirstChar{it.uppercase()},moneyForCurrency(bill.amount,bill.currency))
+            Detail("Next unpaid",due?.toString() ?: "None",due!=null&&due<today)
+            val history = data.transactions.filter { it.status=="POSTED" && it.currency==bill.currency &&
+                (bill.accountId==null||it.accountId==bill.accountId) && it.kind in setOf("PURCHASE","FEE","CARD_PAYMENT") &&
+                CategoryEngine.normalize(it.merchant)==CategoryEngine.normalize(bill.merchant) }
+                .sortedByDescending { it.occurredAt }
+            history.firstOrNull()?.let { recent ->
+                Detail("Latest matching payment",moneyForCurrency(recent.amountMinor,recent.currency)+" · "+StatementDates.localDay(recent.occurredAt))
+                if(recent.amountMinor>bill.amount) Detail("Above planned amount",moneyForCurrency(recent.amountMinor-bill.amount,bill.currency),true)
+                if(history.size>=2 && recent.amountMinor>history[1].amountMinor) Detail("Increase vs previous",moneyForCurrency(recent.amountMinor-history[1].amountMinor,bill.currency),true)
+            }
+            Row {
+                TextButton(onClick={selected=bill;edit=true}){Text("Edit")}
+                if(due!=null&&due<=today) TextButton(onClick={vm.savePlanning{vm.planningDao.savePlannedBill(bill.copy(lastPaidDue=due.toString()))}}){Text("Confirm paid")}
+                if(bill.lastPaidDue.isNotBlank()) TextButton(onClick={vm.savePlanning{vm.planningDao.savePlannedBill(bill.copy(lastPaidDue=""))}}){Text("Reset paid")}
+            }
+        }
+        TextButton(onClick={selected=null;edit=true}){Text("+ Schedule payment")}
+    }
+    if(edit) {
+        val old=selected
+        var name by remember { mutableStateOf(old?.name.orEmpty()) }
+        var merchant by remember { mutableStateOf(old?.merchant.orEmpty()) }
+        var amount by remember { mutableStateOf(old?.amount?.let(::minorText).orEmpty()) }
+        var currency by remember { mutableStateOf(old?.currency?:"CAD") }
+        var date by remember { mutableStateOf(old?.firstDue?:today.toString()) }
+        var cadence by remember { mutableStateOf(old?.cadence?:"MONTHLY") }
+        var account by remember { mutableStateOf(old?.accountId.orEmpty()) }
+        val a=Money.parse(amount); val d=iso(date)
+        FinanceDialog("Scheduled payment",{edit=false},{
+            val preserve = old!=null && old.firstDue==date && old.cadence==cadence
+            vm.savePlanning{vm.planningDao.savePlannedBill(PlannedBill(old?.id?:newId(),name.trim(),merchant.trim().ifBlank{name.trim()},a!!,currency,date,cadence,account.ifBlank{null},if(preserve)old!!.lastPaidDue else ""))}
+            edit=false
+        },name.isNotBlank()&&a!=null&&a>0&&d!=null) {
+            Field("Name",name){name=it};Field("Merchant (for matching)",merchant){merchant=it}
+            Field("Expected amount",amount){amount=it}
+            Choice("Currency",currency,listOf("CAD","USD","INR").map{it to it}){currency=it}
+            Field("First due (YYYY-MM-DD)",date){date=it}
+            Choice("Frequency",cadence,listOf("WEEKLY","BIWEEKLY","MONTHLY","QUARTERLY","ANNUAL","ONCE").map{it to it}){cadence=it}
+            Choice("Payment account",account,listOf("" to "Any account")+data.accounts.map{it.id to it.name}){account=it}
+            old?.let { TextButton(onClick={vm.savePlanning{vm.planningDao.deletePlannedBill(it.id)};edit=false}){Text("Remove schedule",color=MaterialTheme.colorScheme.error)} }
+        }
+    }
+}
+
+@Composable
+internal fun GoalsPanel(vm: BudgetViewModel,data: BudgetData,balances: Map<String,Long>,usd: Double?,inr: Double?) {
+    var selected by remember { mutableStateOf<SavingsGoal?>(null) };var editing by remember { mutableStateOf(false) }
+    FinanceCard("Savings targets") {
+        Text("Assign a dedicated savings account for automatic progress, or record contributions manually. No extra ledger movement is created.",color=muted,fontSize=12.sp)
+        data.planning.goals.forEach { goal ->
+            HorizontalDivider()
+            Text(goal.name,fontWeight=FontWeight.SemiBold)
+            val saved=FinancePlanning.goalSaved(goal,data.accounts,balances,usd,inr)
+            Detail("Target",cad(goal.target))
+            if(saved!=null) {
+                Detail("Saved",cad(saved));Detail("Remaining",cad((goal.target-saved).coerceAtLeast(0)))
+                LinearProgressIndicator(progress={(saved.toDouble()/goal.target).coerceIn(0.0,1.0).toFloat()},modifier=Modifier.fillMaxWidth())
+                iso(goal.targetDay)?.let { target ->
+                    val months=ChronoUnit.MONTHS.between(YearMonth.now(),YearMonth.from(target)).coerceAtLeast(0)+1
+                    if(target>=LocalDate.now()) Detail("Needed per month",cad((goal.target-saved).coerceAtLeast(0)/months))
+                }
+            } else Text("Assigned account or exchange rate unavailable.",color=amber)
+            Detail("Target date",goal.targetDay.ifBlank{"No deadline"})
+            TextButton(onClick={selected=goal;editing=true}){Text("Edit progress")}
+        }
+        TextButton(onClick={selected=null;editing=true}){Text("+ New goal")}
+    }
+    if(editing) {
+        val old=selected
+        var name by remember{mutableStateOf(old?.name.orEmpty())};var target by remember{mutableStateOf(old?.target?.let(::minorText).orEmpty())}
+        var saved by remember{mutableStateOf(minorText(old?.saved?:0))};var date by remember{mutableStateOf(old?.targetDay.orEmpty())}
+        var account by remember{mutableStateOf(old?.accountId.orEmpty())}
+        val t=Money.parse(target);val s=Money.parse(saved)
+        val accountChoices=data.accounts.filter{a->!a.isLiability&&data.planning.goals.none{g->g.id!=old?.id&&g.accountId==a.id}}
+        FinanceDialog("Savings goal",{editing=false},{
+            vm.savePlanning {
+                require(account.isBlank()||vm.planningDao.allGoals().none{it.id!=old?.id&&it.accountId==account}){"Account is already assigned to another goal."}
+                vm.planningDao.saveSavingsGoal(SavingsGoal(old?.id?:newId(),name.trim(),t!!,date,if(account.isBlank())s!! else 0L,account.ifBlank{null}))
+            };editing=false
+        },name.isNotBlank()&&t!=null&&t>0&&(account.isNotBlank()||s!=null&&s>=0)&&(date.isBlank()||iso(date)!=null)&&(account.isBlank()||accountChoices.any{it.id==account})) {
+            Field("Goal name",name){name=it};Field("Target (CAD)",target){target=it};Field("Deadline (YYYY-MM-DD, optional)",date){date=it}
+            Choice("Progress source",account,listOf("" to "Manual contributions")+accountChoices.map{it.id to it.name}){account=it}
+            if(account.isBlank())Field("Total contributed (CAD)",saved){saved=it}
+            old?.let{TextButton(onClick={vm.savePlanning{vm.planningDao.deleteSavingsGoal(it.id)};editing=false}){Text("Delete goal",color=MaterialTheme.colorScheme.error)}}
+        }
+    }
+}
+
+@Composable
+internal fun AccountReconciliationDialog(vm:BudgetViewModel,account:FinancialAccount,balance:Long,previous:AccountCheck?,close:()->Unit) {
+    var actual by remember(account.id){mutableStateOf("")}
+    val parsed=Money.parse(actual)
+    FinanceDialog("Reconcile ${account.name}",close,{
+        vm.checkAccount(account.id,parsed!!);close()
+    },parsed!=null) {
+        Detail("Calculated now",moneyForCurrency(balance,account.currency))
+        Field("Actual bank balance (${account.currency})",actual){actual=it}
+        if(parsed!=null)Detail("Difference",moneyForCurrency(parsed-balance,account.currency),parsed!=balance)
+        Text("Enter a card or loan balance as positive debt. Compare both totals at the same point in time. Saving records the difference; it does not change the account balance or create a transaction.",color=muted,fontSize=12.sp)
+        previous?.let {
+            HorizontalDivider();Text("Last recorded check · "+StatementDates.localDay(it.checkedAt))
+            Detail("Bank balance",moneyForCurrency(it.bankBalance,it.currency));Detail("App balance",moneyForCurrency(it.appBalance,it.currency))
+            Detail("Difference",moneyForCurrency(it.difference,it.currency),it.difference!=0L)
+        }
+    }
+}
+
+@Composable
+internal fun TransactionDetailsDialog(vm:BudgetViewModel,tx:Transaction,data:BudgetData,close:()->Unit) {
+    val prior = data.planning.splits.filter{it.transactionId==tx.id}
+    val note=data.planning.notes.firstOrNull{it.transactionId==tx.id}
+    val link=data.planning.refunds.firstOrNull{it.refundId==tx.id}
+    var tags by remember {mutableStateOf(note?.tags.orEmpty())}; var text by remember {mutableStateOf(note?.note.orEmpty())}
+    val context=LocalContext.current
+    var receiptUri by remember{mutableStateOf(note?.receiptUri.orEmpty())}
+    var receiptName by remember{mutableStateOf(note?.receiptName.orEmpty())}
+    var receiptError by remember{mutableStateOf("")}
+    var edits by remember{mutableStateOf<List<ManualEdit>>(emptyList())}
+    LaunchedEffect(tx.id){edits=vm.dao.manualEdits(tx.id)}
+    val receiptPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)runCatching{
+            require(uri.scheme=="content"){"Select a document from Android's file picker."}
+            context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            receiptName=context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{cursor->if(cursor.moveToFirst())cursor.getString(0)else null}?:"Receipt"
+            receiptUri=uri.toString()
+        }.onFailure{receiptError="Could not retain access to this receipt."}
+    }
+    var mode by remember {mutableStateOf(if(prior.isEmpty())"NONE" else "SPLIT")}
+    val parts=remember {mutableStateListOf<Pair<String,String>>().apply{addAll(prior.map{it.category to minorText(it.amount)})}}
+    val cat=data.categories.map{it.name}.filter{it !in setOf("Income","Transfers")}
+    val eligible=tx.status=="POSTED"&&tx.kind in setOf("PURCHASE","FEE","REFUND")&&tx.transferGroupId==null
+    val validParts=parts.mapNotNull{(category,amount)->Money.parse(amount)?.takeIf{it>0}?.let{TransactionSplit(newId(),tx.id,category,it,tx.currency,tx.kind)}}
+    val refundCandidates=remember(tx,data.transactions,data.planning.refunds){ data.transactions.filter{FinancePlanning.refundEligible(tx,it)}.sortedByDescending{it.occurredAt} }
+    var refund by remember{mutableStateOf(link?.purchaseId?.toString().orEmpty())}
+    val splitOk=mode=="NONE"||eligible&&validParts.size==parts.size&&parts.all{it.first in cat}&&FinancePlanning.validSplits(tx,validParts)
+    FinanceDialog("Transaction details",close,{
+        // One transaction for all edits, including cumulative refund cap.
+        vm.savePlanning {
+            val current=requireNotNull(vm.dao.transactionById(tx.id)){"Transaction no longer exists."}
+            require(current==tx){"Transaction changed. Reopen details."}
+            val allocations=if(mode=="SPLIT")validParts else emptyList()
+            require(allocations.isEmpty()||FinancePlanning.validSplits(current,allocations)){"Split allocations must total the original transaction."}
+            require(allocations.all{vm.dao.findCategory(it.category)!=null}){"Category no longer exists."}
+            if(tx.kind=="REFUND"){
+                if(refund.isBlank())vm.planningDao.deleteRefundLink(tx.id) else {
+                    val purchase=requireNotNull(vm.dao.transactionById(refund.toLong()))
+                    require(FinancePlanning.refundEligible(tx,purchase)){"Not an eligible purchase."}
+                    val already=vm.planningDao.allRefunds().filter{it.purchaseId==purchase.id&&it.refundId!=tx.id}.mapNotNull{vm.dao.transactionById(it.refundId)}.filter{FinancePlanning.refundEligible(it,purchase)}.sumOf{it.amountMinor}
+                    require(already<=purchase.amountMinor-tx.amountMinor){"Refunds exceed purchase amount."}
+                    vm.planningDao.saveRefundLink(RefundLink(tx.id,purchase.id))
+                }
+            } else vm.planningDao.deleteRefundLink(tx.id)
+            vm.planningDao.clearTransactionSplits(tx.id);vm.planningDao.restoreSplits(allocations)
+            if(tags.isBlank()&&text.isBlank()&&receiptUri.isBlank())vm.planningDao.deleteTransactionNote(tx.id)
+            else vm.planningDao.saveTransactionNote(TransactionNote(tx.id,tags.split(",").map{it.trim()}.filter{it.isNotBlank()}.distinct().joinToString(", "),text.trim(),receiptUri,receiptName))
+        };close()
+    },splitOk&&(tx.kind!="REFUND"||refund.isBlank()||refundCandidates.any{it.id.toString()==refund})) {
+        Text(tx.merchant,fontWeight=FontWeight.SemiBold);Detail("Original amount",moneyForCurrency(tx.amountMinor,tx.currency))
+        Field("Tags (comma-separated)",tags){tags=it}
+        OutlinedTextField(text,{text=it},label={Text("Notes")},modifier=Modifier.fillMaxWidth(),maxLines=4)
+        if(receiptUri.isNotBlank()){
+            Text(receiptName,color=mint)
+            TextButton(onClick={runCatching{
+                val uri=Uri.parse(receiptUri);require(uri.scheme=="content")
+                context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,context.contentResolver.getType(uri)?:"application/octet-stream").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }.onFailure{receiptError="Receipt file unavailable; attach again."}}){Text("Open receipt")}
+            TextButton(onClick={receiptUri="";receiptName=""}){Text("Remove receipt link")}
+        }
+        TextButton(onClick={receiptPicker.launch(arrayOf("image/*","application/pdf"))}){Text("Attach receipt file")}
+        Text("The original receipt stays in its chosen folder. Backups preserve the reference, not the file.",fontSize=11.sp,color=muted)
+        if(receiptError.isNotBlank())Text(receiptError,color=amber,fontSize=11.sp)
+        if(edits.isNotEmpty()){
+            HorizontalDivider();Text("Manual edit history")
+            edits.take(10).forEach{edit->
+                Text(StatementDates.localDay(edit.changedAt).toString()+" · Previously "+edit.oldMerchant+" · "+moneyForCurrency(edit.oldAmount,edit.oldCurrency)+" · "+edit.oldCategory,fontSize=11.sp)
+                if(edit.undoneAt==null&&tx.transferGroupId==null&&ImportAudit.transaction(tx)==edit.afterSignature)
+                    TextButton(onClick={vm.savePlanning{vm.dao.undoManualEdit(edit.id)};close()}){Text("Undo this edit")}
+                else if(edit.undoneAt!=null)Text("Undone",color=muted,fontSize=10.sp)
+            }
+        }
+        if(eligible||prior.isNotEmpty()){
+            Choice("Category allocation",mode,listOf("NONE" to "One category","SPLIT" to "Split categories")){mode=it;if(it=="SPLIT"&&parts.isEmpty())parts.add(tx.category to minorText(tx.amountMinor))}
+            if(mode=="SPLIT"){
+                if(!eligible)Text("The transaction changed; remove this stale split.",color=amber)
+                parts.forEachIndexed { i,p ->
+                    Choice("Category ${i+1}",p.first,cat.map{it to it}){parts[i]=it to p.second}
+                    Field("Amount ${i+1}",p.second){parts[i]=p.first to it}
+                    TextButton(onClick={parts.removeAt(i)}){Text("Remove part")}
+                }
+                if(cat.isNotEmpty())TextButton(onClick={parts.add(cat.first() to "")}){Text("+ Add split")}
+                Detail("Allocated",moneyForCurrency(validParts.sumOf{it.amount},tx.currency),!splitOk)
+                if(!splitOk)Text("Parts must add up exactly to the original amount.",color=amber,fontSize=11.sp)
+            }
+        }
+        if(tx.kind=="REFUND"){
+            Choice("Original purchase",refund,listOf("" to "Not linked")+refundCandidates.take(100).map{it.id.toString() to (it.merchant+" · "+moneyForCurrency(it.amountMinor,it.currency)+" · "+StatementDates.localDay(it.occurredAt))}){refund=it}
+            Text("Linking preserves both ledger records. Select the refund category or split separately; this does not alter the purchase.",color=muted,fontSize=11.sp)
+        }
+        val linked=data.planning.refunds.filter{it.purchaseId==tx.id}.mapNotNull{r->data.transactions.firstOrNull{it.id==r.refundId}}
+        linked.forEach{r->Detail("Linked refund · "+StatementDates.localDay(r.occurredAt),moneyForCurrency(r.amountMinor,r.currency),!FinancePlanning.refundEligible(r,tx))}
+    }
+}
+
+@Composable
+internal fun WealthHistoryPanel(vm:BudgetViewModel,data:BudgetData,assets:Long,liabilities:Long,investments:Long,
+                                complete:Boolean,usd:Double?,inr:Double?) {
+    var eventEdit by remember {mutableStateOf(false)};var maturityEdit by remember{mutableStateOf(false)}
+    FinanceCard("Net worth history") {
+        Detail("Current net worth",cad(assets-liabilities))
+        if(!complete)Text("Set missing exchange rates before recording a complete snapshot.",color=amber)
+        val history=data.planning.worth.sortedBy{it.day}
+        if(history.size>=2) {
+            SpendingTrendLine(history.map{it.netWorth})
+            Detail("Change since first snapshot",cad(history.last().netWorth-history.first().netWorth))
+        }
+        history.takeLast(6).asReversed().forEach{Detail(it.day,cad(it.netWorth))}
+        Text("Snapshots use recorded balances and holding values; no invented historical prices.",color=muted,fontSize=11.sp)
+        TextButton(enabled=complete&&(data.accounts.isNotEmpty()||data.holdings.isNotEmpty()),onClick={
+            vm.savePlanning{vm.planningDao.saveWorthSnapshot(WorthSnapshot(LocalDate.now().toString(),assets,liabilities,investments))}
+        }){Text("Record today's net worth")}
+    }
+    FinanceCard("Investment income & realized results") {
+        var income=0L;var realized=0L;var missing=0
+        data.planning.events.forEach{e->val converted=Money.cad(e.amount,e.currency,usd,inr)
+            if(converted==null)missing++ else if(e.kind in setOf("DIVIDEND","INTEREST"))income+=converted else realized+=if(e.kind=="REALIZED_LOSS")-converted else converted}
+        Detail("Recorded dividends / interest",cad(income))
+        Detail("Recorded realized gain / loss",cad(realized),realized<0)
+        if(missing>0)Text("$missing events excluded from CAD totals.",color=amber,fontSize=11.sp)
+        Text("Investment event journal is informational; record/import cash transactions separately to avoid double counting.",color=muted,fontSize=11.sp)
+        data.planning.events.take(12).forEach{e->
+            Detail(e.name+" · "+e.kind.lowercase()+" · "+e.day,moneyForCurrency(e.amount,e.currency))
+            TextButton(onClick={vm.savePlanning{vm.planningDao.deleteInvestmentEvent(e.id)}}){Text("Remove event")}
+        }
+        TextButton(onClick={eventEdit=true}){Text("+ Record investment event")}
+    }
+    FinanceCard("GIC & asset maturity dates") {
+        data.planning.maturities.forEach{m->val h=data.holdings.firstOrNull{it.id==m.holdingId}
+            Detail(h?.name?:"Archived / removed asset",m.maturityDay,iso(m.maturityDay)?.let{it<=LocalDate.now().plusDays(30)}==true)}
+        TextButton(enabled=data.holdings.isNotEmpty(),onClick={maturityEdit=true}){Text("Set maturity date")}
+    }
+    if(eventEdit) {
+        var holding by remember{mutableStateOf(data.holdings.firstOrNull()?.id.orEmpty())}
+        var name by remember{mutableStateOf("")};var date by remember{mutableStateOf(LocalDate.now().toString())}
+        var amount by remember{mutableStateOf("")};var kind by remember{mutableStateOf("DIVIDEND")};var currency by remember{mutableStateOf("CAD")}
+        val a=Money.parse(amount)
+        FinanceDialog("Investment event",{eventEdit=false},{
+            val label=name.trim().ifBlank{data.holdings.firstOrNull{it.id==holding}?.name.orEmpty()}
+            vm.savePlanning{vm.planningDao.saveInvestmentEvent(InvestmentEvent(newId(),holding,label,date,kind,currency,a!!,""))};eventEdit=false
+        },(name.isNotBlank()||holding.isNotBlank())&&iso(date)!=null&&a!=null&&a>0) {
+            Choice("Holding",holding,listOf("" to "Other")+data.holdings.map{it.id to it.name}){holding=it;data.holdings.firstOrNull{h->h.id==it}?.let{currency=it.currency}}
+            Field("Name / description",name){name=it};Field("Event date",date){date=it}
+            Choice("Type",kind,listOf("DIVIDEND","INTEREST","REALIZED_GAIN","REALIZED_LOSS").map{it to it.replace("_"," ")}){kind=it}
+            Choice("Currency",currency,listOf("CAD","USD","INR").map{it to it}){currency=it};Field("Amount (positive)",amount){amount=it}
+        }
+    }
+    if(maturityEdit) {
+        var holding by remember{mutableStateOf(data.holdings.first().id)};var date by remember{mutableStateOf(data.planning.maturities.firstOrNull{it.holdingId==holding}?.maturityDay.orEmpty())}
+        FinanceDialog("Asset maturity",{maturityEdit=false},{
+            vm.savePlanning{vm.planningDao.saveHoldingMaturity(HoldingMaturity(holding,date))};maturityEdit=false
+        },iso(date)!=null){
+            Choice("Holding",holding,data.holdings.map{it.id to it.name}){holding=it;date=data.planning.maturities.firstOrNull{m->m.holdingId==it}?.maturityDay.orEmpty()}
+            Field("Maturity date (YYYY-MM-DD)",date){date=it}
+            TextButton(onClick={vm.savePlanning{vm.planningDao.deleteHoldingMaturity(holding)};maturityEdit=false}){Text("Remove maturity date")}
+        }
+    }
+}
+
+@Composable
+internal fun CategorySuggestionsDialog(vm:BudgetViewModel,data:BudgetData,close:()->Unit) {
+    var rules by remember{mutableStateOf<List<MerchantRule>?>(null)}
+    LaunchedEffect(Unit){rules=vm.dao.getMerchantRules()}
+    val splitIds=data.planning.splits.map{it.transactionId}.toSet()
+    val suggestions=remember(data.transactions,rules,data.categories,splitIds){
+        rules?.let { learned ->
+            data.transactions.filter{it.kind in setOf("PURCHASE","FEE","REFUND")&&it.status=="POSTED"&&it.category in setOf("Other","Uncategorized")&&it.id !in splitIds}
+                .mapNotNull { tx -> CategoryEngine.categorize(tx.merchant,learned).takeIf{it!=tx.category&&it !in setOf("Other","Uncategorized","Income","Transfers")&&data.categories.any{c->c.name==it}}?.let{tx to it} }
+        }.orEmpty()
+    }
+    val selected=remember{mutableStateMapOf<Long,Boolean>()}
+    FinanceDialog("Category suggestions",close,{
+        val accepted=suggestions.take(200).filter{selected[it.first.id]!=false}
+        vm.savePlanning {
+            for((old,category) in accepted) {
+                val latest=vm.dao.transactionById(old.id)
+                if(latest==old&&vm.dao.findCategory(category)!=null&&vm.planningDao.allSplits().none{it.transactionId==old.id})
+                    vm.dao.updateClassification(old.id,old.status,old.kind,category)
+            }
+        };close()
+    },rules!=null&&suggestions.any{selected[it.first.id]!=false}) {
+        Text("Local merchant rules only. Existing custom categories, splits, and financial fields are preserved.",color=muted)
+        if(rules==null)Text("Loading suggestions…") else if(suggestions.isEmpty())Text("No suggestions available.")
+        Text("${suggestions.take(200).count{selected[it.first.id]!=false}} selected")
+        suggestions.take(200).forEach{(tx,category) ->
+            Row{Checkbox(selected[tx.id]!=false,{selected[tx.id]=it});Column(Modifier.padding(top=8.dp)){Text(tx.merchant);Text(tx.category+" → "+category,color=mint,fontSize=12.sp)}}
+        }
+        if(suggestions.size>200)Text("Showing the first 200. Only visible suggestions will be applied.",color=muted)
+    }
+}
