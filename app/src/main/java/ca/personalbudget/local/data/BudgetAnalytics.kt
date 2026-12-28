@@ -9,11 +9,11 @@ data class MonthlySummary(val income: Long, val expenses: Long, val unconverted:
 data class RecurringMerchant(val merchant: String, val count: Int, val months: Int, val averageMinor: Long, val currency: String)
 
 object BudgetAnalytics {
-    fun summarize(rows: List<Transaction>, usd: Double?, inr: Double?, splits: List<TransactionSplit> = emptyList()): MonthlySummary {
+    fun summarize(rows: List<Transaction>, usd: Double?, inr: Double?, splits: List<TransactionSplit> = emptyList(), accounts: List<FinancialAccount> = emptyList()): MonthlySummary {
         var income = 0L; var expenses = 0L; var excluded = 0
         val categories = mutableMapOf<String,Long>()
         val byTransaction = splits.groupBy { it.transactionId }
-        rows.filter { it.status == "POSTED" && it.kind in setOf("INCOME","PURCHASE","FEE","REFUND") }.forEach { tx ->
+        InvestmentTracking.householdRows(rows, accounts).filter { it.status == "POSTED" && it.kind in setOf("INCOME","PURCHASE","FEE","REFUND") }.forEach { tx ->
             val value = Money.cad(tx.amountMinor,tx.currency,usd,inr)
             if (value == null) excluded++
             else if (tx.kind == "INCOME") income += value

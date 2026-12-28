@@ -36,7 +36,7 @@ class BudgetWidgetProvider : AppWidgetProvider() {
                 val rows = db.transactions().allTransactions()
                     .filter { it.status == "POSTED" && it.occurredAt >= start && it.occurredAt < end }
                 val splits = db.planning().allSplits()
-                val summary = BudgetAnalytics.summarize(rows,usd,inr,splits)
+                val summary = BudgetAnalytics.summarize(rows,usd,inr,splits,db.transactions().allAccounts())
                 val card = BudgetAnalytics.summarize(FinancePlanning.cardRows(rows,db.transactions().allAccounts()),usd,inr,splits)
                 val spent = card.expenses
                 val income = summary.income

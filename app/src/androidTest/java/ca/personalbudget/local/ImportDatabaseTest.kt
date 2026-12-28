@@ -32,6 +32,23 @@ class ImportDatabaseTest {
     }
     @After fun close() { db.close() }
 
+    @Test fun aggregateInvestmentImportIsIdempotentAndCannotOverwriteTotalValue() = runBlocking {
+        val ws=FinancialAccount("ws","Wealthsimple",type="INVESTMENT",balanceMinor=120_000,updatedAt=0,
+            valueTracked=true,contributionsThrough="1969-01-01",openingDepositsMinor=0)
+        dao.saveAccount(ws)
+        val h=listOf("Date","Activity","Amount","Balance")
+        val csv=CsvManager.CsvPreview(h,listOf(h,listOf("2020-01-11","Deposit","20.00","40.00"),
+            listOf("2020-01-12","BUY","-5.00","35.00")))
+        val m=CsvManager.ImportMapping(0,-1,amountColumn=2,balanceColumn=3,typeColumn=1)
+        val result=CsvManager.importTransactions(db,csv,ws,m,StatementSnapshot(3500,1000))
+        assertEquals(1,result.imported)
+        assertEquals(1,result.ignoredInvestmentRows)
+        assertFalse(result.snapshotUpdated)
+        assertEquals(ws,dao.accountById(ws.id))
+        assertEquals(1,CsvManager.importTransactions(db,csv,ws,m).duplicates)
+        assertEquals(1,dao.allTransactions().size)
+    }
+
     @Test fun malformedRowRollsBackWholeStatement() = runBlocking {
         val bad = row.toMutableList().apply { this[2] = "bad" }
         val result = runCatching { CsvManager.importTransactions(db, preview(row,bad), account, mapping, StatementSnapshot(999, 1)) }

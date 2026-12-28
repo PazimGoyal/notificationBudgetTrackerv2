@@ -186,7 +186,7 @@ internal fun BillsPanel(vm: BudgetViewModel, data: BudgetData) {
             Text(bill.name,fontWeight=FontWeight.SemiBold)
             Detail(bill.cadence.lowercase().replaceFirstChar{it.uppercase()},moneyForCurrency(bill.amount,bill.currency))
             Detail("Next unpaid",due?.toString() ?: "None",due!=null&&due<today)
-            val history = data.transactions.filter { it.status=="POSTED" && it.currency==bill.currency &&
+            val history = InvestmentTracking.householdRows(data.transactions,data.accounts).filter { it.status=="POSTED" && it.currency==bill.currency &&
                 (bill.accountId==null||it.accountId==bill.accountId) && it.kind in setOf("PURCHASE","FEE","CARD_PAYMENT") &&
                 CategoryEngine.normalize(it.merchant)==CategoryEngine.normalize(bill.merchant) }
                 .sortedByDescending { it.occurredAt }
@@ -457,9 +457,9 @@ internal fun CategorySuggestionsDialog(vm:BudgetViewModel,data:BudgetData,close:
     var rules by remember{mutableStateOf<List<MerchantRule>?>(null)}
     LaunchedEffect(Unit){rules=vm.dao.getMerchantRules()}
     val splitIds=data.planning.splits.map{it.transactionId}.toSet()
-    val suggestions=remember(data.transactions,rules,data.categories,splitIds){
+    val suggestions=remember(data.transactions,rules,data.categories,splitIds,data.accounts){
         rules?.let { learned ->
-            data.transactions.filter{it.kind in setOf("PURCHASE","FEE","REFUND")&&it.status=="POSTED"&&it.category in setOf("Other","Uncategorized")&&it.id !in splitIds}
+            InvestmentTracking.householdRows(data.transactions,data.accounts).filter{it.kind in setOf("PURCHASE","FEE","REFUND")&&it.status=="POSTED"&&it.category in setOf("Other","Uncategorized")&&it.id !in splitIds}
                 .mapNotNull { tx -> CategoryEngine.categorize(tx.merchant,learned).takeIf{it!=tx.category&&it !in setOf("Other","Uncategorized","Income","Transfers")&&data.categories.any{c->c.name==it}}?.let{tx to it} }
         }.orEmpty()
     }

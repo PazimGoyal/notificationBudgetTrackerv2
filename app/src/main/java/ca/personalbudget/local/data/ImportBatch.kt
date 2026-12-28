@@ -44,7 +44,9 @@ object ImportAudit {
     }
 
     fun account(row: FinancialAccount) = with(row) {
-        signature(id, name, institution, type, currency, balanceMinor, updatedAt, snapshotRecordedAt, notes)
+        val base = signature(id, name, institution, type, currency, balanceMinor, updatedAt, snapshotRecordedAt, notes)
+        if (!valueTracked && contributionsThrough.isEmpty() && openingDepositsMinor == 0L && openingWithdrawalsMinor == 0L) base
+        else signature(base, valueTracked, contributionsThrough, openingDepositsMinor, openingWithdrawalsMinor)
     }
 
     fun canUndo(row: Transaction, item: ImportBatchItem, receipts: List<ImportReceipt>): Boolean =
