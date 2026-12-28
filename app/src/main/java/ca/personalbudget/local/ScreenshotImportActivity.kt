@@ -167,7 +167,7 @@ class ScreenshotImportActivity : ComponentActivity() {
         if(index !in approvedIndices)return@forEachIndexed
         val key = (if(pdf)"pdf:" else "screenshot:") + ImportReconciler.hash(identity + "|" + ordinal)
         val legacy = hash(accountName.lowercase(Locale.ROOT) + "|" + row.date + "|" + row.description.lowercase(Locale.ROOT) + "|" + row.amountMinor)
-        val outcome = dao.ingest(if(ordinal>1)tx.copy(status="DUPLICATE_REVIEW")else tx,key,if(pdf)"PDF"else "SCREENSHOT",batchIds,if (!pdf&&ordinal == 1) legacy else null)
+        val outcome = dao.ingest(if (ordinal > 1) tx.copy(status = "DUPLICATE_REVIEW") else tx, key, if (pdf) "PDF" else "SCREENSHOT", batchIds, if (!pdf && ordinal == 1) legacy else null)
         outcome.id?.let { batchIds.add(it) }
         when(outcome.outcome) {
          IngestOutcome.INSERTED -> count++
