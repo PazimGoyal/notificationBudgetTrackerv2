@@ -127,6 +127,58 @@ interface TransactionDao {
     @Query("SELECT * FROM merchant_rules ORDER BY LENGTH(keyword) DESC")
     suspend fun getMerchantRules(): List<MerchantRule>
 
+    @Query("SELECT * FROM import_batches ORDER BY importedAt DESC, id DESC")
+    fun observeImportBatches(): Flow<List<ImportBatch>>
+    @Query("SELECT * FROM import_batches WHERE id=:id")
+    suspend fun importBatch(id: Long): ImportBatch?
+    @Insert
+    suspend fun addImportBatch(batch: ImportBatch): Long
+    @Insert
+    suspend fun addImportBatchItems(items: List<ImportBatchItem>)
+    @Query("SELECT * FROM import_batch_items WHERE batchId=:id")
+    suspend fun importBatchItems(id: Long): List<ImportBatchItem>
+    @Query("SELECT * FROM import_receipts WHERE transactionId=:id")
+    suspend fun receiptsFor(id: Long): List<ImportReceipt>
+    @Query("DELETE FROM import_receipts WHERE transactionId IN (:ids)")
+    suspend fun removeReceiptsFor(ids: List<Long>)
+    @Query("UPDATE import_batches SET undoneAt=:now WHERE id=:id AND undoneAt IS NULL")
+    suspend fun markBatchUndone(id: Long, now: Long)
+    @Query("DELETE FROM import_batch_items")
+    suspend fun clearImportBatchItems()
+    @Query("DELETE FROM import_batches")
+    suspend fun clearImportBatches()
+
+    /** No destructive undo if a row is posted, linked, changed or corroborated elsewhere. */
+    @androidx.room.Transaction
+    suspend fun undoCsvBatch(id: Long): Int {
+        val batch = requireNotNull(importBatch(id)) { "Import history entry not found." }
+        require(batch.undoneAt == null) { "This import was already undone." }
+        val items = importBatchItems(id)
+        require(items.size == batch.added) { "Import history is incomplete." }
+        require(items.isNotEmpty() || batch.appliedSnapshotSignature != null) { "No new records or balance changes to undo." }
+        for (item in items) {
+            val row = transactionById(item.transactionId)
+            require(row != null && ImportAudit.canUndo(row, item, receiptsFor(item.transactionId))) {
+                "Cannot undo safely: a transaction was edited, confirmed, linked, removed or matched by another source."
+            }
+        }
+        if (batch.appliedSnapshotSignature != null) {
+            val account = batch.accountId?.let { accountById(it) }
+            require(account != null && ImportAudit.account(account) == batch.appliedSnapshotSignature) {
+                "Cannot undo safely: the account balance or account details have changed."
+            }
+            saveAccount(account.copy(balanceMinor = requireNotNull(batch.previousBalance),
+                updatedAt = requireNotNull(batch.previousAsOf), snapshotRecordedAt = requireNotNull(batch.previousRecordedAt)))
+        }
+        // SQLite bind limits: use small chunks, all in the same transaction.
+        for (ids in items.map { it.transactionId }.chunked(400)) {
+            removeReceiptsFor(ids)
+            removeTransactions(ids)
+        }
+        markBatchUndone(id, System.currentTimeMillis())
+        return items.size
+    }
+
     @Query("SELECT * FROM import_receipts WHERE sourceKey=:key")
     suspend fun receipt(key: String): ImportReceipt?
     @Query("SELECT channel FROM import_receipts WHERE transactionId=:id")
@@ -173,7 +225,7 @@ interface TransactionDao {
         }
         val category = resolveCategory(incoming.category)
         insertCategory(Category(category))
-        val review = candidates.isNotEmpty()
+        val review = candidates.isNotEmpty() || incoming.status == "DUPLICATE_REVIEW"
         val id = insert(incoming.copy(externalFingerprint = key, category = category,
             status = if (review) "DUPLICATE_REVIEW" else incoming.status))
         addReceipt(ImportReceipt(key, channel, id))
@@ -397,7 +449,7 @@ interface TransactionDao {
     @androidx.room.Transaction
     suspend fun replaceBackup(tx: List<Transaction>, cats: List<Category>, accounts: List<FinancialAccount>,
         holdings: List<AssetHolding>, rules: List<MerchantRule>, receipts: List<ImportReceipt>, aliases: List<CategoryAlias>) {
-        clearReceipts(); clearCategoryAliases(); clearTransactions(); clearCategories(); clearMerchantRules(); clearHoldings(); clearAccounts()
+        clearImportBatchItems(); clearImportBatches(); clearReceipts(); clearCategoryAliases(); clearTransactions(); clearCategories(); clearMerchantRules(); clearHoldings(); clearAccounts()
         restoreAccounts(accounts); restoreTransactions(tx); restoreCategories(cats); restoreHoldings(holdings); restoreMerchantRules(rules)
         restoreReceipts(receipts); restoreCategoryAliases(aliases)
     }
