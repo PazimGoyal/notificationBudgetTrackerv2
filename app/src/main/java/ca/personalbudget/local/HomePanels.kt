@@ -269,6 +269,47 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                 RateNotice(groupSummary.unconverted)
                 TextButton(onClick=onBudget){Text("Manage budget groups")}
             }
+            "safe_spend","future_income","monthly_reserves","zero_based"->{
+                val adv=c.data.advanced
+                val actual=BudgetAnalytics.summarize(c.rows.filter{StatementDates.localDay(it.occurredAt)<=today},c.usd,c.inr,c.data.planning.splits,c.data.accounts)
+                val f=AdvancedPlanning.forecast(c.month,today,actual,plan,c.data.planning.bills,adv.incomeSchedule,adv.payAllocation,adv.monthlyReserve,c.usd,c.inr)
+                when(id){
+                    "safe_spend"->{MetricValue(f.safeToSpend?.let{cad(it.coerceAtLeast(0))}?:"Set plan","Forecast only",if((f.safeToSpend?:0)<0)rose else mint)
+                        AmountRow("Unconfirmed bills",cad(f.billsRemaining));AmountRow("Reserves",cad(f.reserve))}
+                    "future_income"->{MetricValue(cad(f.futureIncome),"Expected remaining income");f.cashEvents.filter{it.signed>0}.take(5).forEach{AmountRow(it.name+" · "+it.date.dayOfMonth,cad(it.signed))}}
+                    "monthly_reserves"->{MetricValue(cad(f.funded)+" / "+cad(f.reserve),"Funded / reserved");adv.monthlyReserve.filter{it.month==c.month.toString()}.forEach{AmountRow(it.name,cad(it.funded)+" / "+cad(it.amount))}}
+                    else->MetricValue(f.zeroBasedRemainder?.let(::cad)?:"Set plan","Unassigned planned funds",if((f.zeroBasedRemainder?:0)<0)rose else mint)
+                }
+                RateNotice(f.excluded);TextButton(onClick=onBudget){Text("Open cash-flow plan")}
+            }
+            "mortgage_debt"->{
+                val debts=c.data.accounts.filter{it.type=="MORTGAGE"&&!it.archived}
+                if(debts.isEmpty())Text("Add a mortgage account.",color=muted)
+                debts.forEach{a->AmountRow(a.name,moneyForCurrency(c.balances[a.id]?:a.balanceMinor,a.currency),rose)}
+                TextButton(onClick=onPortfolio){Text("Open Portfolio")}
+            }
+            "registered_room"->{
+                val plans=c.data.advanced.registeredPlan.filter{it.year==c.month.year}
+                if(plans.isEmpty())Text("No registered-account plan for ${c.month.year}.",color=muted)
+                plans.forEach{AmountRow(it.owner+" · "+it.type,cad(AdvancedPlanning.roomRemaining(it)),if(AdvancedPlanning.roomRemaining(it)<0)rose else mint)}
+                TextButton(onClick=onPortfolio){Text("Manage registered plans")}
+            }
+            "allocation_targets"->{
+                val a=AdvancedPlanning.allocation(c.data.accounts,c.data.holdings,c.balances,c.data.advanced.allocationTarget,c.usd,c.inr)
+                if(a==null)Text("Set missing conversion rates.",color=muted)
+                else a.forEach{g->AmountRow(g.group,pct(g.percent)+(g.targetBps?.let{" / "+pct(it/100.0)}?:""))
+                    LinearProgressIndicator(progress={(g.percent/100).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp))}
+                TextButton(onClick=onPortfolio){Text("Manage asset targets")}
+            }
+            "wealth_milestone"->{
+                val scenario=c.data.advanced.wealthScenario.firstOrNull()
+                val projected=scenario?.let{AdvancedPlanning.project(it)}
+                if(projected==null||scenario==null)Text("Create a wealth scenario.",color=muted)
+                else {MetricValue(cad(projected.nominal),"Illustrative result · "+scenario.years+" years")
+                    AmountRow("Today's dollars",cad(projected.real))
+                    AmountRow("Milestone",projected.milestoneMonth?.let{"${it/12} yr ${it%12} mo"}?:"—")}
+                TextButton(onClick=onPortfolio){Text("Open wealth projection")}
+            }
             "spending_pace"->{
                 val days=if(c.month==YearMonth.from(today))today.dayOfMonth else c.month.lengthOfMonth()
                 MetricValue(cad(net/days),"Average net expenses per day")

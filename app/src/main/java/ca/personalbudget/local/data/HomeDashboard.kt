@@ -34,7 +34,15 @@ object HomeDashboard {
         Option("income_sources","Income sources","Posted income by merchant"),
         Option("category_limits","Category limits","Actual spend versus planned category limits"),
         Option("budget_groups","Budget groups","Progress against household or card group limits"),
-        Option("spending_pace","Spending pace","Average daily net expenses and projection")
+        Option("spending_pace","Spending pace","Average daily net expenses and projection"),
+        Option("safe_spend","Safe to spend","Forecast after commitments and planned savings"),
+        Option("future_income","Upcoming income","Scheduled net income for remaining month"),
+        Option("monthly_reserves","Sinking funds","Monthly reserve targets and funded amount"),
+        Option("zero_based","Zero-based budget","Expected income not assigned to budget or saves"),
+        Option("mortgage_debt","Mortgage principal","Recorded amounts owed"),
+        Option("registered_room","Registered account room","User-confirmed TFSA, RRSP and FHSA room"),
+        Option("allocation_targets","Asset allocation targets","Recorded assets versus target mix"),
+        Option("wealth_milestone","Wealth projection","Illustrative long-term scenario and milestone")
     )
     val defaults=listOf("net_worth","card_budget","weekly_trend","account_spending")
     fun normalize(ids:List<String>):List<String>{

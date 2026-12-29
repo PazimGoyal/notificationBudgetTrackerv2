@@ -39,7 +39,10 @@ object BackupStore {
         root.put("settings",item("monthly_budget_minor" to prefs.getLong("monthly_budget_minor",250000L),"usd_to_cad_rate" to prefs.getString("usd_to_cad_rate",null),"inr_to_cad_rate" to prefs.getString("inr_to_cad_rate",null),"home_card_order" to prefs.getString("home_card_order",null)))
         root.put("csvProfiles",JSONObject().apply { prefs.all.filter { (k,v) -> k.startsWith("csv_profile_") || k.startsWith("csv_date_") || k.startsWith("csv_direction_") }.forEach { (k,v) -> if(v is String) put(k,v) } })
         val capture=context.getSharedPreferences("capture",Context.MODE_PRIVATE)
-        root.put("capture",item("allowed_packages" to JSONArray(capture.getStringSet("allowed_packages",emptySet<String>())?.toList() ?: emptyList<String>())))
+        root.put("capture",item("allowed_packages" to JSONArray(capture.getStringSet("allowed_packages",emptySet<String>())?.toList() ?: emptyList<String>()),
+            "accountMappings" to JSONObject().apply{
+                ca.personalbudget.local.capture.CaptureSources.options.forEach{(_,pkg)->capture.getString("account_id_"+pkg,null)?.let{id->if(accounts.any{it.id==id})put(pkg,id)}}
+            }))
         root
     }
 
@@ -121,7 +124,18 @@ object BackupStore {
         profiles.all.keys.filter{it.startsWith("csv_profile_")||it.startsWith("csv_date_")||it.startsWith("csv_direction_")}.forEach{edit.remove(it)}
         root.optJSONObject("csvProfiles")?.let{json->json.keys().forEach{k->if(k.startsWith("csv_profile_")||k.startsWith("csv_date_")||k.startsWith("csv_direction_"))edit.putString(k,json.getString(k))}}
         edit.apply()
-        root.optJSONObject("capture")?.optJSONArray("allowed_packages")?.let { a -> context.getSharedPreferences("capture",Context.MODE_PRIVATE).edit().putStringSet("allowed_packages",(0 until a.length()).map { a.optString(it) }.toSet()).apply() }
+        root.optJSONObject("capture")?.let{c->
+            val capturePrefs=context.getSharedPreferences("capture",Context.MODE_PRIVATE)
+            val e=capturePrefs.edit()
+            c.optJSONArray("allowed_packages")?.let{a->e.putStringSet("allowed_packages",(0 until a.length()).map{a.optString(it)}.filter{ca.personalbudget.local.capture.CaptureSources.supported(it)}.toSet())}
+            if(root.optInt("version")>=7){
+                ca.personalbudget.local.capture.CaptureSources.options.forEach{(_,pkg)->
+                    e.remove("account_id_"+pkg).remove("account_"+pkg)
+                    c.optJSONObject("accountMappings")?.optString(pkg)?.takeIf{id->ac.any{it.id==id}}?.let{id->e.putString("account_id_"+pkg,id)}
+                }
+            }
+            e.apply()
+        }
         return "Restored ${tx.size} transactions, ${cats.size} categories, ${ac.size} accounts, ${hs.size} holdings and ${rs.size} merchant rules."
     }
 }

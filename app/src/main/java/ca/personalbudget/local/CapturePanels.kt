@@ -101,7 +101,11 @@ private fun eventTime(at:Long)=if(at<=0)"Unknown time" else Instant.ofEpochMilli
 
 @Composable internal fun GmailLabelDialog(vm:BudgetViewModel,data:BudgetData,close:()->Unit){
     val context=LocalContext.current
-    val activity=context as? Activity
+    val activity=remember(context) {
+        var c:android.content.Context?=context
+        while(c is android.content.ContextWrapper&&c !is Activity){val next=c.baseContext;if(next===c)break;c=next}
+        c as? Activity
+    }
     val db=remember{BudgetDatabase.get(context)}
     val scope=rememberCoroutineScope()
     var active by remember{mutableStateOf(true)}

@@ -65,10 +65,10 @@ object CaptureProcessor {
                     val kind=route.kind?:classification.kind
                     val direction=when(kind){"INCOME","REFUND"->"INFLOW";"PURCHASE","FEE","HOLD"->"OUTFLOW";else->row.direction}
                     val learned=CategoryEngine.categorize(merchant,merchantRules)
-                    val category=route.category?:when(kind){
+                    val category=when(kind){
                         "INCOME"->"Income"
                         "TRANSFER","CARD_PAYMENT"->"Transfers"
-                        else->if(learned=="Other")classification.category else learned
+                        else->route.category?:if(learned=="Other")classification.category else learned
                     }
                     val rowKey="$original|${row.signedMinor}"
                     val ordinal=(counts[rowKey]?:0)+1;counts[rowKey]=ordinal

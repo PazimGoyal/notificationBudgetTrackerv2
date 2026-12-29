@@ -322,4 +322,17 @@ class ImportDatabaseTest {
         assertTrue(advanced.allCaptureAudit().isEmpty())
         assertEquals(AdvancedData(),AdvancedBackup.decode(null,6))
     }
+
+    @Test fun assigningEmailCandidateChecksExistingLedgerAndExplicitKeepDistinctWorks() = runBlocking {
+        val t=Transaction(sourceAccount=account.name,accountId=account.id,merchant="SAMPLE SHOP",amountMinor=1234,occurredAt=1000,
+            rawText="bank",status="POSTED",kind="PURCHASE",category="Other",externalFingerprint="bank")
+        dao.ingest(t,"bank","NOTIFICATION",emptyList())
+        val email=t.copy(accountId=null,sourceAccount="Gmail",rawText="email",status="REVIEW",externalFingerprint="mail")
+        val id=requireNotNull(dao.ingest(email,"mail","GMAIL",emptyList()).id)
+        dao.updateTransactionDetails(id,t.merchant,t.amountMinor,t.kind,"POSTED",t.category,t.direction,t.occurredAt,account.id,account.name)
+        assertEquals("DUPLICATE_REVIEW",dao.transactionById(id)!!.status)
+        dao.keepDistinct(listOf(id))
+        dao.updateTransactionDetails(id,t.merchant,t.amountMinor,t.kind,"POSTED",t.category,t.direction,t.occurredAt,account.id,account.name)
+        assertEquals("POSTED",dao.transactionById(id)!!.status)
+    }
 }

@@ -406,6 +406,28 @@ interface TransactionDao {
     @Query("SELECT COALESCE(SUM(amountMinor),0) FROM transactions WHERE status='POSTED' AND kind='PURCHASE' AND occurredAt >= :start AND occurredAt < :end")
     fun postedPurchases(start: Long, end: Long): Flow<Long>
 
+    @androidx.room.Transaction
+    suspend fun bulkUpdateSelectedFields(
+        ids:List<Long>,applyCategory:Boolean,category:String,applyKind:Boolean,kind:String,applyStatus:Boolean,status:String,
+        applyDirection:Boolean,direction:String,applyAccount:Boolean,accountId:String?,sourceAccount:String,applyDate:Boolean,occurredAt:Long
+    ):Int {
+        val selected=ids.toSet()
+        val old=allTransactions().filter{it.id in selected}.associateBy{it.id}
+        var updated=0
+        for(batch in ids.distinct().chunked(350))updated+=bulkUpdateSelectedFieldsRaw(batch,applyCategory,category,applyKind,kind,applyStatus,status,applyDirection,direction,applyAccount,accountId,sourceAccount,applyDate,occurredAt)
+        if(applyAccount||applyDirection||applyDate){
+            val all=allTransactions()
+            val index=all.groupBy{Triple(it.amountMinor,it.currency,it.direction)}
+            for(row in all.filter{it.id in selected&&it.accountId!=null&&it.transferGroupId==null&&it.status in setOf("POSTED","REVIEW")}){
+                val before=old[row.id]?:continue
+                val changed=before.accountId!=row.accountId||before.direction!=row.direction||StatementDates.localDay(before.occurredAt)!=StatementDates.localDay(row.occurredAt)
+                if(changed&&index[Triple(row.amountMinor,row.currency,row.direction)].orEmpty().any{it.id!=row.id&&it.status!="PENDING"&&ImportReconciler.possible(it,row)})
+                    updateClassification(row.id,"DUPLICATE_REVIEW",row.kind,row.category)
+            }
+        }
+        return updated
+    }
+
     @Query("SELECT COALESCE(SUM(CASE WHEN kind IN ('PURCHASE','FEE') THEN amountMinor WHEN kind='REFUND' THEN -amountMinor ELSE 0 END),0) FROM transactions WHERE status='POSTED' AND occurredAt >= :start AND occurredAt < :end")
     fun monthlyBudgetSpent(start: Long, end: Long): Flow<Long>
 
@@ -469,11 +491,12 @@ interface TransactionDao {
         val targetCurrency=accountId?.let{accountById(it)?.currency}?:old.currency
         val candidate=old.copy(merchant=merchant,amountMinor=amountMinor,kind=kind,status=status,category=category,direction=direction,
             occurredAt=occurredAt,accountId=accountId,sourceAccount=sourceAccount,currency=targetCurrency)
-        val checkDuplicate=accountId!=null&&status=="POSTED"&&old.transferGroupId==null&&
-            (old.status!="POSTED"||old.accountId!=accountId||old.amountMinor!=amountMinor||old.occurredAt!=occurredAt||old.direction!=direction)
+        val identityChanged=old.accountId!=accountId||old.amountMinor!=amountMinor||
+            StatementDates.localDay(old.occurredAt)!=StatementDates.localDay(occurredAt)||old.direction!=direction
+        val checkDuplicate=accountId!=null&&status in setOf("POSTED","REVIEW")&&old.transferGroupId==null&&identityChanged
         val duplicate=checkDuplicate&&allTransactions().any{it.id!=id&&it.status!="PENDING"&&ImportReconciler.possible(it,candidate)}
         require(!duplicate||targetAccountId==null){"A possible duplicate exists; resolve it before creating a counterpart."}
-        updateTransactionFields(id, merchant, amountMinor, kind, if(duplicate)"DUPLICATE_REVIEW"else status,
+        updateTransactionFields(id, merchant, amountMinor, kind, if (duplicate) "DUPLICATE_REVIEW" else status,
             category, direction, occurredAt, accountId, sourceAccount)
         if (accountId != old.accountId) accountId?.let { accountById(it) }?.let { updateCurrency(id, it.currency) }
         if (targetAccountId != null) createMissingCounterpart(id, targetAccountId)
@@ -491,7 +514,7 @@ interface TransactionDao {
     suspend fun bulkUpdateTransactionDetails(ids: List<Long>, category: String, kind: String, status: String, direction: String?, applyAccount: Boolean, accountId: String?, sourceAccount: String): Int
 
     @Query("UPDATE transactions SET category=CASE WHEN :applyCategory=1 THEN :category ELSE category END, kind=CASE WHEN :applyKind=1 THEN :kind ELSE kind END, status=CASE WHEN :applyStatus=1 THEN :status ELSE status END, direction=CASE WHEN :applyDirection=1 THEN :direction ELSE direction END, accountId=CASE WHEN :applyAccount=1 THEN :accountId ELSE accountId END, sourceAccount=CASE WHEN :applyAccount=1 THEN :sourceAccount ELSE sourceAccount END, occurredAt=CASE WHEN :applyDate=1 THEN :occurredAt ELSE occurredAt END, userConfirmed=CASE WHEN :applyStatus=1 AND :status='POSTED' THEN 1 ELSE userConfirmed END WHERE id IN (:ids) AND transferGroupId IS NULL AND (status != 'DUPLICATE_REVIEW' OR :applyStatus=0 OR :status!='POSTED')")
-    suspend fun bulkUpdateSelectedFields(
+    suspend fun bulkUpdateSelectedFieldsRaw(
         ids: List<Long>,
         applyCategory: Boolean, category: String,
         applyKind: Boolean, kind: String,

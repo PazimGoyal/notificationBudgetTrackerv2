@@ -22,7 +22,7 @@ object WidgetDashboard {
         val transactions:List<Transaction> = emptyList(),val accounts:List<FinancialAccount> = emptyList(),
         val holdings:List<AssetHolding> = emptyList(),val categories:List<Category> = emptyList(),
         val planning:PlanningData=PlanningData(),val usd:Double?=null,val inr:Double?=null,
-        val cardLimit:Long=250000L,val today:LocalDate=LocalDate.now()
+        val cardLimit:Long=250000L,val today:LocalDate=LocalDate.now(),val advanced:AdvancedData=AdvancedData()
     ) {
         val month=YearMonth.from(today)
         val rows by lazy { transactions.filter { YearMonth.from(StatementDates.localDay(it.occurredAt))==month } }
@@ -172,7 +172,40 @@ object WidgetDashboard {
                     groups.map{it.spent},warning=groups.any{it.limit!=null&&it.spent>it.limit})
             }
             "spending_pace" -> metric(net/s.today.dayOfMonth,"Per day · projected "+money(BudgetAnalytics.spendingProjection(net,s.today))+fx)
-            else -> error("Unregistered widget")
+                "safe_spend","future_income","monthly_reserves","zero_based" -> {
+                val actual=BudgetAnalytics.summarize(s.rows.filter{StatementDates.localDay(it.occurredAt)<=s.today},s.usd,s.inr,s.planning.splits,s.accounts)
+                val f=AdvancedPlanning.forecast(s.month,s.today,actual,s.plan,s.planning.bills,s.advanced.incomeSchedule,s.advanced.payAllocation,s.advanced.monthlyReserve,s.usd,s.inr)
+                when(selected){
+                    "safe_spend"->Card(title,f.safeToSpend?.let{money(it.coerceAtLeast(0))}?:"Set plan","Forecast only"+missing(f.excluded),listOf(Row("Unconfirmed bills",money(f.billsRemaining)),Row("Reserves",money(f.reserve))),warning=(f.safeToSpend?:0)<0)
+                    "future_income"->Card(title,money(f.futureIncome),"Remaining month estimate",f.cashEvents.filter{it.signed>0}.take(8).map{Row(it.name+" · "+it.date.dayOfMonth,money(it.signed))})
+                    "monthly_reserves"->Card(title,money(f.funded)+" / "+money(f.reserve),"Reserved this month",s.advanced.monthlyReserve.filter{it.month==period}.map{Row(it.name,money(it.funded)+" / "+money(it.amount))})
+                    else->Card(title,f.zeroBasedRemainder?.let{money(it)}?:"Set plan","Unassigned planned funds",warning=(f.zeroBasedRemainder?:0)<0)
+                }
+            }
+            "mortgage_debt"->{
+                val debts=s.accounts.filter{it.type=="MORTGAGE"&&!it.archived}
+                val vals=debts.map{a->a to (s.balances[a.id]?:a.balanceMinor)}
+                val converted=vals.map{(a,value)->Money.cad(value,a.currency,s.usd,s.inr)}
+                Card(title,if(debts.isEmpty())"Not set"else money(converted.filterNotNull().sum()),"Recorded mortgage debt"+missing(converted.count{it==null}),vals.map{(a,v)->Row(a.name,money(v,a.currency))})
+            }
+            "registered_room"->{
+                val plans=s.advanced.registeredPlan.filter{it.year==s.today.year}
+                Card(title,if(plans.isEmpty())"Not set"else plans.size.toString()+" plans","Confirmed amounts · "+s.today.year,
+                    plans.map{Row(it.owner+" · "+it.type,money(AdvancedPlanning.roomRemaining(it)))},warning=plans.any{AdvancedPlanning.roomRemaining(it)<0})
+            }
+            "allocation_targets"->{
+                val allocation=AdvancedPlanning.allocation(s.accounts,s.holdings,s.balances,s.advanced.allocationTarget,s.usd,s.inr)
+                if(allocation==null)Card(title,"Missing FX","Set currency rates")
+                else Card(title,"%.1f%%".format(Locale.CANADA,s.advanced.allocationTarget.sumOf{it.bps}/100.0),"Target weights assigned",
+                    allocation.map{g->Row(g.group,"%.1f%%".format(Locale.CANADA,g.percent)+(g.targetBps?.let{" / %.1f%%".format(Locale.CANADA,it/100.0)}?:""))},allocation.map{it.actual})
+            }
+            "wealth_milestone"->{
+                val scenario=s.advanced.wealthScenario.firstOrNull()
+                val projected=scenario?.let{AdvancedPlanning.project(it)}
+                if(projected==null||scenario==null)Card(title,"Not set","Create a wealth scenario")
+                else Card(title,money(projected.nominal),"Scenario · "+scenario.years+" years",listOf(Row("Today's dollars",money(projected.real)),Row("Milestone",projected.milestoneMonth?.let{"${it/12}y ${it%12}m"}?:"—")))
+            }
+        else -> error("Unregistered widget")
         }
     }
 }
