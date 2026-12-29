@@ -173,7 +173,7 @@ internal fun CategoryMonthEditor(vm: BudgetViewModel, month: YearMonth, category
 
 @Composable
 internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: YearMonth,
-                             household: MonthlySummary, card: MonthlySummary, householdLimit: Long, cardLimit: Long) {
+                             household: MonthlySummary, card: MonthlySummary, householdLimit: Long, cardLimit: Long, onlyGroup:BudgetGroup?=null) {
     var scope by remember { mutableStateOf(BudgetScope.HOUSEHOLD) }
     var expanded by remember { mutableStateOf<BudgetGroup?>(null) }
     var editing by remember { mutableStateOf<BudgetGroup?>(null) }
@@ -183,19 +183,21 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
     val master = if (scope == BudgetScope.HOUSEHOLD) householdLimit else cardLimit
     val groups = BudgetGroups.calculate(active,data.categories,data.planning.groupLimits,month.toString(),scope)
     val allocated = groups.mapNotNull { it.limit }.sum()
-    FinanceCard("Budget groups · $month") {
+    FinanceCard((onlyGroup?.label?:"Budget groups")+" · $month") {
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             BudgetScope.entries.forEach { option ->
                 FilterChip(selected=scope==option,onClick={scope=option;expanded=null},label={Text(option.label)})
             }
         }
-        Detail("Net spending",planningCad(active.expenses))
-        Detail("Group limits allocated",planningCad(allocated))
-        if (master > 0L) Detail("Master limit not allocated",planningCad(master-allocated),allocated>master)
+        if(onlyGroup==null){
+            Detail("Net spending",planningCad(active.expenses))
+            Detail("Group limits allocated",planningCad(allocated))
+            if (master > 0L) Detail("Master limit not allocated",planningCad(master-allocated),allocated>master)
+        }
         if (active.unconverted>0) Text("Some foreign-currency transactions are excluded until rates are set.",color=amber,fontSize=11.sp)
         Text("Group limits and detailed category limits are separate views of the same spending, not additional expenses.",color=muted,fontSize=11.sp)
         TextButton(onClick={assigning=true}) { Text("Manage category groups") }
-        groups.forEach { group ->
+        groups.filter{onlyGroup==null||it.group==onlyGroup}.forEach { group ->
             HorizontalDivider()
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text(group.group.label,Modifier.weight(1f).padding(top=12.dp),fontWeight=FontWeight.SemiBold)

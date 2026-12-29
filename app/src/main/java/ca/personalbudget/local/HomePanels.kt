@@ -30,36 +30,43 @@ private fun delta(value:Long)=(if(value>0)"+" else "")+cad(value)
 private fun pct(value:Double)="%.1f%%".format(Locale.CANADA,value)
 
 @Composable
-internal fun HomeEditor(current:List<String>,onDismiss:()->Unit,onSave:(List<String>)->Unit){
-    var selected by remember { mutableStateOf(HomeDashboard.normalize(current)) }
-    val byId=HomeDashboard.options.associateBy{it.id}
-    AlertDialog(onDismissRequest=onDismiss,title={Text("Customize Home")},text={
+internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:List<Category>,onDismiss:()->Unit,onSave:(List<String>)->Unit){
+    val options=remember(screen,categories){ScreenLayouts.options(screen,categories)}
+    val required=ScreenLayouts.required(screen)
+    var selected by remember(screen){mutableStateOf(ScreenLayouts.normalize(screen,current,categories))}
+    var search by remember(screen){mutableStateOf("")}
+    val byId=options.associateBy{it.id}
+    val visible=selected.filter{it in byId}
+    AlertDialog(onDismissRequest=onDismiss,title={Text("Customize "+ScreenLayouts.label(screen))},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            Text("${selected.size} of ${HomeDashboard.options.size} cards selected. Choose as many as you want; arrows set the display order.",color=muted,fontSize=12.sp)
-            LazyColumn(Modifier.heightIn(max=440.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+            Text("${visible.size} of ${options.size} cards selected. Choose cards and use the arrows to set their order.",color=muted,fontSize=12.sp)
+            OutlinedTextField(search,{search=it},label={Text("Find a card")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            LazyColumn(Modifier.heightIn(max=400.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                 item{Text("YOUR CARDS",color=mint,fontSize=10.sp,fontFamily=FontFamily.Monospace)}
-                if(selected.isEmpty())item{Text("Select cards below to build your dashboard.",color=muted,fontSize=12.sp)}
-                items(selected,key={"selected-"+it}){id->
+                if(visible.isEmpty())item{Text("Choose cards below to build your screen.",color=muted,fontSize=12.sp)}
+                items(visible,key={"selected-"+it}){id->
                     val option=byId.getValue(id)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(checked=true,onCheckedChange={selected=selected.filterNot{it==id}})
+                        Checkbox(checked=true,enabled=id !in required,onCheckedChange={selected=selected.filterNot{it==id}})
                         Column(Modifier.weight(1f)){
                             Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
-                            Text(option.subtitle,color=muted,fontSize=10.sp)
+                            Text(option.subtitle+(if(id in required)" · Always available" else ""),color=muted,fontSize=10.sp)
                         }
-                        IconButton(onClick={selected=HomeDashboard.move(selected,id,-1)},enabled=selected.indexOf(id)>0,modifier=Modifier.size(36.dp)){
-                            Icon(Icons.Filled.KeyboardArrowUp,"Move ${option.title} up",tint=if(selected.indexOf(id)>0)mint else muted)
+                        IconButton(onClick={selected=HomeDashboard.move(visible,id,-1)},enabled=visible.indexOf(id)>0,modifier=Modifier.size(36.dp)){
+                            Icon(Icons.Filled.KeyboardArrowUp,"Move ${option.title} up",tint=if(visible.indexOf(id)>0)mint else muted)
                         }
-                        IconButton(onClick={selected=HomeDashboard.move(selected,id,1)},enabled=selected.indexOf(id)<selected.lastIndex,modifier=Modifier.size(36.dp)){
-                            Icon(Icons.Filled.KeyboardArrowDown,"Move ${option.title} down",tint=if(selected.indexOf(id)<selected.lastIndex)mint else muted)
+                        IconButton(onClick={selected=HomeDashboard.move(visible,id,1)},enabled=visible.indexOf(id)<visible.lastIndex,modifier=Modifier.size(36.dp)){
+                            Icon(Icons.Filled.KeyboardArrowDown,"Move ${option.title} down",tint=if(visible.indexOf(id)<visible.lastIndex)mint else muted)
                         }
                     }
                     HorizontalDivider(color=Color.White.copy(alpha=.05f))
                 }
                 item{Text("AVAILABLE CARDS",color=mint,fontSize=10.sp,fontFamily=FontFamily.Monospace,modifier=Modifier.padding(top=8.dp))}
-                items(HomeDashboard.options.filterNot{it.id in selected},key={"available-"+it.id}){option->
-                    Row(Modifier.fillMaxWidth().clickable{selected=selected+option.id},verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(checked=false,onCheckedChange={selected=selected+option.id})
+                val available=options.filter{it.id !in selected&&(search.isBlank()||it.title.contains(search,true)||it.subtitle.contains(search,true))}
+                if(available.isEmpty())item{Text("No additional matching cards.",color=muted,fontSize=12.sp)}
+                items(available,key={"available-"+it.id}){option->
+                    Row(Modifier.fillMaxWidth().clickable{selected=(selected+option.id).distinct()},verticalAlignment=Alignment.CenterVertically){
+                        Checkbox(checked=false,onCheckedChange={selected=(selected+option.id).distinct()})
                         Column(Modifier.weight(1f)){
                             Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
                             Text(option.subtitle,color=muted,fontSize=10.sp)
@@ -68,9 +75,12 @@ internal fun HomeEditor(current:List<String>,onDismiss:()->Unit,onSave:(List<Str
                     HorizontalDivider(color=Color.White.copy(alpha=.05f))
                 }
             }
-            TextButton(onClick={selected=HomeDashboard.defaults}){Text("Restore default layout")}
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                TextButton(onClick={selected=ScreenLayouts.defaults(screen)}){Text("Restore defaults")}
+                TextButton(onClick={selected=visible.filter{it in required}}){Text("Clear optional")}
+            }
         }
-    },confirmButton={TextButton(onClick={onSave(selected)}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+    },confirmButton={TextButton(onClick={onSave(ScreenLayouts.normalize(screen,selected,categories))}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
 }
 
 /** Per-dashboard immutable metrics; account and month selection are resolved once by the parent. */
@@ -107,7 +117,7 @@ private fun BarRows(values:List<Pair<String,Long>>,empty:String="No posted data 
 private fun RateNotice(missing:Int){if(missing>0)Text("$missing foreign-currency entries excluded from CAD totals.",color=Color(0xFFFFD18A),fontSize=11.sp)}
 
 @Composable
-internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)->Unit,onAccount:(FinancialAccount)->Unit,onBudget:()->Unit,onPortfolio:()->Unit){
+internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)->Unit,onAccount:(FinancialAccount)->Unit,onBudget:()->Unit,onPortfolio:()->Unit,householdLabel:Boolean=false,showBudgetLink:Boolean=true,showPortfolioLink:Boolean=true){
     val title=HomeDashboard.options.firstOrNull{it.id==id}?.title ?: return
     val posted=c.householdRows.filter{it.status=="POSTED"}
     val expenses=posted.filter{it.kind in setOf("PURCHASE","FEE","REFUND")}
@@ -118,10 +128,28 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
     val net=c.summary.expenses
     val today=LocalDate.now()
     if(id=="account_spending"){
-        AccountSpendingPanel(c.spending,c.month.toString(),onTransaction);return
+        AccountSpendingPanel(c.spending,(if(householdLabel)"Household · " else "")+c.month.toString(),onTransaction);return
     }
     FinanceCard(title){
+        if(householdLabel)Text("Household-wide metric",color=muted,fontSize=10.sp)
         when(id){
+            "net_worth"->{MetricValue(cad(c.portfolio.assets-c.portfolio.liabilities),"Current net worth");AmountRow("Assets",cad(c.portfolio.assets),mint);AmountRow("Debt",cad(c.portfolio.liabilities),rose)
+                if(c.portfolio.missingRates)Text("Some balances excluded: missing FX rate.",color=muted,fontSize=11.sp)}
+            "card_budget"->{
+                val limit=plan?.cardLimit?:c.defaultCardLimit
+                MetricValue(cad(c.cardSummary.expenses),"Posted net credit-card spending")
+                if(limit>0){AmountRow("Limit",cad(limit));AmountRow("Remaining",cad(limit-c.cardSummary.expenses),if(c.cardSummary.expenses>limit)rose else mint)
+                    LinearProgressIndicator(progress={(c.cardSummary.expenses.toDouble()/limit).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth())}
+                else Text("Card limit not set.",color=muted)
+                RateNotice(c.cardSummary.unconverted);if(showBudgetLink)TextButton(onClick=onBudget){Text("Open budget")}
+            }
+            "weekly_trend"->{
+                val values=(0 until (c.month.lengthOfMonth()+6)/7).map{week->expenses.filter{it.kind!="REFUND"&&(StatementDates.localDay(it.occurredAt).dayOfMonth-1)/7==week}.mapNotNull(::convert).sum()}
+                MetricValue(cad(values.sum()),"Gross weekly purchases and fees")
+                if(values.any{it>0})SpendingTrendLine(values) else Text("No posted purchases or fees.",color=muted)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){values.indices.forEach{Text("W"+(it+1),fontSize=10.sp,color=muted)}}
+                RateNotice(expenses.count{convert(it)==null})
+            }
             "income"->{MetricValue(cad(income),c.month.toString(),mint);RateNotice(c.summary.unconverted)}
             "expenses"->{MetricValue(cad(net),c.month.toString());RateNotice(c.summary.unconverted)}
             "savings"->{MetricValue(cad(c.summary.savings),c.month.toString(),if(c.summary.savings>=0)mint else rose);RateNotice(c.summary.unconverted)}
@@ -137,7 +165,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                 if(limit>0){val total=limit+rollover;MetricValue(cad(total-net),"Remaining of "+cad(total),if(total>=net)mint else rose)
                     LinearProgressIndicator(progress={(net.toDouble()/total).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth())
                 }else Text("Monthly household limit not set.",color=muted)
-                RateNotice(c.summary.unconverted);TextButton(onClick=onBudget){Text("Open budget")}
+                RateNotice(c.summary.unconverted);if(showBudgetLink)TextButton(onClick=onBudget){Text("Open budget")}
             }
             "cash_flow"->{BarRows(listOf("Income" to income,"Expenses" to net));AmountRow("Net savings",cad(c.summary.savings),if(c.summary.savings>=0)mint else rose);RateNotice(c.summary.unconverted)}
             "category_spending"->{BarRows(c.summary.categories.toList().filter{it.second!=0L}.sortedByDescending{it.second}.take(10));RateNotice(c.summary.unconverted)}
@@ -178,7 +206,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                 MetricValue(cad(value),"Current reported values and confirmed cash movements")
                 c.portfolio.accounts.filter{it.account.type=="INVESTMENT"}.forEach{v->AmountRow(v.account.name,moneyForCurrency(v.value,v.currency))}
                 if(c.portfolio.missingRates)Text("Some portfolio amounts may be excluded from CAD totals.",color=muted,fontSize=11.sp)
-                TextButton(onClick=onPortfolio){Text("Open Portfolio")}
+                if(showPortfolioLink)TextButton(onClick=onPortfolio){Text("Open Portfolio")}
             }
             "investment_funding"->{
                 val tracked=c.data.accounts.filter{it.valueTracked&&InvestmentTracking.validAccount(it)}
@@ -189,7 +217,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                     AmountRow("Net contributed",moneyForCurrency(s.netContributions,a.currency))
                     AmountRow("Estimated gain / loss",moneyForCurrency(s.gain,a.currency),if(s.gain>=0)mint else rose)
                 }
-                TextButton(onClick=onPortfolio){Text("Open Portfolio")}
+                if(showPortfolioLink)TextButton(onClick=onPortfolio){Text("Open Portfolio")}
             }
             "account_balances","card_balances"->{
                 val list=c.portfolio.accounts.filter{!it.account.archived&&(id!="card_balances"||it.account.type=="CREDIT_CARD")}
@@ -227,7 +255,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                     MiniLedgerLine(history.map{it.netWorth},mint,Modifier.fillMaxWidth().height(64.dp))
                     Text("${history.first().day} to ${history.last().day}",color=muted,fontSize=11.sp)
                 }else Text("Save at least two daily snapshots in Portfolio to see a real trend.",color=muted,fontSize=12.sp)
-                TextButton(onClick=onPortfolio){Text("Open Portfolio")}
+                if(showPortfolioLink)TextButton(onClick=onPortfolio){Text("Open Portfolio")}
             }
             "activity_review"->{AmountRow("Posted",c.rows.count{it.status=="POSTED"}.toString());AmountRow("Pending",c.rows.count{it.status=="PENDING"}.toString());AmountRow("Review",c.rows.count{it.status=="REVIEW"}.toString());AmountRow("Possible duplicates",c.rows.count{it.status=="DUPLICATE_REVIEW"}.toString())}
             "refunds"->{
@@ -250,7 +278,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                     AmountRow(name,cad(actual)+" / "+cad(limit),if(actual>limit)rose else Color(0xFFF2F4F3))
                     LinearProgressIndicator(progress={(actual.toDouble()/limit).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp),color=if(actual>limit)rose else mint)
                 }
-                TextButton(onClick=onBudget){Text("Open budget")}
+                if(showBudgetLink)TextButton(onClick=onBudget){Text("Open budget")}
             }
             "budget_groups"->{
                 var groupScope by remember { mutableStateOf(BudgetScope.HOUSEHOLD) }
@@ -267,7 +295,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                         modifier=Modifier.fillMaxWidth().height(4.dp),color=if(group.spent>limit)rose else mint)
                 }
                 RateNotice(groupSummary.unconverted)
-                TextButton(onClick=onBudget){Text("Manage budget groups")}
+                if(showBudgetLink)TextButton(onClick=onBudget){Text("Manage budget groups")}
             }
             "safe_spend","future_income","monthly_reserves","zero_based"->{
                 val adv=c.data.advanced
@@ -280,26 +308,26 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                     "monthly_reserves"->{MetricValue(cad(f.funded)+" / "+cad(f.reserve),"Funded / reserved");adv.monthlyReserve.filter{it.month==c.month.toString()}.forEach{AmountRow(it.name,cad(it.funded)+" / "+cad(it.amount))}}
                     else->MetricValue(f.zeroBasedRemainder?.let(::cad)?:"Set plan","Unassigned planned funds",if((f.zeroBasedRemainder?:0)<0)rose else mint)
                 }
-                RateNotice(f.excluded);TextButton(onClick=onBudget){Text("Open cash-flow plan")}
+                RateNotice(f.excluded);if(showBudgetLink)TextButton(onClick=onBudget){Text("Open cash-flow plan")}
             }
             "mortgage_debt"->{
                 val debts=c.data.accounts.filter{it.type=="MORTGAGE"&&!it.archived}
                 if(debts.isEmpty())Text("Add a mortgage account.",color=muted)
                 debts.forEach{a->AmountRow(a.name,moneyForCurrency(c.balances[a.id]?:a.balanceMinor,a.currency),rose)}
-                TextButton(onClick=onPortfolio){Text("Open Portfolio")}
+                if(showPortfolioLink)TextButton(onClick=onPortfolio){Text("Open Portfolio")}
             }
             "registered_room"->{
                 val plans=c.data.advanced.registeredPlan.filter{it.year==c.month.year}
                 if(plans.isEmpty())Text("No registered-account plan for ${c.month.year}.",color=muted)
                 plans.forEach{AmountRow(it.owner+" · "+it.type,cad(AdvancedPlanning.roomRemaining(it)),if(AdvancedPlanning.roomRemaining(it)<0)rose else mint)}
-                TextButton(onClick=onPortfolio){Text("Manage registered plans")}
+                if(showPortfolioLink)TextButton(onClick=onPortfolio){Text("Manage registered plans")}
             }
             "allocation_targets"->{
                 val a=AdvancedPlanning.allocation(c.data.accounts,c.data.holdings,c.balances,c.data.advanced.allocationTarget,c.usd,c.inr)
                 if(a==null)Text("Set missing conversion rates.",color=muted)
                 else a.forEach{g->AmountRow(g.group,pct(g.percent)+(g.targetBps?.let{" / "+pct(it/100.0)}?:""))
                     LinearProgressIndicator(progress={(g.percent/100).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp))}
-                TextButton(onClick=onPortfolio){Text("Manage asset targets")}
+                if(showPortfolioLink)TextButton(onClick=onPortfolio){Text("Manage asset targets")}
             }
             "wealth_milestone"->{
                 val scenario=c.data.advanced.wealthScenario.firstOrNull()
@@ -308,7 +336,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                 else {MetricValue(cad(projected.nominal),"Illustrative result · "+scenario.years+" years")
                     AmountRow("Today's dollars",cad(projected.real))
                     AmountRow("Milestone",projected.milestoneMonth?.let{"${it/12} yr ${it%12} mo"}?:"—")}
-                TextButton(onClick=onPortfolio){Text("Open wealth projection")}
+                if(showPortfolioLink)TextButton(onClick=onPortfolio){Text("Open wealth projection")}
             }
             "spending_pace"->{
                 val days=if(c.month==YearMonth.from(today))today.dayOfMonth else c.month.lengthOfMonth()
@@ -317,5 +345,32 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                 RateNotice(c.summary.unconverted)
             }
         }
+    }
+}
+
+@Composable
+internal fun EmptyScreenLayout(onEdit:()->Unit){
+    FinanceCard("No cards selected"){
+        Text("Choose the cards you want to see.",color=muted)
+        TextButton(onClick=onEdit){Text("Choose cards")}
+    }
+}
+
+@Composable
+internal fun BudgetCategoryTile(category:Category,spent:Long,plan:MonthlyCategoryLimit?,selected:Boolean,onOpen:(()->Unit)?,onEdit:()->Unit){
+    val limit=plan?.amount?:category.monthlyBudgetMinor
+    FinanceCard(category.name+(if(plan?.fixed==true)" · Fixed" else "")+(if(selected)"  ✓" else "")){
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f).then(if(onOpen!=null)Modifier.clickable(onClick=onOpen)else Modifier)){
+                Text(if(limit>0)cad(spent)+" of "+cad(limit) else cad(spent)+" spent",style=MaterialTheme.typography.bodyMedium)
+            }
+            TextButton(onClick=onEdit){Text(if(limit>0)"Edit limit" else "Set budget")}
+        }
+        if(limit>0){
+            LinearProgressIndicator(progress={(spent.toDouble()/limit).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth())
+            val remaining=limit-spent
+            Text(if(remaining>=0)cad(remaining)+" remaining" else cad(kotlin.math.abs(remaining))+" over budget",color=if(remaining>=0)muted else rose,fontSize=12.sp)
+        }
+        if(onOpen!=null)TextButton(onClick=onOpen){Text("View category activity")}
     }
 }
