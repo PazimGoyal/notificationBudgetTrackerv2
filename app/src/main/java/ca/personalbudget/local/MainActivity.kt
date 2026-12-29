@@ -1814,6 +1814,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                                 " · " + moneyForCurrency(tx.amountMinor, tx.currency),
                                             color = Color(0xFF92979D), fontSize = 10.sp
                                         )
+                                        val sourceApps=ca.personalbudget.local.reconcile.NotificationDuplicates.sources(tx,data.notificationChannels[tx.id].orEmpty())
+                                        val sourceLabels=ca.personalbudget.local.capture.CaptureSources.options.filter{it.second in sourceApps}.map{it.first}
+                                        if(sourceLabels.isNotEmpty())Text(sourceLabels.joinToString(" + "),color=Color(0xFF5EEAD4),fontSize=10.sp)
                                         Text(tx.rawText.take(150), color = Color(0xFF7D8682), fontSize = 9.sp, maxLines = 2)
                                         TextButton(
                                             enabled = tx.transferGroupId == null && tx.matchedTransactionId == null,

@@ -399,7 +399,7 @@ interface TransactionDao {
             candidates.add(row)
             val cross=NotificationDuplicates.strong(row,incoming,sources,incomingSources)&&
                 !(NotificationDuplicates.isWallet(sources)&&row.accountId==null&&(row.userConfirmed||hasPlanningDetails(row.id)))
-            val eligible=row.status!="DUPLICATE_REVIEW"&&row.kind!="HOLD"&&row.transferGroupId==null&&row.matchedTransactionId==null&&
+            val eligible=row.status!="DUPLICATE_REVIEW"&&row.kind!="HOLD"&&
                 !NotificationDuplicates.sameChannel(channel,channels,sources)&&!(row.userConfirmed&&incoming.userConfirmed)
             // Never fall back to the generic rule for Wallet/bank pairs when their
             // tighter time/account/merchant check is inconclusive.
@@ -410,7 +410,12 @@ interface TransactionDao {
                 if(cross)walletMatches.add(row.id)
             }
         }
-        if(candidates.size==1&&strong.size==1){
+        // A timestamped Wallet/issuer pair need not compete with unrelated
+        // purchases for the same amount hours earlier. Still reject any nearby
+        // competing candidate or a second strong (e.g. CSV) match.
+        val uniqueWallet=strong.singleOrNull()?.takeIf{it.id in walletMatches&&
+            candidates.count{row->kotlin.math.abs(row.occurredAt-incoming.occurredAt)<=10L*60L*1000L}==1}
+        if(strong.size==1&&(candidates.size==1||uniqueWallet!=null)){
             val keeper=strong.single()
             if(keeper.id in walletMatches&&NotificationDuplicates.isBank(incomingSources)&&incoming.accountId!=null&&
                 !keeper.userConfirmed&&!hasPlanningDetails(keeper.id)){

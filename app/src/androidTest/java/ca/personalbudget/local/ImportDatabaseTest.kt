@@ -359,6 +359,18 @@ class ImportDatabaseTest {
         assertEquals(2,dao.allTransactions().size)
         assertEquals(98900L,AccountLedger.balance(account,dao.allTransactions()))
         assertEquals(ca.personalbudget.local.reconcile.IngestOutcome.REPLAY,dao.ingestNotification(w,"wallet-1","wallet-alert-1",emptyList(),null,wallet).outcome)
+        val later=tx.copy(merchant="SAMPLE MARKET",occurredAt=tx.occurredAt+3600000)
+        val laterWallet=later.copy(occurredAt=later.occurredAt+2000)
+        val bankLater=dao.ingestNotification(later,"bank-3","bank-alert-3",emptyList(),null,bank)
+        // The bank may be in review due to the older same-amount purchase;
+        // confirm its valid identity so the Wallet receipt can reconcile.
+        if(bankLater.outcome==ca.personalbudget.local.reconcile.IngestOutcome.DUPLICATE_REVIEW){
+            dao.keepDistinct(listOf(posted.id,requireNotNull(bankLater.id)))
+            dao.updateTransactionDetails(requireNotNull(bankLater.id),later.merchant,later.amountMinor,later.kind,"POSTED",later.category,later.direction,later.occurredAt,account.id,account.name)
+        }
+        val walletLater=dao.ingestNotification(laterWallet,"wallet-3","wallet-alert-3",emptyList(),null,wallet)
+        assertEquals(bankLater.id,walletLater.id)
+        assertEquals(3,dao.allTransactions().size)
     }
 
     @Test fun distinctPairsPersistAcrossScansAndMergeKeepsDecision() = runBlocking {
