@@ -1,0 +1,109 @@
+package ca.personalbudget.local.capture
+
+import androidx.room.withTransaction
+import ca.personalbudget.local.data.*
+import ca.personalbudget.local.reconcile.*
+import kotlinx.coroutines.CancellationException
+
+/** A user-defined rule may route an alert, but conflicting rules or mismatched
+ * currencies must never silently attach it to an arbitrary account. */
+object CaptureRouting {
+    data class Decision(val account:FinancialAccount?,val category:String?,val kind:String?,val merchant:String?,val conflict:Boolean)
+    fun maskedMatch(text:String,suffix:String):Boolean {
+        if(!suffix.matches(Regex("[0-9]{4}")))return false
+        val end=Regex.escape(suffix)
+        return Regex("""(?i)\b(?:account|acct|card|visa|mastercard)\b[^\n$]{0,45}?(?:ending(?:\s+in)?\s*[:#-]?\s*|[x*•●]{2,}[0-9x*•● -]{0,20})$end(?![0-9])""").containsMatchIn(text)
+    }
+    fun decide(source:String,text:String,row:NotificationRow,accounts:List<FinancialAccount>,rules:List<CaptureRule>,default:FinancialAccount?):Decision {
+        val matched=rules.filter{AdvancedPlanning.valid(it)&&(it.source==source||it.source=="ALL")&&
+            if(it.mode=="MASKED_LAST4")maskedMatch(text,it.pattern) else text.contains(it.pattern,true)}
+        val ids=matched.mapNotNull{it.accountId}.distinct()
+        val category=matched.map{it.category}.filter{it.isNotBlank()}.distinct()
+        val kinds=matched.map{it.kind}.filter{it.isNotBlank()}.distinct()
+        val merchants=matched.map{it.merchant}.filter{it.isNotBlank()}.distinct()
+        val possible=if(ids.isEmpty())default else accounts.firstOrNull{it.id==ids.singleOrNull()}
+        val safe=possible?.takeUnless{ it.archived||row.currency!=null&&!row.currency.equals(it.currency,true)||
+            source==CaptureSources.TD_MYSPEND&&!it.currency.equals("CAD",true)||
+            it.type=="CREDIT_CARD"&&row.kindHint=="TRANSFER"&&(row.description.contains("E-Transfer",true)||row.description.startsWith("E-TFR",true)) }
+        val conflict=ids.size>1||ids.isNotEmpty()&&safe==null||category.size>1||kinds.size>1||merchants.size>1
+        return Decision(if(conflict)null else safe,category.singleOrNull(),kinds.singleOrNull(),merchants.singleOrNull(),conflict)
+    }
+}
+
+data class CaptureResult(val inserted:Int=0,val reviewed:Int=0,val duplicates:Int=0,val replayed:Int=0,val unassigned:Int=0) {
+    val status get()=when {inserted>0&&reviewed>0->"REVIEW";inserted>0->"PROCESSED";duplicates>0->"DUPLICATE_REVIEW";replayed>0->"MATCHED_OR_REPLAYED";else->"IGNORED"}
+    val description get()="Captured $inserted ($reviewed to Review); matched/replayed $replayed; possible duplicates $duplicates"+if(unassigned>0)" · $unassigned unassigned" else ""
+}
+
+object CaptureProcessor {
+    fun auditId(source:String,key:String,at:Long)=ImportReconciler.hash("$source|$key|$at")
+    suspend fun ignored(db:BudgetDatabase,source:String,key:String,at:Long,detail:String) {
+        db.advanced().recordCapture(CaptureAudit(auditId(source,key,at),source,at,System.currentTimeMillis(),"IGNORED",detail,"",1))
+    }
+    suspend fun process(db:BudgetDatabase,source:String,key:String,at:Long,rows:List<NotificationRow>,
+                        defaultAccountId:String?,defaultName:String?,routingText:String,email:Boolean=false):CaptureResult {
+        val id=auditId(source,key,at)
+        return try {
+            db.withTransaction {
+                val dao=db.transactions()
+                val routes=db.advanced().allCaptureRule()
+                val accounts=dao.allAccounts()
+                val default=accounts.firstOrNull{it.id==defaultAccountId}
+                    ?: if(source!=CaptureSources.TD_MYSPEND&&defaultAccountId==null) accounts.filter{it.name.equals(defaultName,true)}.singleOrNull() else null
+                val merchantRules=dao.getMerchantRules()
+                var inserted=0;var duplicateReview=0;var matched=0;var review=0;var unassigned=0
+                val batchIds=mutableListOf<Long>()
+                val counts=mutableMapOf<String,Int>()
+                val amountCounts=mutableMapOf<String,Int>()
+                for(row in rows){
+                    val route=CaptureRouting.decide(source,routingText+"\n"+row.description,row,accounts,routes,default)
+                    val account=route.account
+                    val accountName=account?.name?:defaultName?:if(email)"Gmail · Unassigned" else "Notification · $source"
+                    val original=CategoryEngine.cleanMerchant(row.description)
+                    val merchant=route.merchant?:original
+                    val classification=NotificationCapture.classification(row.copy(description=original))
+                    val kind=route.kind?:classification.kind
+                    val direction=when(kind){"INCOME","REFUND"->"INFLOW";"PURCHASE","FEE","HOLD"->"OUTFLOW";else->row.direction}
+                    val learned=CategoryEngine.categorize(merchant,merchantRules)
+                    val category=when(kind){
+                        "INCOME"->"Income"
+                        "TRANSFER","CARD_PAYMENT"->"Transfers"
+                        else->route.category?:if(learned=="Other")classification.category else learned
+                    }
+                    val rowKey="$original|${row.signedMinor}"
+                    val ordinal=(counts[rowKey]?:0)+1;counts[rowKey]=ordinal
+                    val currency=row.currency?:account?.currency?:"CAD"
+                    val identityCurrency=row.currency?:"CAD"
+                    val amountKey="$identityCurrency|${row.amountMinor}"
+                    val amountOrdinal=(amountCounts[amountKey]?:0)+1;amountCounts[amountKey]=amountOrdinal
+                    val alertKey=NotificationCapture.alertIdentity(source,key,at,identityCurrency,row.amountMinor,amountOrdinal)
+                    // Don't auto-post user rule overrides that contradict the recognized type.
+                    // Gmail is untrusted email content; new rows must be reviewed.
+                    val status=if(email||account==null||route.conflict||kind!=classification.kind||direction!=row.direction||kind in setOf("TRANSFER","CARD_PAYMENT","UNKNOWN"))"REVIEW" else classification.status
+                    val legacyKey=if(email)alertKey else NotificationCapture.receiptKey(source,key,at,account?.id?:accountName,original,row.signedMinor,ordinal)
+                    val oldFingerprint=if(email)null else ImportReconciler.hash(listOf(source,accountName,row.description,(row.signedMinor/100.0).toString(),at.toString()).joinToString("|"))
+                    val raw=if(row.rawAlert.isNotBlank())row.rawAlert+"\n"+row.evidence else row.description+" "+java.math.BigDecimal.valueOf(row.signedMinor,2).toPlainString()
+                    val tx=Transaction(sourceAccount=accountName,accountId=account?.id,merchant=merchant.take(100),
+                        amountMinor=row.amountMinor,currency=currency,occurredAt=at,rawText=(if(email)"[Gmail] " else "[Notification] ")+raw.take(1500)+
+                            if(route.conflict)"\nConflicting routing rules; choose account/type manually." else "",
+                        status=status,kind=kind,category=category,externalFingerprint=legacyKey,direction=direction,linkIgnored=email||route.conflict)
+                    val result=if(email)dao.ingest(tx,alertKey,"GMAIL",batchIds) else dao.ingestNotification(tx,legacyKey,alertKey,batchIds,if(ordinal==1)oldFingerprint else null)
+                    result.id?.let{batchIds.add(it)}
+                    when(result.outcome){
+                        IngestOutcome.INSERTED->{inserted++;if(status=="REVIEW")review++;if(account==null)unassigned++}
+                        IngestOutcome.DUPLICATE_REVIEW->duplicateReview++
+                        else->matched++
+                    }
+                }
+                if(!email)TransactionMatcher.linkUnambiguous(dao)
+                val result=CaptureResult(inserted,review,duplicateReview,matched,unassigned)
+                db.advanced().recordCapture(CaptureAudit(id,source,at,System.currentTimeMillis(),result.status,result.description,
+                    rows.joinToString("\n"){it.rawAlert.ifBlank{it.description}}.take(1000),1))
+                result
+            }
+        }catch(e:CancellationException){throw e}catch(e:Exception){
+            runCatching{db.advanced().recordCapture(CaptureAudit(id,source,at,System.currentTimeMillis(),"FAILED","Capture failed; recheck this alert.","",1))}
+            throw e
+        }
+    }
+}

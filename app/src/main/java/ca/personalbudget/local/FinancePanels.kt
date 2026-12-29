@@ -27,10 +27,10 @@ import java.util.UUID
 private val mint = Color(0xFF5EEAD4)
 private val muted = Color(0xFF92979D)
 private val amber = Color(0xFFFFD18A)
-private fun minorText(value: Long) = BigDecimal.valueOf(value,2).toPlainString()
-private fun cad(value: Long) = moneyForCurrency(value,"CAD")
-private fun iso(value: String) = runCatching { LocalDate.parse(value) }.getOrNull()
-private fun newId() = UUID.randomUUID().toString()
+internal fun minorText(value: Long) = BigDecimal.valueOf(value,2).toPlainString()
+internal fun planningCad(value: Long) = moneyForCurrency(value,"CAD")
+internal fun iso(value: String) = runCatching { LocalDate.parse(value) }.getOrNull()
+internal fun newId() = UUID.randomUUID().toString()
 
 @Composable
 internal fun FinanceCard(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -43,7 +43,7 @@ internal fun FinanceCard(title: String, content: @Composable ColumnScope.() -> U
 }
 
 @Composable
-private fun Detail(label: String, value: String, warning: Boolean = false) {
+internal fun Detail(label: String, value: String, warning: Boolean = false) {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
         Text(label,Modifier.weight(1f),color=muted,fontSize=12.sp)
         Text(value,color=if(warning) amber else Color(0xFFF2F4F3),fontFamily=FontFamily.Monospace,fontSize=12.sp)
@@ -51,12 +51,12 @@ private fun Detail(label: String, value: String, warning: Boolean = false) {
 }
 
 @Composable
-private fun Field(label: String, value: String, change: (String)->Unit) {
+internal fun Field(label: String, value: String, change: (String)->Unit) {
     OutlinedTextField(value,change,label={Text(label)},modifier=Modifier.fillMaxWidth(),singleLine=true)
 }
 
 @Composable
-private fun Choice(label: String, value: String, items: List<Pair<String,String>>, change: (String)->Unit) {
+internal fun Choice(label: String, value: String, items: List<Pair<String,String>>, change: (String)->Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         OutlinedButton(onClick={expanded=true},modifier=Modifier.fillMaxWidth()) { Text(label+": "+(items.firstOrNull{it.first==value}?.second ?: "Unavailable")) }
@@ -67,7 +67,7 @@ private fun Choice(label: String, value: String, items: List<Pair<String,String>
 }
 
 @Composable
-private fun FinanceDialog(title: String, close: ()->Unit, save: ()->Unit, valid: Boolean = true, content: @Composable ColumnScope.()->Unit) {
+internal fun FinanceDialog(title: String, close: ()->Unit, save: ()->Unit, valid: Boolean = true, content: @Composable ColumnScope.()->Unit) {
     AlertDialog(onDismissRequest=close,title={Text(title)},text={
         Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)
     }, confirmButton={TextButton(onClick=save,enabled=valid){Text("Save")}},dismissButton={TextButton(onClick=close){Text("Cancel")}})
@@ -92,43 +92,43 @@ internal fun PlanningBudgetCard(vm: BudgetViewModel, data: BudgetData, month: Ye
     val remainingBills = bills.filter { (b,d) -> b.lastPaidDue.isBlank() || d > LocalDate.parse(b.lastPaidDue) }
         .mapNotNull { (b,_) -> Money.cad(b.amount,b.currency,usd,inr) }.sum()
     FinanceCard("Household plan · $month") {
-        Detail("Expected income",plan?.incomeTarget?.takeIf{it>0}?.let(::cad) ?: "Not set")
-        Detail("Actual income",cad(summary.income))
-        Detail("Expenses",cad(summary.expenses))
+        Detail("Expected income",plan?.incomeTarget?.takeIf{it>0}?.let(::planningCad) ?: "Not set")
+        Detail("Actual income",planningCad(summary.income))
+        Detail("Expenses",planningCad(summary.expenses))
         val fixedCategories=data.planning.limits.filter{it.month==month.toString()&&it.fixed}.map{it.category}.toSet()
         if(fixedCategories.isNotEmpty()){
             val fixedSpend=summary.categories.filterKeys{it in fixedCategories}.values.sum()
-            Detail("Fixed category expenses",cad(fixedSpend))
-            Detail("Other / flexible expenses",cad(summary.expenses-fixedSpend))
+            Detail("Fixed category expenses",planningCad(fixedSpend))
+            Detail("Other / flexible expenses",planningCad(summary.expenses-fixedSpend))
         }
-        Detail("Net savings",cad(summary.savings),summary.savings<0)
+        Detail("Net savings",planningCad(summary.savings),summary.savings<0)
         if(summary.unconverted>0)Text("${summary.unconverted} foreign-currency rows excluded until rates are set.",color=amber,fontSize=11.sp)
         if (summary.income>0) Detail("Savings rate","%.1f%%".format(java.util.Locale.CANADA,summary.savings.toDouble()/summary.income*100))
-        Detail("Household limit",if(limit>0) cad(limit+roll) else "Not set")
-        if (roll>0) Detail("Rollover from prior month",cad(roll))
+        Detail("Household limit",if(limit>0) planningCad(limit+roll) else "Not set")
+        if (roll>0) Detail("Rollover from prior month",planningCad(roll))
         if (limit>0) {
-            Detail("Remaining",cad(limit+roll-summary.expenses),summary.expenses>limit+roll)
+            Detail("Remaining",planningCad(limit+roll-summary.expenses),summary.expenses>limit+roll)
             LinearProgressIndicator(progress={(summary.expenses.toDouble()/(limit+roll)).coerceIn(0.0,1.0).toFloat()},modifier=Modifier.fillMaxWidth())
         }
-        Detail("Scheduled bills",cad(plannedBills)); Detail("Not confirmed paid",cad(remainingBills))
+        Detail("Scheduled bills",planningCad(plannedBills)); Detail("Not confirmed paid",planningCad(remainingBills))
         if (bills.any { (b,_) -> Money.cad(b.amount,b.currency,usd,inr)==null }) Text("Some bill amounts excluded; set exchange rates.",color=amber,fontSize=11.sp)
         if (month==YearMonth.from(today)) {
             val projection = BudgetAnalytics.spendingProjection(summary.expenses,today)
-            Detail("Projected expenses (daily pace)",cad(projection))
-            if ((plan?.incomeTarget ?: 0L)>0) Detail("Projected savings",cad(requireNotNull(plan).incomeTarget-projection))
+            Detail("Projected expenses (daily pace)",planningCad(projection))
+            if ((plan?.incomeTarget ?: 0L)>0) Detail("Projected savings",planningCad(requireNotNull(plan).incomeTarget-projection))
             val payday = plan?.nextPayday?.let(::iso)
             if (payday!=null && payday>=today && limit>0) {
                 val days=ChronoUnit.DAYS.between(today,payday).coerceAtLeast(1)
-                Detail("Daily allowance until payday",cad((limit+roll-summary.expenses-remainingBills).coerceAtLeast(0)/days))
+                Detail("Daily allowance until payday",planningCad((limit+roll-summary.expenses-remainingBills).coerceAtLeast(0)/days))
                 Text("Estimate reserves unconfirmed scheduled bills; not a bank balance.",color=muted,fontSize=11.sp)
             }
         }
         HorizontalDivider()
         Text("Credit-card budget",fontWeight=FontWeight.SemiBold)
-        Detail("Posted net card spending",cad(cardSummary.expenses))
-        Detail("Card limit",if(cardLimit>0) cad(cardLimit) else "Not set")
+        Detail("Posted net card spending",planningCad(cardSummary.expenses))
+        Detail("Card limit",if(cardLimit>0) planningCad(cardLimit) else "Not set")
         if(cardLimit>0) {
-            Detail("Remaining",cad(cardLimit-cardSummary.expenses),cardSummary.expenses>cardLimit)
+            Detail("Remaining",planningCad(cardLimit-cardSummary.expenses),cardSummary.expenses>cardLimit)
             LinearProgressIndicator(progress={(cardSummary.expenses.toDouble()/cardLimit).coerceIn(0.0,1.0).toFloat()},modifier=Modifier.fillMaxWidth())
         }
         if(data.accounts.none{it.type=="CREDIT_CARD"}) Text("Add/assign credit-card accounts to track this budget.",color=amber,fontSize=11.sp)
@@ -165,7 +165,7 @@ internal fun CategoryMonthEditor(vm: BudgetViewModel, month: YearMonth, category
     },parsed!=null&&parsed>=0) {
         Field("Limit for this month (CAD)",amount){amount=it}
         Row{Checkbox(fixed,{fixed=it});Text("Fixed / essential category",Modifier.padding(top=12.dp))}
-        Text("Default category limit: "+cad(category.monthlyBudgetMinor),color=muted)
+        Text("Default category limit: "+planningCad(category.monthlyBudgetMinor),color=muted)
         TextButton(onClick={vm.savePlanning{vm.planningDao.deleteLimit(month.toString(),category.name)};close()}){Text("Use default category limit")}
         TextButton(enabled=parsed!=null&&parsed>=0,onClick={vm.savePlanning{vm.dao.updateCategoryBudget(category.name,parsed!!)};close()}){Text("Save as default for all unplanned months")}
     }
@@ -189,9 +189,9 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
                 FilterChip(selected=scope==option,onClick={scope=option;expanded=null},label={Text(option.label)})
             }
         }
-        Detail("Net spending",cad(active.expenses))
-        Detail("Group limits allocated",cad(allocated))
-        if (master > 0L) Detail("Master limit not allocated",cad(master-allocated),allocated>master)
+        Detail("Net spending",planningCad(active.expenses))
+        Detail("Group limits allocated",planningCad(allocated))
+        if (master > 0L) Detail("Master limit not allocated",planningCad(master-allocated),allocated>master)
         if (active.unconverted>0) Text("Some foreign-currency transactions are excluded until rates are set.",color=amber,fontSize=11.sp)
         Text("Group limits and detailed category limits are separate views of the same spending, not additional expenses.",color=muted,fontSize=11.sp)
         TextButton(onClick={assigning=true}) { Text("Manage category groups") }
@@ -201,11 +201,11 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
                 Text(group.group.label,Modifier.weight(1f).padding(top=12.dp),fontWeight=FontWeight.SemiBold)
                 TextButton(onClick={editing=group.group}) { Text(if(group.limit==null) "Set limit" else "Edit limit") }
             }
-            Detail("Spent",cad(group.spent))
+            Detail("Spent",planningCad(group.spent))
             if (group.limit != null) {
-                Detail("Limit",cad(group.limit))
+                Detail("Limit",planningCad(group.limit))
                 val remaining = group.limit - group.spent
-                Detail(if (remaining < 0) "Over budget" else "Remaining",cad(if (remaining < 0) -remaining else remaining),remaining<0)
+                Detail(if (remaining < 0) "Over budget" else "Remaining",planningCad(if (remaining < 0) -remaining else remaining),remaining<0)
                 if (group.limit > 0L) LinearProgressIndicator(progress={(group.spent.toDouble()/group.limit).coerceIn(0.0,1.0).toFloat()},modifier=Modifier.fillMaxWidth())
             }
             TextButton(onClick={expanded=if(expanded==group.group)null else group.group}) {
@@ -214,7 +214,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
             TextButton(onClick={managingGroup=group.group}) { Text("Add / manage categories") }
             if (expanded==group.group) {
                 if (group.children.isEmpty()) Text("No categories assigned.",color=muted,fontSize=11.sp)
-                group.children.toList().sortedByDescending { it.second }.forEach { (name,spent) -> Detail(name,cad(spent)) }
+                group.children.toList().sortedByDescending { it.second }.forEach { (name,spent) -> Detail(name,planningCad(spent)) }
             }
         }
     }
@@ -383,13 +383,13 @@ internal fun GoalsPanel(vm: BudgetViewModel,data: BudgetData,balances: Map<Strin
             HorizontalDivider()
             Text(goal.name,fontWeight=FontWeight.SemiBold)
             val saved=FinancePlanning.goalSaved(goal,data.accounts,balances,usd,inr)
-            Detail("Target",cad(goal.target))
+            Detail("Target",planningCad(goal.target))
             if(saved!=null) {
-                Detail("Saved",cad(saved));Detail("Remaining",cad((goal.target-saved).coerceAtLeast(0)))
+                Detail("Saved",planningCad(saved));Detail("Remaining",planningCad((goal.target-saved).coerceAtLeast(0)))
                 LinearProgressIndicator(progress={(saved.toDouble()/goal.target).coerceIn(0.0,1.0).toFloat()},modifier=Modifier.fillMaxWidth())
                 iso(goal.targetDay)?.let { target ->
                     val months=ChronoUnit.MONTHS.between(YearMonth.now(),YearMonth.from(target)).coerceAtLeast(0)+1
-                    if(target>=LocalDate.now()) Detail("Needed per month",cad((goal.target-saved).coerceAtLeast(0)/months))
+                    if(target>=LocalDate.now()) Detail("Needed per month",planningCad((goal.target-saved).coerceAtLeast(0)/months))
                 }
             } else Text("Assigned account or exchange rate unavailable.",color=amber)
             Detail("Target date",goal.targetDay.ifBlank{"No deadline"})
@@ -552,14 +552,14 @@ internal fun WealthHistoryPanel(vm:BudgetViewModel,data:BudgetData,assets:Long,l
                                 complete:Boolean,usd:Double?,inr:Double?) {
     var eventEdit by remember {mutableStateOf(false)};var maturityEdit by remember{mutableStateOf(false)}
     FinanceCard("Net worth history") {
-        Detail("Current net worth",cad(assets-liabilities))
+        Detail("Current net worth",planningCad(assets-liabilities))
         if(!complete)Text("Set missing exchange rates before recording a complete snapshot.",color=amber)
         val history=data.planning.worth.sortedBy{it.day}
         if(history.size>=2) {
             SpendingTrendLine(history.map{it.netWorth})
-            Detail("Change since first snapshot",cad(history.last().netWorth-history.first().netWorth))
+            Detail("Change since first snapshot",planningCad(history.last().netWorth-history.first().netWorth))
         }
-        history.takeLast(6).asReversed().forEach{Detail(it.day,cad(it.netWorth))}
+        history.takeLast(6).asReversed().forEach{Detail(it.day,planningCad(it.netWorth))}
         Text("Snapshots use recorded balances and holding values; no invented historical prices.",color=muted,fontSize=11.sp)
         TextButton(enabled=complete&&(data.accounts.isNotEmpty()||data.holdings.isNotEmpty()),onClick={
             vm.savePlanning{vm.planningDao.saveWorthSnapshot(WorthSnapshot(LocalDate.now().toString(),assets,liabilities,investments))}
@@ -569,8 +569,8 @@ internal fun WealthHistoryPanel(vm:BudgetViewModel,data:BudgetData,assets:Long,l
         var income=0L;var realized=0L;var missing=0
         data.planning.events.forEach{e->val converted=Money.cad(e.amount,e.currency,usd,inr)
             if(converted==null)missing++ else if(e.kind in setOf("DIVIDEND","INTEREST"))income+=converted else realized+=if(e.kind=="REALIZED_LOSS")-converted else converted}
-        Detail("Recorded dividends / interest",cad(income))
-        Detail("Recorded realized gain / loss",cad(realized),realized<0)
+        Detail("Recorded dividends / interest",planningCad(income))
+        Detail("Recorded realized gain / loss",planningCad(realized),realized<0)
         if(missing>0)Text("$missing events excluded from CAD totals.",color=amber,fontSize=11.sp)
         Text("Investment event journal is informational; record/import cash transactions separately to avoid double counting.",color=muted,fontSize=11.sp)
         data.planning.events.take(12).forEach{e->

@@ -13,7 +13,7 @@ class WidgetDashboardTest {
 
     @Test fun everyOptionHasAnEmptyStateAndPrivacyState() {
         val ids=WidgetDashboard.options.map{it.id}
-        assertEquals(34,ids.distinct().size)
+        assertEquals(42,ids.distinct().size)
         assertTrue(ids.containsAll(HomeDashboard.options.map{it.id}))
         val empty=WidgetDashboard.Snapshot(today=today)
         ids.forEach{id->

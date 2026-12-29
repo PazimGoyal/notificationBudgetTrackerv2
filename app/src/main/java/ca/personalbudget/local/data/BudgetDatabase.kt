@@ -8,13 +8,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class, TransferDismissal::class, MonthlyPlan::class, MonthlyCategoryLimit::class, PlannedBill::class, SavingsGoal::class, WorthSnapshot::class, AccountCheck::class, TransactionSplit::class, TransactionNote::class, RefundLink::class, InvestmentEvent::class, HoldingMaturity::class, SavedSearch::class, ManualEdit::class, MonthlyGroupLimit::class],
-    version = 12,
+    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class, TransferDismissal::class, MonthlyPlan::class, MonthlyCategoryLimit::class, PlannedBill::class, SavingsGoal::class, WorthSnapshot::class, AccountCheck::class, TransactionSplit::class, TransactionNote::class, RefundLink::class, InvestmentEvent::class, HoldingMaturity::class, SavedSearch::class, ManualEdit::class, MonthlyGroupLimit::class, CaptureAudit::class, CaptureRule::class, IncomeSchedule::class, PayAllocation::class, MonthlyReserve::class, MortgageConfig::class, RegisteredPlan::class, PerformanceBaseline::class, AllocationTarget::class, WealthScenario::class],
+    version = 13,
     exportSchema = false
 )
 abstract class BudgetDatabase : RoomDatabase() {
     abstract fun transactions(): TransactionDao
     abstract fun planning(): PlanningDao
+    abstract fun advanced(): AdvancedDao
 
     companion object {
         @Volatile private var INSTANCE: BudgetDatabase? = null
@@ -130,12 +131,27 @@ abstract class BudgetDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS capture_audit (id TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, occurredAt INTEGER NOT NULL, lastAt INTEGER NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, preview TEXT NOT NULL, attempts INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS capture_rules (id TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, mode TEXT NOT NULL, pattern TEXT NOT NULL, accountId TEXT, category TEXT NOT NULL, kind TEXT NOT NULL, merchant TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS income_schedules (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, amount INTEGER NOT NULL, firstDue TEXT NOT NULL, cadence TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS pay_allocations (id TEXT NOT NULL PRIMARY KEY, scheduleId TEXT NOT NULL, name TEXT NOT NULL, amount INTEGER NOT NULL, purpose TEXT NOT NULL, accountId TEXT)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS monthly_reserves (id TEXT NOT NULL PRIMARY KEY, month TEXT NOT NULL, name TEXT NOT NULL, amount INTEGER NOT NULL, funded INTEGER NOT NULL, goalId TEXT)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS mortgage_configs (id TEXT NOT NULL PRIMARY KEY, propertyAccountId TEXT, propertyHoldingId TEXT, rateBps INTEGER NOT NULL, payment INTEGER NOT NULL, cadence TEXT NOT NULL, compounding TEXT NOT NULL, nextDue TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS registered_plans (id TEXT NOT NULL PRIMARY KEY, accountId TEXT, owner TEXT NOT NULL, type TEXT NOT NULL, year INTEGER NOT NULL, room INTEGER NOT NULL, contributed INTEGER NOT NULL, withdrawn INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS performance_baselines (id TEXT NOT NULL PRIMARY KEY, day TEXT NOT NULL, openingValue INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS allocation_targets (id TEXT NOT NULL PRIMARY KEY, bps INTEGER NOT NULL)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS wealth_scenarios (id TEXT NOT NULL PRIMARY KEY, initialValue INTEGER NOT NULL, monthly INTEGER NOT NULL, growthBps INTEGER NOT NULL, inflationBps INTEGER NOT NULL, years INTEGER NOT NULL, milestone INTEGER NOT NULL)")
+            }
+        }
+
         fun get(context: Context): BudgetDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(
                 context.applicationContext,
                 BudgetDatabase::class.java,
                 "personal-budget.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build().also { INSTANCE = it; ca.personalbudget.local.widget.WidgetRefresh.install(context,it) }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13).build().also { INSTANCE = it; ca.personalbudget.local.widget.WidgetRefresh.install(context,it); BudgetLimitAlerts.install(context.applicationContext,it) }
         }
     }
 }

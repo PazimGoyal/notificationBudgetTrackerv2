@@ -70,9 +70,9 @@ class DashboardPortfolioTest {
         assertTrue(PortfolioPresentation.ledgerTrend(bank,emptyList()).isEmpty())
     }
 
-    @Test fun dashboardHasThirtyOneUniqueOptionsAndRoundTripsOrder(){
-        assertEquals(31,HomeDashboard.options.size)
-        assertEquals(31,HomeDashboard.options.map{it.id}.distinct().size)
+    @Test fun dashboardHasThirtyNineUniqueOptionsAndRoundTripsOrder(){
+        assertEquals(39,HomeDashboard.options.size)
+        assertEquals(39,HomeDashboard.options.map{it.id}.distinct().size)
         assertEquals(HomeDashboard.defaults,HomeDashboard.load(null))
         assertTrue(HomeDashboard.load("").isEmpty())
         val order=HomeDashboard.normalize(listOf("income","expenses","income","unknown","net_worth"))

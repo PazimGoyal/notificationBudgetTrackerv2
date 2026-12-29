@@ -48,6 +48,7 @@ import ca.personalbudget.local.data.CategoryEngine
 import ca.personalbudget.local.data.CsvManager
 import ca.personalbudget.local.data.Money
 import ca.personalbudget.local.data.StatementDates
+import ca.personalbudget.local.data.StatementReconciliation
 import ca.personalbudget.local.data.AccountLedger
 import ca.personalbudget.local.data.BalanceEffect
 import ca.personalbudget.local.data.ActivityEntries
@@ -225,7 +226,15 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var deleteAccountId by remember{mutableStateOf<String?>(null)}
     var showSaveSearch by remember { mutableStateOf(false) }
     var showIntegrity by remember { mutableStateOf(false) }
+    var showCaptureInbox by remember { mutableStateOf(false) }
+    var showCaptureRules by remember { mutableStateOf(false) }
+    var showGmailImport by remember { mutableStateOf(false) }
     var autoRecovery by remember { mutableStateOf(settingsPrefs.getBoolean("automatic_recovery",false)) }
+    var budgetAlerts by remember { mutableStateOf(settingsPrefs.getBoolean("budget_limit_alerts",false)) }
+    val budgetAlertsPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+        budgetAlerts=granted;settingsPrefs.edit().putBoolean("budget_limit_alerts",granted).apply()
+        ca.personalbudget.local.data.BudgetLimitAlerts.refresh(context,ca.personalbudget.local.data.BudgetDatabase.get(context))
+    }
     var confirmRecovery by remember { mutableStateOf(false) }
     var usePreRestore by remember{mutableStateOf(false)}
     var recoveryStamp by remember {mutableLongStateOf(DeviceBackup.file(context).lastModified())}
@@ -480,6 +489,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         val validTransactions = validRows.mapNotNull { it.transaction }
         val invalidRows = issues.size
         var showProblemRows by remember(preview, mapping, selectedImportAccount?.id) { mutableStateOf(false) }
+        var showStatementAudit by remember(preview,mapping,selectedImportAccount?.id){mutableStateOf(false)}
+        val statementAudit=remember(validation,selectedImportAccount,transactions){
+            if(selectedImportAccount!=null&&validation!=null)StatementReconciliation.compare(selectedImportAccount,validation.validRows,transactions)else null
+        }
         var skipConfirmed by remember(preview, mapping, selectedImportAccount?.id, issues) { mutableStateOf(false) }
         val problemExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
             if (uri != null && preview != null) scope.launch {
@@ -511,6 +524,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         val proposedRunningBalance = if (selectedImportAccount != null && !selectedImportAccount.isLiability &&
             runningBalanceCurrencyMatches) balanceSnapshot?.second else null
         val closingBalance = Money.parse(csvClosingBalanceText)
+        val statementBalance=if(selectedImportAccount?.type=="CREDIT_CARD")closingBalance else proposedRunningBalance
+        val statementAsOf=if(previewDates.isNotEmpty())StatementDates.endOfDay(
+            if(selectedImportAccount?.type=="CREDIT_CARD")previewDates.last() else balanceSnapshot?.first?:previewDates.last()) else null
+        val ledgerAtStatement=if(selectedImportAccount!=null&&statementAsOf!=null)
+            StatementReconciliation.balanceAt(selectedImportAccount,transactions,statementAsOf)else null
+
         val canImport = preview != null && mapping != null && validRows.isNotEmpty() &&
             (invalidRows == 0 || skipConfirmed) && (importAccountId == null || selectedImportAccount != null) &&
             (invalidRows > 0 || selectedImportAccount?.type != "CREDIT_CARD" || csvClosingBalanceText.isBlank() || (closingBalance != null && closingBalance >= 0L))
@@ -640,6 +659,11 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                 }
                             }
                             if (invalidRows > 0) TextButton(onClick = { showProblemRows = true }) { Text("Review all $invalidRows problem rows") }
+                            if(statementAudit!=null){
+                                val a=statementAudit
+                                Text("Statement check: ${a.matched.size} matched · ${a.missing.size} not found · ${a.ambiguous.size} ambiguous",style=MaterialTheme.typography.bodySmall)
+                                TextButton(onClick={showStatementAudit=true}){Text("Compare statement to account ledger")}
+                            }
                         }
                         if (selectedImportAccount?.valueTracked == true) {
                             Text("Funding only: confirm cash deposits and withdrawals in Review. Stock trades are excluded. CSV cash balances cannot replace your total market value; update it under Portfolio.", color = Color(0xFF5EEAD4), style = MaterialTheme.typography.bodySmall)
@@ -668,6 +692,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Text("Credit card transactions do not provide a running account balance. Leave blank to keep the current Portfolio balance.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if(statementBalance!=null&&selectedImportAccount!=null&&invalidRows==0){
+                            if(ledgerAtStatement!=null){
+                                Text("Statement vs calculated as-of balance: "+moneyForCurrency(statementBalance,selectedImportAccount.currency)+" / "+moneyForCurrency(ledgerAtStatement,selectedImportAccount.currency),style=MaterialTheme.typography.bodySmall)
+                                Text("Difference: "+moneyForCurrency(statementBalance-ledgerAtStatement,selectedImportAccount.currency),color=if(statementBalance==ledgerAtStatement)Color(0xFF5EEAD4)else Color(0xFFFFD18A))
+                            }else Text("Saved balance is newer than the statement, or account is value-tracked. Historical as-of balance cannot be verified.",style=MaterialTheme.typography.bodySmall)
                         }
                         Text("New rows go to Review; unambiguous internal transfers may be linked. Nothing is saved until you confirm.", color = Color(0xFFFFD18A), fontWeight = FontWeight.SemiBold)
                     }
@@ -699,6 +729,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 TextButton(onClick = { showImportAccountDialog = false; pendingCsvUri = null; csvPreview = null }) { Text("Cancel") }
             }
         )
+        if(showStatementAudit&&statementAudit!=null)StatementAuditDialog(statementAudit){showStatementAudit=false}
         if (showProblemRows && issues.isNotEmpty() && preview != null) {
             AlertDialog(
                 onDismissRequest = { showProblemRows = false },
@@ -1015,6 +1046,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         }
                     }
                 }
+                item(key="advanced-wealth"){AdvancedWealthPanel(viewModel,data,currentBalances,usdToCadRate,inrToCadRate)}
                 if(showPortfolioHoldings){
                     item(key="portfolio-holdings-detail"){
                         Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
@@ -1200,6 +1232,15 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
             }
             item {
+                SettingsGroupLabel("BUDGET ALERTS")
+                Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){Text("Overspending reminders");Text("Private reminder when a monthly limit is crossed.",style=MaterialTheme.typography.bodySmall)}
+                    Checkbox(checked=budgetAlerts,onCheckedChange={enabled->
+                        if(enabled&&android.os.Build.VERSION.SDK_INT>=33&&context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                            budgetAlertsPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        else {budgetAlerts=enabled;settingsPrefs.edit().putBoolean("budget_limit_alerts",enabled).apply();ca.personalbudget.local.data.BudgetLimitAlerts.refresh(context,ca.personalbudget.local.data.BudgetDatabase.get(context))}
+                    })
+                }
                 SettingsGroupLabel("QUICK ACTIONS")
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick={editingTransaction=null;showTransactionDialog=true},modifier=Modifier.weight(1f).heightIn(min=50.dp),shape=RoundedCornerShape(12.dp)){Text("+ Transaction")}
@@ -1211,6 +1252,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             }
             item {
                 SettingsGroupLabel("BANK CONNECTIONS & CAPTURE")
+                SettingsActionRow("Capture inbox","Inspect processed, ignored, duplicate and failed alerts",{showCaptureInbox=true})
+                SettingsActionRow("Capture automation rules","Route masked card/account numbers, categorize and rename alerts",{showCaptureRules=true})
+                SettingsActionRow("Gmail label import","Direct Google read-only import to Review",{showGmailImport=true})
                 Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=Color(0xFF14161A)),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))) {
                     Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text("Notification access",color=Color(0xFFF2F4F3),fontWeight=FontWeight.SemiBold)
@@ -1309,6 +1353,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 TextButton(onClick={reportLauncher.launch("Budget-$selectedMonth.csv")}){Text("Export monthly report")}
             }
             item { PlanningBudgetCard(viewModel,data,selectedMonth,summary,cardSummary,monthlyBudgetMinor,priorSummary,usdToCadRate,inrToCadRate) }
+            item(key="advanced-cash-flow"){AdvancedCashFlowPanel(viewModel,data,selectedMonth,usdToCadRate,inrToCadRate,currentBalances)}
             item(key="budget-account-spending"){ AccountSpendingPanel(spendingByAccount,monthName,::openTransaction) }
             item(key="budget-groups") {
                 val p=data.planning.plans.firstOrNull{it.month==selectedMonth.toString()}
@@ -2021,6 +2066,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         } else {
                             require(sourceAccount == null || sourceAccount.currency.equals(current.currency,true)) { "Choose an account matching the transaction currency." }
                             dao.updateTransactionDetails(current.id, CategoryEngine.cleanMerchant(normalizedMerchant), amountMinor, kind, status, category, direction, occurredAt, sourceAccount?.id, sourceAccount?.name ?: "Unassigned", targetAccountId)
+                            if(dao.transactionById(current.id)?.status=="DUPLICATE_REVIEW"&&current.status!="DUPLICATE_REVIEW")dialogMessage="A possible duplicate was found after assigning this transaction. Resolve it before posting."
                             if (targetAccountId != null) transferDetailId = current.id
                         }
                     }.onSuccess { if (remember) dao.saveMerchantRule(MerchantRule(CategoryEngine.normalize(normalizedMerchant), category)) }.onFailure { dialogMessage = it.message ?: "Could not save transaction" }
@@ -2407,6 +2453,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 viewModel.savePlanning{viewModel.planningDao.saveSavedSearch(value)};showSaveSearch=false
             }){Text("Save / replace")}},dismissButton={TextButton(onClick={showSaveSearch=false}){Text("Cancel")}})
     }
+    if(showCaptureInbox)CaptureInboxDialog(viewModel,{showCaptureInbox=false},{showCaptureInbox=false;selectedTab="Transactions"})
+    if(showCaptureRules)CaptureRulesDialog(viewModel,data){showCaptureRules=false}
+    if(showGmailImport)GmailLabelDialog(viewModel,data){showGmailImport=false}
     if(showIntegrity){
         val accountIds=accounts.map{it.id}.toSet()
         val issues=listOf(
@@ -2634,8 +2683,8 @@ private fun TransactionEditor(
                 }
                 if (onNoLink != null) OutlinedButton(onClick = onNoLink, modifier = Modifier.fillMaxWidth()) { Text("No link needed") }
                 if (onAllowLink != null) OutlinedButton(onClick = onAllowLink, modifier = Modifier.fillMaxWidth()) { Text("Allow linking again") }
-                if(existing?.rawText?.startsWith("[Notification]")==true) {
-                    Text("Original notification",style=MaterialTheme.typography.labelLarge)
+                if(existing!=null&&(existing.rawText.startsWith("[Notification]")||existing.rawText.startsWith("[Gmail]"))) {
+                    Text("Original alert",style=MaterialTheme.typography.labelLarge)
                     Text(existing.rawText.take(1800),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     if(existing.status in setOf("REVIEW","DUPLICATE_REVIEW"))Text("Verify the amount, direction, account and type before posting.",style=MaterialTheme.typography.bodySmall,color=Color(0xFFFFD18A))
                 }
@@ -2840,14 +2889,16 @@ private fun AccountEditor(
                         }
                     }
                 }
-                TextButton(onClick = { moreTypes = !moreTypes }, contentPadding = PaddingValues(0.dp)) { Text(if (moreTypes) "Hide other types" else "Other types: cash, investment, loan, mortgage") }
+                TextButton(onClick = { moreTypes = !moreTypes }, contentPadding = PaddingValues(0.dp)) { Text(if (moreTypes) "Hide other types" else "Other types: cash, investment, loan, mortgage, property") }
                 if (moreTypes) {
+                    listOf("CASH", "INVESTMENT", "LOAN", "MORTGAGE", "PROPERTY").chunked(3).forEach { options ->
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("CASH", "INVESTMENT", "LOAN", "MORTGAGE").forEach { option ->
+                        options.forEach { option ->
                             Surface(Modifier.clickable(enabled = existing?.valueTracked != true) { type = option }, color = if (type == option) Color(0xFF17413B) else Color(0xFF171B20), shape = RoundedCornerShape(9.dp)) {
                                 Text(option, color = if (type == option) Color(0xFF5EEAD4) else Color(0xFFB6BFBB), fontSize = 9.sp, modifier = Modifier.padding(9.dp))
                             }
                         }
+                    }
                     }
                 }
                 OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Account name") }, singleLine = true)
@@ -2898,7 +2949,7 @@ private fun HoldingEditor(
                 Box {
                     OutlinedButton(onClick = { typeMenu = true }, modifier = Modifier.fillMaxWidth()) { Text("Asset type: " + assetType.replace("_", " ")) }
                     DropdownMenu(expanded = typeMenu, onDismissRequest = { typeMenu = false }) {
-                        listOf("STOCK", "ETF", "MUTUAL_FUND", "GIC", "BOND", "GOLD", "OTHER").forEach {
+                        listOf("STOCK", "ETF", "MUTUAL_FUND", "GIC", "BOND", "GOLD", "PROPERTY", "OTHER").forEach {
                             DropdownMenuItem(text = { Text(it.replace("_", " ")) }, onClick = { assetType = it; typeMenu = false })
                         }
                     }
