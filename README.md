@@ -92,3 +92,7 @@ The Budget tab includes seven expense groups: Food & Dining, Shopping & Lifestyl
 - Database migration 12→13 adds new tables without changing the old ledger. Portable backup v7 includes advanced planning and routing configuration; v1–6 backups remain readable. Capture audit and OAuth sessions remain device-local. Update to the new version using the same signing key (or create/verify a password-encrypted backup before reinstalling).
 
 - Home now offers 39 customizable cards, and Android launcher widgets offer 42 options, including the eight new cash-flow and wealth-planning measurements.
+
+### v0.11.1 duplicate reconciliation
+- Notification import receipts now retain the originating app. A uniquely matched bank and Google Wallet payment/refund can reconcile even if the Wallet account is not configured; amount/currency/direction, merchant and a short event time window must agree. Conflicting account assignments or weaker matches require review. Use Activity → Find duplicates to repair uniquely matched historical Wallet/bank pairs. Older source metadata is recovered where the original capture inbox or explicit notification header identifies it.
+- Keep distinct stores exact transaction-pair decisions in the database and backup v8. Old saved group decisions are migrated where their transaction IDs still exist. Future scans respect these pairs; unrelated new records remain eligible for review. Migration 13→14 preserves the existing ledger.

@@ -335,4 +335,71 @@ class ImportDatabaseTest {
         dao.updateTransactionDetails(id,t.merchant,t.amountMinor,t.kind,"POSTED",t.category,t.direction,t.occurredAt,account.id,account.name)
         assertEquals("POSTED",dao.transactionById(id)!!.status)
     }
+
+    @Test fun walletAndBankReceiptsMergeInEitherOrderAndBalanceCountsOnce() = runBlocking {
+        val bank=ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND
+        val wallet=ca.personalbudget.local.capture.CaptureSources.WALLET
+        val tx=Transaction(sourceAccount=account.name,accountId=account.id,merchant="TIM HORTONS #0123",amountMinor=500,
+            occurredAt=1798482000000L,rawText="bank",status="POSTED",kind="PURCHASE",category="Eating Out",externalFingerprint="bank")
+        val w=tx.copy(accountId=null,sourceAccount="Unassigned",merchant="TimHortons",occurredAt=tx.occurredAt+10000,rawText="wallet",status="REVIEW")
+        val first=dao.ingestNotification(w,"wallet-1","wallet-alert-1",emptyList(),null,wallet)
+        val second=dao.ingestNotification(tx,"bank-1","bank-alert-1",emptyList(),null,bank)
+        assertEquals(ca.personalbudget.local.reconcile.IngestOutcome.MATCHED,second.outcome)
+        assertEquals(first.id,second.id)
+        val posted=dao.allTransactions().single()
+        assertEquals(account.id,posted.accountId)
+        assertEquals("POSTED",posted.status)
+        assertEquals(99500L,AccountLedger.balance(account,listOf(posted)))
+        assertEquals(4,dao.receiptsFor(posted.id).size)
+        val other=tx.copy(occurredAt=tx.occurredAt+86400000,amountMinor=600)
+        val otherWallet=w.copy(occurredAt=other.occurredAt+1000,amountMinor=600)
+        val b=dao.ingestNotification(other,"bank-2","bank-alert-2",emptyList(),null,bank)
+        val matched=dao.ingestNotification(otherWallet,"wallet-2","wallet-alert-2",emptyList(),null,wallet)
+        assertEquals(b.id,matched.id)
+        assertEquals(2,dao.allTransactions().size)
+        assertEquals(98900L,AccountLedger.balance(account,dao.allTransactions()))
+        assertEquals(ca.personalbudget.local.reconcile.IngestOutcome.REPLAY,dao.ingestNotification(w,"wallet-1","wallet-alert-1",emptyList(),null,wallet).outcome)
+        val later=tx.copy(merchant="SAMPLE MARKET",occurredAt=tx.occurredAt+3600000)
+        val laterWallet=later.copy(occurredAt=later.occurredAt+2000)
+        val bankLater=dao.ingestNotification(later,"bank-3","bank-alert-3",emptyList(),null,bank)
+        // The bank may be in review due to the older same-amount purchase;
+        // confirm its valid identity so the Wallet receipt can reconcile.
+        if(bankLater.outcome==ca.personalbudget.local.reconcile.IngestOutcome.DUPLICATE_REVIEW){
+            dao.keepDistinct(listOf(posted.id,requireNotNull(bankLater.id)))
+            dao.updateTransactionDetails(requireNotNull(bankLater.id),later.merchant,later.amountMinor,later.kind,"POSTED",later.category,later.direction,later.occurredAt,account.id,account.name)
+        }
+        val walletLater=dao.ingestNotification(laterWallet,"wallet-3","wallet-alert-3",emptyList(),null,wallet)
+        assertEquals(bankLater.id,walletLater.id)
+        assertEquals(3,dao.allTransactions().size)
+    }
+
+    @Test fun distinctPairsPersistAcrossScansAndMergeKeepsDecision() = runBlocking {
+        val t=Transaction(sourceAccount=account.name,accountId=account.id,merchant="SAMPLE STORE",amountMinor=500,
+            occurredAt=1798482000000L,rawText="bank",status="POSTED",kind="PURCHASE",category="Other",externalFingerprint="one")
+        val a=dao.insert(t)
+        val b=dao.insert(t.copy(externalFingerprint="two",status="DUPLICATE_REVIEW"))
+        dao.keepDistinct(listOf(a,b))
+        assertEquals(setOf(DuplicateDismissal.of(a,b)),dao.allDuplicateDismissals().toSet())
+        assertTrue(ca.personalbudget.local.reconcile.DuplicateDetector.findCandidates(dao.allTransactions(),dao.allDuplicateDismissals().toSet()).isEmpty())
+        val c=dao.insert(t.copy(externalFingerprint="third",status="REVIEW"))
+        dao.mergeDuplicateRecords(a,"merged",listOf(c))
+        assertEquals(setOf(DuplicateDismissal.of(a,b)),dao.allDuplicateDismissals().toSet())
+        assertTrue(runCatching{dao.mergeDuplicateRecords(a,"wrong",listOf(b))}.isFailure)
+        dao.deleteTransaction(b)
+        assertTrue(dao.allDuplicateDismissals().isEmpty())
+    }
+
+    @Test fun oldBankWalletPairsRepairOnlyIfUniqueAndNotDismissed() = runBlocking {
+        val bank=ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND
+        val wallet=ca.personalbudget.local.capture.CaptureSources.WALLET
+        val t=Transaction(sourceAccount=account.name,accountId=account.id,merchant="SAMPLE STORE",amountMinor=500,
+            occurredAt=1798482000000L,rawText="bank",status="DUPLICATE_REVIEW",kind="PURCHASE",category="Other",externalFingerprint="bank")
+        val b=dao.insert(t);val w=dao.insert(t.copy(externalFingerprint="wallet",rawText="wallet",status="POSTED",occurredAt=t.occurredAt+1000))
+        dao.addReceipt(ImportReceipt("bank",ca.personalbudget.local.reconcile.NotificationDuplicates.channel(bank),b))
+        dao.addReceipt(ImportReceipt("wallet",ca.personalbudget.local.reconcile.NotificationDuplicates.channel(wallet),w))
+        assertEquals(1,dao.reconcileWalletDuplicates())
+        assertEquals(w,dao.allTransactions().single().id)
+        assertEquals(2,dao.receiptsFor(w).size)
+        assertEquals(0,dao.reconcileWalletDuplicates())
+    }
 }

@@ -280,10 +280,14 @@ object NotificationCapture {
         val match=Regex("(?i)(?:CAD|USD)?\\s*\\$\\s*(-?[0-9][0-9,]*\\.[0-9]{2})").find(text)?:return null
         val value=Money.parse(match.groupValues[1])?:return null
         val description=(text.substring(0,match.range.first)+" "+text.substring(match.range.last+1))
-            .replace(Regex("(?i)google wallet|you used|purchase at|payment to|tap to pay|card ending in \\d+")," ")
+            .replace(Regex("(?i)google wallet|you used|purchase at|payment to|paid at|tap to pay|card ending in \\d+")," ")
             .replace(Regex("\\s+")," ").trim(' ','-','·',':','.')
         if(description.isBlank()||value==0L)return null
         val signed=if(listOf("refund","reversed","reversal","returned").any{lower.contains(it)})-abs(value)else abs(value)
-        return NotificationRow(description.take(80),signed)
+        // Wallet receipts often have no bank-shaped transaction verb. Retain
+        // unknown receipts for review, while explicitly described payments/refunds
+        // have a type that the matching engine can compare to the issuer alert.
+        val kind=if(signed<0)"REFUND" else if(Regex("(?i)\\b(?:purchase|payment|paid|you used|tap to pay)\\b").containsMatchIn(text))"PURCHASE" else null
+        return NotificationRow(description.take(80),signed,kind,evidence=text.take(500),requiresReview=kind==null)
     }
 }

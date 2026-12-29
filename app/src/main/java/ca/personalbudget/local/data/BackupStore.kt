@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 import androidx.room.withTransaction
 
 object BackupStore {
-    private const val VERSION = 7
+    private const val VERSION = 8
     private fun item(vararg fields: Pair<String, Any?>) = JSONObject().apply { fields.forEach { (k,v) -> put(k,v ?: JSONObject.NULL) } }
     private fun JSONObject.s(k:String,d:String="") = optString(k,d).let { if(it=="null") d else it }
     private fun JSONObject.n(k:String,d:Long=0L) = optLong(k,d)
@@ -27,6 +27,7 @@ object BackupStore {
         root.put("merchantRules",JSONArray().apply { rules.forEach { put(item("keyword" to it.keyword,"category" to it.category)) } })
         root.put("importReceipts",JSONArray().apply { dao.allReceipts().forEach { put(item("sourceKey" to it.sourceKey,"channel" to it.channel,"transactionId" to it.transactionId)) } })
         root.put("transferDismissals", JSONArray().apply { dao.allTransferDismissals().forEach { put(item("leftId" to it.leftId,"rightId" to it.rightId)) } })
+        root.put("duplicateDismissals", JSONArray().apply { dao.allDuplicateDismissals().forEach { put(item("leftId" to it.leftId,"rightId" to it.rightId)) } })
         root.put("categoryAliases",JSONArray().apply { dao.allCategoryAliases().forEach { put(item("sourceName" to it.sourceName,"targetName" to it.targetName)) } })
         root.put("planning",PlanningBackup.encode(BudgetDatabase.get(context).planning()))
         root.put("advanced",AdvancedBackup.encode(BudgetDatabase.get(context).advanced()))
@@ -97,6 +98,11 @@ object BackupStore {
             arr("transferDismissals").getJSONObject(i).let { TransferDismissal.of(it.n("leftId"),it.n("rightId")) }
         }.distinct()
         require(dismissals.all { it.leftId < it.rightId && it.leftId in txIds && it.rightId in txIds }) { "Invalid dismissed transfer references." }
+        if(root.optInt("version")>=8)require(root.optJSONArray("duplicateDismissals")!=null){"Backup is missing duplicate decisions."}
+        val duplicateDismissals=(0 until arr("duplicateDismissals").length()).map{i->
+            arr("duplicateDismissals").getJSONObject(i).let{DuplicateDismissal.of(it.n("leftId"),it.n("rightId"))}
+        }.distinct()
+        require(duplicateDismissals.all{it.leftId<it.rightId&&it.leftId in txIds&&it.rightId in txIds}){"Invalid duplicate decisions."}
         require(tx.all { it.balanceTreatment in setOf("AUTO","APPLY","INCLUDED") }) { "Invalid account balance reconciliation." }
         require(receipts.all { it.sourceKey.isNotBlank() && (it.transactionId == null || it.transactionId in txIds) } &&
             receipts.map { it.sourceKey }.distinct().size == receipts.size) { "Invalid import history." }
@@ -113,11 +119,12 @@ object BackupStore {
         DeviceBackup.write(recovery,DeviceBackup.encrypt(payload(context,dao).toString()))
         java.io.File(context.filesDir,"pre-restore-recovery.json").delete()
         BudgetDatabase.get(context).withTransaction {
-            dao.replaceBackup(tx,cats,ac,hs,rs,receipts,aliases,dismissals)
+            dao.replaceBackup(tx,cats,ac,hs,rs,receipts,aliases,dismissals,duplicateDismissals)
             PlanningBackup.replace(BudgetDatabase.get(context).planning(),planning)
             AdvancedBackup.replace(BudgetDatabase.get(context).advanced(),advanced)
             dao.restoreManualEdits(edits)
         }
+        context.getSharedPreferences("duplicate_review",Context.MODE_PRIVATE).edit().remove("distinct_groups").apply()
         root.optJSONObject("settings")?.let { p -> context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE).edit().putLong("monthly_budget_minor",p.n("monthly_budget_minor",250000L)).apply { if(p.isNull("usd_to_cad_rate")) remove("usd_to_cad_rate") else putString("usd_to_cad_rate",p.s("usd_to_cad_rate")); if(p.isNull("inr_to_cad_rate")) remove("inr_to_cad_rate") else putString("inr_to_cad_rate",p.s("inr_to_cad_rate")); if(p.has("home_card_order")) { if(p.isNull("home_card_order")) remove("home_card_order") else putString("home_card_order",HomeDashboard.load(p.s("home_card_order")).joinToString(",")) } }.apply() }
         val profiles=context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE)
         val edit=profiles.edit()

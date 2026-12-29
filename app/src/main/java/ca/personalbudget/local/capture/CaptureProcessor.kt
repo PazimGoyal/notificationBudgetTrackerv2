@@ -84,10 +84,10 @@ object CaptureProcessor {
                     val oldFingerprint=if(email)null else ImportReconciler.hash(listOf(source,accountName,row.description,(row.signedMinor/100.0).toString(),at.toString()).joinToString("|"))
                     val raw=if(row.rawAlert.isNotBlank())row.rawAlert+"\n"+row.evidence else row.description+" "+java.math.BigDecimal.valueOf(row.signedMinor,2).toPlainString()
                     val tx=Transaction(sourceAccount=accountName,accountId=account?.id,merchant=merchant.take(100),
-                        amountMinor=row.amountMinor,currency=currency,occurredAt=at,rawText=(if(email)"[Gmail] " else "[Notification] ")+raw.take(1500)+
+                        amountMinor=row.amountMinor,currency=currency,occurredAt=at,rawText=(if(email)"[Gmail] " else "[Notification] [App: $source] ")+raw.take(1500)+
                             if(route.conflict)"\nConflicting routing rules; choose account/type manually." else "",
                         status=status,kind=kind,category=category,externalFingerprint=legacyKey,direction=direction,linkIgnored=email||route.conflict)
-                    val result=if(email)dao.ingest(tx,alertKey,"GMAIL",batchIds) else dao.ingestNotification(tx,legacyKey,alertKey,batchIds,if(ordinal==1)oldFingerprint else null)
+                    val result=if(email)dao.ingest(tx,alertKey,"GMAIL",batchIds) else dao.ingestNotification(tx,legacyKey,alertKey,batchIds,if(ordinal==1)oldFingerprint else null,source)
                     result.id?.let{batchIds.add(it)}
                     when(result.outcome){
                         IngestOutcome.INSERTED->{inserted++;if(status=="REVIEW")review++;if(account==null)unassigned++}

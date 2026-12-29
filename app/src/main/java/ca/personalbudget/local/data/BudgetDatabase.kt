@@ -8,8 +8,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class, TransferDismissal::class, MonthlyPlan::class, MonthlyCategoryLimit::class, PlannedBill::class, SavingsGoal::class, WorthSnapshot::class, AccountCheck::class, TransactionSplit::class, TransactionNote::class, RefundLink::class, InvestmentEvent::class, HoldingMaturity::class, SavedSearch::class, ManualEdit::class, MonthlyGroupLimit::class, CaptureAudit::class, CaptureRule::class, IncomeSchedule::class, PayAllocation::class, MonthlyReserve::class, MortgageConfig::class, RegisteredPlan::class, PerformanceBaseline::class, AllocationTarget::class, WealthScenario::class],
-    version = 13,
+    entities = [Transaction::class, Category::class, MerchantRule::class, FinancialAccount::class, AssetHolding::class, ImportReceipt::class, CategoryAlias::class, ImportBatch::class, ImportBatchItem::class, TransferDismissal::class, DuplicateDismissal::class, MonthlyPlan::class, MonthlyCategoryLimit::class, PlannedBill::class, SavingsGoal::class, WorthSnapshot::class, AccountCheck::class, TransactionSplit::class, TransactionNote::class, RefundLink::class, InvestmentEvent::class, HoldingMaturity::class, SavedSearch::class, ManualEdit::class, MonthlyGroupLimit::class, CaptureAudit::class, CaptureRule::class, IncomeSchedule::class, PayAllocation::class, MonthlyReserve::class, MortgageConfig::class, RegisteredPlan::class, PerformanceBaseline::class, AllocationTarget::class, WealthScenario::class],
+    version = 14,
     exportSchema = false
 )
 abstract class BudgetDatabase : RoomDatabase() {
@@ -146,12 +146,19 @@ abstract class BudgetDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS duplicate_dismissals (leftId INTEGER NOT NULL, rightId INTEGER NOT NULL, PRIMARY KEY(leftId,rightId), FOREIGN KEY(leftId) REFERENCES transactions(id) ON UPDATE NO ACTION ON DELETE CASCADE, FOREIGN KEY(rightId) REFERENCES transactions(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_duplicate_dismissals_rightId ON duplicate_dismissals(rightId)")
+            }
+        }
+
         fun get(context: Context): BudgetDatabase = INSTANCE ?: synchronized(this) {
             INSTANCE ?: Room.databaseBuilder(
                 context.applicationContext,
                 BudgetDatabase::class.java,
                 "personal-budget.db"
-            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13).build().also { INSTANCE = it; ca.personalbudget.local.widget.WidgetRefresh.install(context,it); BudgetLimitAlerts.install(context.applicationContext,it) }
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14).build().also { INSTANCE = it; ca.personalbudget.local.widget.WidgetRefresh.install(context,it); BudgetLimitAlerts.install(context.applicationContext,it) }
         }
     }
 }
