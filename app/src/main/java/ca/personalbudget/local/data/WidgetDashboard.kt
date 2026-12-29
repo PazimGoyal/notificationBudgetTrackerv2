@@ -186,11 +186,11 @@ object WidgetDashboard {
                 val debts=s.accounts.filter{it.type=="MORTGAGE"&&!it.archived}
                 val vals=debts.map{a->a to (s.balances[a.id]?:a.balanceMinor)}
                 val converted=vals.map{(a,value)->Money.cad(value,a.currency,s.usd,s.inr)}
-                Card(title,if(debts.isEmpty())"Not set"else money(converted.filterNotNull().sum()),"Recorded mortgage debt"+missing(converted.count{it==null}),vals.map{(a,v)->Row(a.name,money(v,a.currency))})
+                Card(title,if(debts.isEmpty())"Not set" else money(converted.filterNotNull().sum()),"Recorded mortgage debt"+missing(converted.count{it==null}),vals.map{(a,v)->Row(a.name,money(v,a.currency))})
             }
             "registered_room"->{
                 val plans=s.advanced.registeredPlan.filter{it.year==s.today.year}
-                Card(title,if(plans.isEmpty())"Not set"else plans.size.toString()+" plans","Confirmed amounts · "+s.today.year,
+                Card(title,if(plans.isEmpty())"Not set" else plans.size.toString()+" plans","Confirmed amounts · "+s.today.year,
                     plans.map{Row(it.owner+" · "+it.type,money(AdvancedPlanning.roomRemaining(it)))},warning=plans.any{AdvancedPlanning.roomRemaining(it)<0})
             }
             "allocation_targets"->{
