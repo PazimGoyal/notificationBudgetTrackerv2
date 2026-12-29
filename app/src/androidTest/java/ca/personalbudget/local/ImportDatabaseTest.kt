@@ -302,4 +302,24 @@ class ImportDatabaseTest {
         assertNull(deletedReplay.id)
         assertTrue(dao.allTransactions().isEmpty())
     }
+
+    @Test fun advancedPlansPersistAndBackupRoundTrip() = runBlocking {
+        val advanced=db.advanced()
+        val income=IncomeSchedule("salary","Salary",240000,"2026-12-01","BIWEEKLY")
+        advanced.saveIncomeScheduleChecked(income)
+        advanced.savePayAllocationChecked(PayAllocation("alloc",income.id,"Savings",50000,"SAVINGS",null))
+        assertTrue(runCatching{advanced.savePayAllocationChecked(PayAllocation("too-much",income.id,"Too much",300000,"SAVINGS",null))}.isFailure)
+        advanced.saveMonthlyReserve(MonthlyReserve("reserve","2026-12","Tax",40000,20000,null))
+        advanced.saveCaptureRule(CaptureRule("rule","ALL","MASKED_LAST4","1234",account.id,"","",""))
+        advanced.recordCapture(CaptureAudit("audit","GMAIL",1000,1001,"IGNORED","No amount","",1))
+        advanced.recordCapture(CaptureAudit("audit","GMAIL",1000,1002,"IGNORED","No amount","",1))
+        assertEquals(2,advanced.captureById("audit")!!.attempts)
+        val restored=AdvancedBackup.decode(AdvancedBackup.encode(advanced),7)
+        AdvancedBackup.validate(restored)
+        assertEquals(listOf(income),restored.incomeSchedule)
+        AdvancedBackup.replace(advanced,restored)
+        assertEquals(1,advanced.allPayAllocation().size)
+        assertTrue(advanced.allCaptureAudit().isEmpty())
+        assertEquals(AdvancedData(),AdvancedBackup.decode(null,6))
+    }
 }

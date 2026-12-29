@@ -32,6 +32,9 @@ jobs:
       - name: Test and build APK
         run: ./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest --stacktrace
 
+      - name: Print APK signing certificate for OAuth setup
+        run: ./gradlew :app:signingReport
+
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:

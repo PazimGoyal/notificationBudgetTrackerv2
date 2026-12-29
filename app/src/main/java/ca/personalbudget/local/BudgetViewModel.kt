@@ -21,13 +21,15 @@ data class BudgetData(
     val holdings: List<AssetHolding> = emptyList(),
     val importBatches: List<ImportBatch> = emptyList(),
     val transferDismissals: List<TransferDismissal> = emptyList(),
-    val planning: PlanningData = PlanningData()
+    val planning: PlanningData = PlanningData(),
+    val advanced: AdvancedData = AdvancedData()
 )
 
 /** Owns the database and long-running operations independently of the activity lifecycle. */
 class BudgetRepository(private val database: BudgetDatabase) {
     val dao = database.transactions()
     val planningDao = database.planning()
+    val advancedDao = database.advanced()
     private val planning = combine(planningDao.observePlans(), planningDao.observeLimits(), planningDao.observeBills(), planningDao.observeGoals(), planningDao.observeWorth()) { plans, limits, bills, goals, worth ->
         PlanningData(plans, limits, bills, goals, worth)
     }.combine(combine(planningDao.observeChecks(), planningDao.observeSplits(), planningDao.observeNotes(), planningDao.observeRefunds()) { checks,splits,notes,refunds ->
@@ -35,10 +37,15 @@ class BudgetRepository(private val database: BudgetDatabase) {
     }) { a,b -> a.copy(checks=b.checks,splits=b.splits,notes=b.notes,refunds=b.refunds) }
         .combine(combine(planningDao.observeEvents(),planningDao.observeMaturities(),planningDao.observeSearches()) { events,maturities,searches -> PlanningData(events=events,maturities=maturities,searches=searches) }) { a,b -> a.copy(events=b.events,maturities=b.maturities,searches=b.searches) }
         .combine(planningDao.observeGroupLimits()) { p, limits -> p.copy(groupLimits=limits) }
+    private val advanced = combine(advancedDao.observeCaptureRule(),advancedDao.observeIncomeSchedule(),advancedDao.observePayAllocation(),advancedDao.observeMonthlyReserve()) { rules,income,pay,reserves ->
+        AdvancedData(captureRule=rules,incomeSchedule=income,payAllocation=pay,monthlyReserve=reserves)
+    }.combine(combine(advancedDao.observeMortgageConfig(),advancedDao.observeRegisteredPlan(),advancedDao.observePerformanceBaseline(),advancedDao.observeAllocationTarget(),advancedDao.observeWealthScenario()) { mortgage,registered,baseline,allocation,scenario ->
+        AdvancedData(mortgageConfig=mortgage,registeredPlan=registered,performanceBaseline=baseline,allocationTarget=allocation,wealthScenario=scenario)
+    }){a,b->a.copy(mortgageConfig=b.mortgageConfig,registeredPlan=b.registeredPlan,performanceBaseline=b.performanceBaseline,allocationTarget=b.allocationTarget,wealthScenario=b.wealthScenario)}
     val data = combine(dao.observeAll(), dao.observeCategories(), dao.observeAccounts(),
         dao.observeHoldings(), dao.observeImportBatches()) { rows, categories, accounts, holdings, batches ->
         BudgetData(rows, categories, accounts, holdings, batches)
-    }.combine(dao.observeTransferDismissals()) { current, dismissals -> current.copy(transferDismissals = dismissals) }.combine(planning) { current, extra -> current.copy(planning=extra) }
+    }.combine(dao.observeTransferDismissals()) { current, dismissals -> current.copy(transferDismissals = dismissals) }.combine(planning) { current, extra -> current.copy(planning=extra) }.combine(advanced){current,extra->current.copy(advanced=extra)}
 
     suspend fun maintain() = database.withTransaction {
         dao.seedCategories()
@@ -59,6 +66,7 @@ class BudgetViewModel(application: Application) : AndroidViewModel(application) 
     private val database = BudgetDatabase.get(application)
     private val repository = BudgetRepository(database)
     val planningDao = repository.planningDao
+    val advancedDao = repository.advancedDao
     fun savePlanning(block: suspend () -> Unit) = runOperation("Could not save", { database.withTransaction { block() }; null })
 
     fun saveSplits(tx: Transaction, parts: List<TransactionSplit>) = savePlanning {

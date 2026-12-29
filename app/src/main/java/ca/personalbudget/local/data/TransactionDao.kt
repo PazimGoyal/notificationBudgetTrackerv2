@@ -466,7 +466,14 @@ interface TransactionDao {
         val changed = old.amountMinor != amountMinor || old.kind != kind || old.direction != direction ||
             old.occurredAt != occurredAt || old.accountId != accountId || old.status != status
         require(old.transferGroupId == null || !changed) { "Unlink this transfer before changing its amount, direction, date, account, type or status." }
-        updateTransactionFields(id, merchant, amountMinor, kind, status,
+        val targetCurrency=accountId?.let{accountById(it)?.currency}?:old.currency
+        val candidate=old.copy(merchant=merchant,amountMinor=amountMinor,kind=kind,status=status,category=category,direction=direction,
+            occurredAt=occurredAt,accountId=accountId,sourceAccount=sourceAccount,currency=targetCurrency)
+        val checkDuplicate=accountId!=null&&status=="POSTED"&&old.transferGroupId==null&&
+            (old.status!="POSTED"||old.accountId!=accountId||old.amountMinor!=amountMinor||old.occurredAt!=occurredAt||old.direction!=direction)
+        val duplicate=checkDuplicate&&allTransactions().any{it.id!=id&&it.status!="PENDING"&&ImportReconciler.possible(it,candidate)}
+        require(!duplicate||targetAccountId==null){"A possible duplicate exists; resolve it before creating a counterpart."}
+        updateTransactionFields(id, merchant, amountMinor, kind, if(duplicate)"DUPLICATE_REVIEW"else status,
             category, direction, occurredAt, accountId, sourceAccount)
         if (accountId != old.accountId) accountId?.let { accountById(it) }?.let { updateCurrency(id, it.currency) }
         if (targetAccountId != null) createMissingCounterpart(id, targetAccountId)

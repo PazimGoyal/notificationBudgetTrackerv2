@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 import androidx.room.withTransaction
 
 object BackupStore {
-    private const val VERSION = 6
+    private const val VERSION = 7
     private fun item(vararg fields: Pair<String, Any?>) = JSONObject().apply { fields.forEach { (k,v) -> put(k,v ?: JSONObject.NULL) } }
     private fun JSONObject.s(k:String,d:String="") = optString(k,d).let { if(it=="null") d else it }
     private fun JSONObject.n(k:String,d:Long=0L) = optLong(k,d)
@@ -29,6 +29,7 @@ object BackupStore {
         root.put("transferDismissals", JSONArray().apply { dao.allTransferDismissals().forEach { put(item("leftId" to it.leftId,"rightId" to it.rightId)) } })
         root.put("categoryAliases",JSONArray().apply { dao.allCategoryAliases().forEach { put(item("sourceName" to it.sourceName,"targetName" to it.targetName)) } })
         root.put("planning",PlanningBackup.encode(BudgetDatabase.get(context).planning()))
+        root.put("advanced",AdvancedBackup.encode(BudgetDatabase.get(context).advanced()))
         root.put("manualEdits",JSONArray().apply{dao.allManualEdits().forEach{e->put(item(
             "id" to e.id,"transactionId" to e.transactionId,"changedAt" to e.changedAt,"oldMerchant" to e.oldMerchant,
             "oldCategory" to e.oldCategory,"oldAmount" to e.oldAmount,"oldCurrency" to e.oldCurrency,"oldKind" to e.oldKind,
@@ -98,6 +99,8 @@ object BackupStore {
             receipts.map { it.sourceKey }.distinct().size == receipts.size) { "Invalid import history." }
         val planning = PlanningBackup.decode(root.optJSONObject("planning"),root.optInt("version"))
         PlanningBackup.validate(planning,tx)
+        val advanced=AdvancedBackup.decode(root.optJSONObject("advanced"),root.optInt("version"))
+        AdvancedBackup.validate(advanced)
         val edits=(0 until arr("manualEdits").length()).map{i->arr("manualEdits").getJSONObject(i).let{e->
             ManualEdit(e.s("id"),e.n("transactionId"),e.n("changedAt"),e.s("oldMerchant"),e.s("oldCategory"),e.n("oldAmount"),e.s("oldCurrency"),e.s("oldKind"),e.s("oldStatus"),e.s("oldDirection"),e.n("oldDate"),if(e.isNull("oldAccountId"))null else e.s("oldAccountId"),e.s("oldSource"),e.b("oldConfirmed"),e.s("afterSignature"),if(e.isNull("undoneAt"))null else e.n("undoneAt"))
         }}
@@ -109,6 +112,7 @@ object BackupStore {
         BudgetDatabase.get(context).withTransaction {
             dao.replaceBackup(tx,cats,ac,hs,rs,receipts,aliases,dismissals)
             PlanningBackup.replace(BudgetDatabase.get(context).planning(),planning)
+            AdvancedBackup.replace(BudgetDatabase.get(context).advanced(),advanced)
             dao.restoreManualEdits(edits)
         }
         root.optJSONObject("settings")?.let { p -> context.getSharedPreferences("wealth_settings",Context.MODE_PRIVATE).edit().putLong("monthly_budget_minor",p.n("monthly_budget_minor",250000L)).apply { if(p.isNull("usd_to_cad_rate")) remove("usd_to_cad_rate") else putString("usd_to_cad_rate",p.s("usd_to_cad_rate")); if(p.isNull("inr_to_cad_rate")) remove("inr_to_cad_rate") else putString("inr_to_cad_rate",p.s("inr_to_cad_rate")); if(p.has("home_card_order")) { if(p.isNull("home_card_order")) remove("home_card_order") else putString("home_card_order",HomeDashboard.load(p.s("home_card_order")).joinToString(",")) } }.apply() }
