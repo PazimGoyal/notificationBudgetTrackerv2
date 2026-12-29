@@ -1,6 +1,7 @@
 package ca.personalbudget.local.reconcile
 
 import ca.personalbudget.local.data.Transaction
+import ca.personalbudget.local.data.DuplicateDismissal
 import java.util.Locale
 import kotlin.math.abs
 
@@ -22,24 +23,31 @@ object DuplicateDetector {
     private const val MAX_DATE_DISTANCE_MS = 36L * 60L * 60L * 1000L
     private const val MIN_DESCRIPTION_SIMILARITY = 0.42
 
-    fun findCandidates(transactions: List<Transaction>): List<DuplicateCandidateGroup> {
+    fun findCandidates(transactions: List<Transaction>, dismissed:Set<DuplicateDismissal> = emptySet(), channels:Map<Long,List<String>> = emptyMap()): List<DuplicateCandidateGroup> {
         val rows = transactions.sortedBy { it.occurredAt }
 
         if (rows.isEmpty()) return emptyList()
 
         val candidates = mutableListOf<DuplicateCandidateGroup>()
         val used = mutableSetOf<Long>()
+        val sourceMap=rows.associate{it.id to NotificationDuplicates.sources(it,channels[it.id].orEmpty())}
         val orderedRows = rows.sortedWith(compareByDescending<Transaction> { it.matchedTransactionId != null || it.transferGroupId != null }
+            .thenByDescending{it.accountId!=null&&NotificationDuplicates.isBank(sourceMap.getValue(it.id))}
             .thenByDescending { it.userConfirmed }
             .thenByDescending { it.status == "POSTED" }.thenBy { it.occurredAt })
         fun score(a: Transaction, b: Transaction): Double {
+            if(DuplicateDismissal.of(a.id,b.id) in dismissed)return 0.0
+            val asrc=sourceMap.getValue(a.id);val bsrc=sourceMap.getValue(b.id)
+            if(NotificationDuplicates.possible(a,b,asrc,bsrc)){
+                return if(NotificationDuplicates.strong(a,b,asrc,bsrc))0.96 else maxOf(0.42,NotificationDuplicates.merchantSimilarity(a.merchant,b.merchant)*0.8)
+            }
             if (!ImportReconciler.possible(a,b)) return 0.0
             val similarity = descriptionSimilarity(a,b)
             if (a.status == "DUPLICATE_REVIEW" || b.status == "DUPLICATE_REVIEW") return maxOf(0.42, similarity)
             return if (compatibleKinds(a.kind,b.kind)) similarity else 0.0
         }
         for (left in orderedRows) {
-            if (left.id in used) continue
+            if (left.id in used || left.transferGroupId!=null || left.matchedTransactionId!=null) continue
             val group = mutableListOf(left)
             for (right in orderedRows) {
                 if (right.id == left.id || right.id in used || right.matchedTransactionId != null || right.transferGroupId != null) continue
@@ -48,8 +56,10 @@ object DuplicateDetector {
             if (group.size < 2) continue
             used.addAll(group.map { it.id })
             val confidence = group.drop(1).minOf { (score(left,it) * 100).toInt() }.coerceIn(42,99)
-            candidates.add(DuplicateCandidateGroup(group.map { it.id }.sorted().joinToString("-"), group,
-                confidence, "Same account, currency, amount and direction; nearby date / similar description"))
+            val walletPair=group.any{a->group.any{b->a.id!=b.id&&NotificationDuplicates.possible(a,b,sourceMap.getValue(a.id),sourceMap.getValue(b.id))}}
+            val reason=if(walletPair)"Bank and Google Wallet alerts · same amount, currency and nearby time. Verify account and merchant."
+                else "Same account, currency, amount and direction; nearby date / similar description"
+            candidates.add(DuplicateCandidateGroup(group.map { it.id }.sorted().joinToString("-"),group,confidence,reason))
         }
         // Surface flagged rows even when the original has since been deleted or edited.
         rows.filter { it.status == "DUPLICATE_REVIEW" && it.id !in used }.forEach {

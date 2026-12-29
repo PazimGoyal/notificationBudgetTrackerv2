@@ -268,7 +268,6 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var standaloneId by remember { mutableStateOf<Long?>(null) }
     var showDismissedMatches by remember { mutableStateOf(false) }
     var showDuplicateDialog by remember { mutableStateOf(false) }
-    var dismissedDuplicateGroups by remember { mutableStateOf(context.getSharedPreferences("duplicate_review",android.content.Context.MODE_PRIVATE).getStringSet("distinct_groups",emptySet())?.toSet() ?: emptySet()) }
     val capturePrefs = remember { context.getSharedPreferences("capture", android.content.Context.MODE_PRIVATE) }
     var selectedCapturePackages by remember { mutableStateOf(capturePrefs.getStringSet("allowed_packages", emptySet())?.toSet() ?: emptySet()) }
     var captureDiagnosticsVersion by remember { mutableIntStateOf(0) }
@@ -1475,7 +1474,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     }
                 }
                 item {
-                    OutlinedButton(onClick = { dismissedDuplicateGroups = emptySet(); showDuplicateDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    OutlinedButton(onClick = { scope.launch {
+                        runCatching { dao.recoverNotificationSources(viewModel.advancedDao.allCaptureAudit());dao.reconcileWalletDuplicates() }
+                            .onSuccess { count -> if(count>0)dialogMessage="Automatically merged $count confirmed bank/Wallet pairs." }
+                            .onFailure { dialogMessage=it.message?:"Could not scan duplicates." }
+                        showDuplicateDialog=true
+                    } }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                         Text("FIND DUPLICATES · " + transactions.count { it.status == "DUPLICATE_REVIEW" }, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .5.sp)
                     }
                 }
@@ -1771,8 +1775,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
 
     if (showDuplicateDialog) {
-        val groups = DuplicateDetector.findCandidates(transactions)
-            .filterNot { it.key in dismissedDuplicateGroups }
+        val groups = remember(transactions,data.duplicateDismissals,data.notificationChannels) {
+            DuplicateDetector.findCandidates(transactions,data.duplicateDismissals.toSet(),data.notificationChannels)
+        }
         AlertDialog(
             onDismissRequest = { showDuplicateDialog = false },
             title = { Text("Possible duplicates") },
@@ -1782,7 +1787,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        "Exact source replays are skipped automatically. Possible duplicates are excluded from posted totals until reviewed. Distinct purchases are kept; linked transfers are not duplicates.",
+                        "Exact source replays are skipped automatically. Possible duplicates are excluded from posted totals until reviewed. Keep distinct permanently remembers that pair. Linked transfers are not duplicates. Bank and Google Wallet receipt copies are merged only when uniquely matched.",
                         color = Color(0xFF92979D), fontSize = 11.sp
                     )
                     if (groups.isEmpty()) {
@@ -1805,7 +1810,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text((if (index == 0) "KEEP CANDIDATE · " else "POSSIBLE COPY · ") + tx.merchant, color = Color(0xFFF2F4F3), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            tx.sourceAccount + " · " + SimpleDateFormat("MMM d, yyyy", Locale.CANADA).format(Date(tx.occurredAt)) +
+                                            tx.sourceAccount + " · " + SimpleDateFormat("MMM d, yyyy HH:mm", Locale.CANADA).format(Date(tx.occurredAt)) +
                                                 " · " + moneyForCurrency(tx.amountMinor, tx.currency),
                                             color = Color(0xFF92979D), fontSize = 10.sp
                                         )
@@ -1830,12 +1835,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                             runCatching { dao.mergeDuplicateRecords(keeper.id, mergedRaw, copies.map { it.id }) }
                                                 .onFailure { dialogMessage = it.message ?: "Could not merge" }
                                         }
-                                        dismissedDuplicateGroups = dismissedDuplicateGroups + group.key
                                     }, enabled = group.transactions.size > 1) { Text("MERGE", color = Color(0xFF5EEAD4), fontSize = 10.sp) }
                                     TextButton(onClick = {
-                                        scope.launch { dao.keepDistinct(group.transactions.map { it.id }) }
-                                        dismissedDuplicateGroups = dismissedDuplicateGroups + group.key
-                                        context.getSharedPreferences("duplicate_review",android.content.Context.MODE_PRIVATE).edit().putStringSet("distinct_groups",dismissedDuplicateGroups).apply()
+                                        scope.launch { runCatching { dao.keepDistinct(group.transactions.map { it.id }) }
+                                            .onFailure { dialogMessage=it.message?:"Could not save duplicate decision." } }
                                     }) { Text(if (group.transactions.size == 1) "KEEP RECORD" else "KEEP DISTINCT", color = Color(0xFF92979D), fontSize = 10.sp) }
                                 }
                             }

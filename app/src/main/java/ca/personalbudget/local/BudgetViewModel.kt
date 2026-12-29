@@ -22,7 +22,9 @@ data class BudgetData(
     val importBatches: List<ImportBatch> = emptyList(),
     val transferDismissals: List<TransferDismissal> = emptyList(),
     val planning: PlanningData = PlanningData(),
-    val advanced: AdvancedData = AdvancedData()
+    val advanced: AdvancedData = AdvancedData(),
+    val duplicateDismissals:List<DuplicateDismissal> = emptyList(),
+    val notificationChannels:Map<Long,List<String>> = emptyMap()
 )
 
 /** Owns the database and long-running operations independently of the activity lifecycle. */
@@ -46,8 +48,12 @@ class BudgetRepository(private val database: BudgetDatabase) {
         dao.observeHoldings(), dao.observeImportBatches()) { rows, categories, accounts, holdings, batches ->
         BudgetData(rows, categories, accounts, holdings, batches)
     }.combine(dao.observeTransferDismissals()) { current, dismissals -> current.copy(transferDismissals = dismissals) }.combine(planning) { current, extra -> current.copy(planning=extra) }.combine(advanced){current,extra->current.copy(advanced=extra)}
+        .combine(dao.observeDuplicateDismissals()){current,pairs->current.copy(duplicateDismissals=pairs)}
+        .combine(dao.observeNotificationReceipts()){current,receipts->current.copy(notificationChannels=receipts.filter{it.transactionId!=null}.groupBy{it.transactionId!!}.mapValues{(_,v)->v.map{it.channel}.distinct()})}
 
-    suspend fun maintain() = database.withTransaction {
+    suspend fun maintain(legacyDecisions:List<List<Long>> = emptyList()) = database.withTransaction {
+        dao.importLegacyDuplicateDecisions(legacyDecisions)
+        dao.recoverNotificationSources(advancedDao.allCaptureAudit())
         dao.seedCategories()
         dao.cleanExistingMerchants()
         dao.reconcileExistingExact()
@@ -99,7 +105,10 @@ class BudgetViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         runOperation("Database maintenance failed") {
-            repository.maintain()
+            val duplicatePrefs=application.getSharedPreferences("duplicate_review",android.content.Context.MODE_PRIVATE)
+            val legacy=duplicatePrefs.getStringSet("distinct_groups",emptySet()).orEmpty().map{key->key.split("-").mapNotNull{it.toLongOrNull()}}
+            repository.maintain(legacy)
+            duplicatePrefs.edit().remove("distinct_groups").apply()
             val prefs=application.getSharedPreferences("wealth_settings",android.content.Context.MODE_PRIVATE)
             if(prefs.getBoolean("automatic_recovery",false)) BackupStore.automaticRecovery(application,dao)
             null
