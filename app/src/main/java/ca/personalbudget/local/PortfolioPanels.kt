@@ -52,17 +52,17 @@ internal enum class PortfolioAction { DETAILS, CHECK, EDIT, DELETE, INVESTMENT, 
 
 @Composable
 internal fun PortfolioOverviewPanel(overview:PortfolioPresentation.Overview,onAdd:()->Unit,
-    onOpen:(FinancialAccount)->Unit,onAction:(FinancialAccount,PortfolioAction)->Unit) {
+    onOpen:(FinancialAccount)->Unit,onAction:(FinancialAccount,PortfolioAction)->Unit,showOverview:Boolean=true,showAccounts:Boolean=true,showHeader:Boolean=true) {
     var archived by remember { mutableStateOf(false) }
     val colors=listOf(mint,Color(0xFFB4BDB9),Color(0xFF66716E),Color(0xFFD7B987))
     val visible=overview.accounts.filterNot { it.account.archived }
     val archivedAccounts=overview.accounts.filter { it.account.archived }
     Column(verticalArrangement=Arrangement.spacedBy(14.dp)){
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+        if(showHeader)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Portfolio",fontSize=28.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
             TextButton(onClick=onAdd){Text("+ Account")}
         }
-        Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=surface,border=BorderStroke(1.dp,Color.White.copy(alpha=.07f))){
+        if(showOverview)Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=surface,border=BorderStroke(1.dp,Color.White.copy(alpha=.07f))){
             Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(11.dp)){
                 Text("Net worth · CAD",color=muted,fontSize=11.sp)
                 Text(cad(overview.assets-overview.liabilities),fontFamily=FontFamily.Monospace,fontWeight=FontWeight.Medium,fontSize=29.sp)
@@ -99,6 +99,7 @@ internal fun PortfolioOverviewPanel(overview:PortfolioPresentation.Overview,onAd
                 if(overview.missingRates)Text("CAD totals exclude amounts without an exchange rate.",color=Color(0xFFFFD18A),fontSize=11.sp)
             }
         }
+        if(showAccounts){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Accounts",fontWeight=FontWeight.SemiBold,fontSize=18.sp,modifier=Modifier.weight(1f))
             Text("${visible.size} active",fontSize=11.sp,color=muted)
@@ -112,6 +113,7 @@ internal fun PortfolioOverviewPanel(overview:PortfolioPresentation.Overview,onAd
         if(archivedAccounts.isNotEmpty()){
             TextButton(onClick={archived=!archived}){Text(if(archived)"Hide archived accounts" else "Archived accounts (${archivedAccounts.size})")}
             if(archived)AccountGrid(archivedAccounts,overview,onOpen,onAction)
+        }
         }
     }
 }

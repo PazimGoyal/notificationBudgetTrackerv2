@@ -17,6 +17,14 @@ A private, local-first household spending tracker built with Kotlin, Jetpack Com
 - Android home-screen widget for monthly net card spending and remaining $2,500 budget.
 - Notification-listener starter for opted-in banking app notifications.
 
+## Custom screen layouts (v0.11.2)
+- Every main tab and seven detail views have a screen-specific **Edit** layout action. Settings also provides a central **Customize another screen** menu.
+- Add, remove, reorder, search and reset cards independently. Home's existing selection is retained on upgrade.
+- Budget has all 39 dashboard metrics, seven individual budget group cards, and one optional card per expense category, in addition to full planning and category-management sections.
+- Portfolio, Activity, Account Activity, Insights, Accounts, Bills & Subscriptions and Goals can include dashboard metrics. Account Activity labels those shared metrics as household-wide.
+- Required transaction lists, search controls and backup access stay available even when optional cards are cleared. Layout changes affect presentation only, not balances or financial data.
+- Portable backups include screen layouts; older backups without them restore the new screens to their defaults. Renamed categories may need to be reselected in the editor.
+
 ## CSV notes
 The importer accepts common header names such as Date / Transaction Date, Description / Merchant, Debit / Withdrawal, Credit / Deposit, Amount, Currency, Account / Source, Category and Type. CSV files vary by bank and export option; verify imported totals and categories against the original statement. Unrecognized rows are skipped and reported. Re-importing the same source rows is deduplicated using a stable fingerprint.
 
