@@ -39,6 +39,19 @@ jobs:
         run: gradle wrapper --gradle-version 9.6.0
       - name: Verify synthetic release signing (not distributed)
         run: bash scripts/check-release-signing.sh
+      - name: Build unsigned private development signing input
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
+      - name: Package unsigned signing inputs
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        run: bash scripts/package-development-inputs.sh
+      - name: Upload unsigned private signing inputs
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@v7
+        with:
+          name: PersonalBudget-v0.12.0-development-signing-inputs
+          path: ${{ runner.temp }}/budget-development-inputs/
+          if-no-files-found: error
       - name: Remove test signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/budget-test-only.p12"
@@ -60,7 +73,7 @@ jobs:
           set -euo pipefail
           if [[ -z "$BUDGET_SIGNING_KEY_BASE64" && -z "$BUDGET_SIGNING_PASSWORD" && -z "$EXPECTED_CERT" ]]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Owner signing is not configured. No installable APK will be published. See docs/SIGNING.md."
+            echo "::notice::Owner signing is not configured. Only unsigned inputs for local development signing will be published. See docs/SIGNING.md."
           elif [[ -z "$BUDGET_SIGNING_KEY_BASE64" || -z "$BUDGET_SIGNING_PASSWORD" || -z "$EXPECTED_CERT" ]]; then
             echo "::error::Signing setup is incomplete. Refusing to distribute an APK."
             exit 1
@@ -68,12 +81,10 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-java@v6
-        if: steps.signing.outputs.ready == 'true'
         with:
           distribution: temurin
           java-version: '17'
       - name: Generate Gradle wrapper
-        if: steps.signing.outputs.ready == 'true'
         run: gradle wrapper --gradle-version 9.6.0
       - name: Prepare and verify owner signing certificate
         if: steps.signing.outputs.ready == 'true'
@@ -116,6 +127,19 @@ jobs:
         with:
           name: PersonalBudget-v0.12.0-signed
           path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+      - name: Build unsigned private development signing input
+        if: steps.signing.outputs.ready == 'false'
+        run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
+      - name: Package unsigned development signing inputs
+        if: steps.signing.outputs.ready == 'false'
+        run: bash scripts/package-development-inputs.sh
+      - name: Upload unsigned development signing inputs
+        if: steps.signing.outputs.ready == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: PersonalBudget-v0.12.0-development-signing-inputs
+          path: ${{ runner.temp }}/budget-development-inputs/
           if-no-files-found: error
       - name: Remove signing material
         if: always()
