@@ -19,7 +19,7 @@ unset BUDGET_DEV_PASSWORD
 [[ "$actual" == "$fingerprint" ]] || { echo "Developer key does not match pinned certificate; refusing to sign." >&2; exit 1; }
 trap 'rm -f "$output" "$output.idsig"' ERR
 java -jar "$input/apksigner.jar" sign --ks "$keydir/budget-development.p12" --ks-type PKCS12 --ks-key-alias personal-budget \
-    --ks-pass "file:$keydir/password.txt" --key-pass "file:$keydir/password.txt" \
+    --ks-pass "file:$keydir/password.txt" \
     --out "$output" "$input/PersonalBudget-release-unsigned.apk"
 report="$(java -jar "$input/apksigner.jar" verify --verbose --print-certs "$output")"
 printf '%s\n' "$report"
