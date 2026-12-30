@@ -84,6 +84,7 @@ internal fun QuickReviewDialog(tx:Transaction,data:BudgetData,dao:TransactionDao
                     busy=true;error=null;scope.launch{
                         try{
                             require(dao.repairNotificationReview(tx.id,tx.copy(accountId=selected.id,sourceAccount=selected.name))){"Record changed; open full Edit to assign it."}
+                            dao.reconcileAutomaticDuplicates()
                             if(rememberRoute&&last4!=null&&source!=null)saveRoute(CaptureRule(java.util.UUID.randomUUID().toString(),source,"MASKED_LAST4",last4,selected.id,"","",""))
                             onApproved()
                         }catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Could not assign account."}

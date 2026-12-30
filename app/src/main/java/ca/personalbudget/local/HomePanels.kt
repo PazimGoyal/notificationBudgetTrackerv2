@@ -478,7 +478,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                     BudgetScope.entries.forEach{option->FilterChip(selected=groupScope==option,onClick={groupScope=option},label={Text(option.label)})}
                 }
                 val groupSummary=if(groupScope==BudgetScope.HOUSEHOLD)c.summary else c.cardSummary
-                val groups=BudgetGroups.calculate(groupSummary,c.data.categories,c.data.planning.groupLimits,c.month.toString(),groupScope,c.data.planning.groupDefinitions)
+                val groups=BudgetGroups.calculate(groupSummary,c.data.categories,c.data.planning.groupLimits,c.month.toString(),groupScope,c.data.planning.groupDefinitions,c.data.planning.limits)
                 groups.forEach{group->
                     val limit=group.limit
                     AmountRow(group.group.label,if(limit==null)cad(group.spent) else cad(group.spent)+" / "+cad(limit),

@@ -167,7 +167,7 @@ object WidgetDashboard {
             "budget_groups","card_groups" -> {
                 val scope=if(selected=="card_groups")BudgetScope.CARD else BudgetScope.HOUSEHOLD
                 val summary=if(scope==BudgetScope.CARD)s.card else s.summary
-                val groups=BudgetGroups.calculate(summary,s.categories,s.planning.groupLimits,period,scope,s.planning.groupDefinitions)
+                val groups=BudgetGroups.calculate(summary,s.categories,s.planning.groupLimits,period,scope,s.planning.groupDefinitions,s.planning.limits)
                 Card(title,money(summary.expenses),scope.label+" · "+period+missing(summary.unconverted),groups.map{Row(it.group.label,money(it.spent)+(it.limit?.let{l->" / "+money(l)}?:""))},
                     groups.map{it.spent},warning=groups.any{it.limit!=null&&it.spent>it.limit})
             }

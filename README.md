@@ -21,6 +21,7 @@ A private, local-first household spending tracker built with Kotlin, Jetpack Com
 - Strong, mutually unique cross-source matches are merged automatically. Each original source record and its receipt keys are retained in a reversible archive. Ambiguous matches remain visible in Activity; linked transfers and same-source purchases are not automatically collapsed.
 - Activity → Duplicate center → Recently auto merged shows merge history. Transaction details list all archived copies. Separate restores the original source, transfers its receipt keys and saves the distinct-pair decision.
 - Budget → Edit category groups supports custom groups and renaming built-ins without changing group IDs or past limits. Remove empty custom groups only after moving categories and clearing limits.
+- Household group limits automatically sum monthly category allocations, including overrides and zero freezes. Explicit existing manual caps are preserved; choose automatic, independent cap, or no limit for each group/month/scope. Credit-card limits remain independent by default. Unallocated and overallocated amounts are shown without double counting.
 - Non-destructive Room migration 14 → 15 and backup version 9 preserve merge archives, dismissed pairs and group definitions. Earlier merge notes are visible but do not contain enough data to reconstruct their original rows.
 
 ## v0.18.0: expanded analytics and reliable capture

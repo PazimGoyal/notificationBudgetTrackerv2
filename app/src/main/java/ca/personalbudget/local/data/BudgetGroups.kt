@@ -2,6 +2,7 @@ package ca.personalbudget.local.data
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import androidx.room.ColumnInfo
 import java.util.Locale
 
 /** Stable IDs: user-facing names can change without invalidating saved monthly limits. */
@@ -25,10 +26,18 @@ data class BudgetGroupDefinition(@PrimaryKey val id:String,val label:String)
 enum class BudgetScope(val label: String) { HOUSEHOLD("All accounts"), CARD("Credit cards") }
 
 @Entity(tableName = "monthly_group_limits", primaryKeys = ["month", "groupId", "scope"])
-data class MonthlyGroupLimit(val month: String, val groupId: String, val scope: String, val amount: Long)
+data class MonthlyGroupLimit(val month: String, val groupId: String, val scope: String, val amount: Long,
+    @ColumnInfo(defaultValue="'MANUAL'") val mode:String="MANUAL")
 
-data class GroupBudget(val group: BudgetGroup, val spent: Long, val limit: Long?, val children: Map<String, Long>) {
+enum class GroupLimitMode(val label:String){
+    AUTO("Sum category budgets"),MANUAL("Independent group cap"),NONE("No limit")
+}
+
+data class GroupBudget(val group: BudgetGroup, val spent: Long, val limit: Long?, val children: Map<String, Long>,
+    val categoryLimits:Map<String,Long> = emptyMap(),val limitMode:GroupLimitMode=GroupLimitMode.MANUAL) {
     val remaining: Long? get() = limit?.minus(spent)
+    val categoryAllocated:Long get()=categoryLimits.values.sum()
+    val allocationDifference:Long? get()=limit?.minus(categoryAllocated)
 }
 
 object BudgetGroups {
@@ -82,15 +91,32 @@ object BudgetGroups {
         else -> null
     }
 
-    /** Aggregate the already-reconciled net expense allocations, never the raw account movements. */
+    fun defaultMode(scope:BudgetScope)=if(scope==BudgetScope.HOUSEHOLD)GroupLimitMode.AUTO else GroupLimitMode.NONE
+    /** Explicit monthly limits, including zero freezes, take precedence over defaults.
+     * A zero default is an unbudgeted category, not a spending freeze. */
+    fun categoryLimit(name:String,categories:List<Category>,monthly:List<MonthlyCategoryLimit>,month:String):Long? =
+        monthly.firstOrNull{it.month==month&&it.category.equals(name,true)}?.amount
+            ?:categories.firstOrNull{it.name.equals(name,true)}?.monthlyBudgetMinor?.takeIf{it>0L}
+
+    /** Aggregate net expenses once. Group limits are either sums of category plans,
+     * deliberate manual caps, or unset; they never add to the category allocations. */
     fun calculate(summary: MonthlySummary, categories: List<Category>, limits: List<MonthlyGroupLimit>,
-                  month: String, scope: BudgetScope, definitions:List<BudgetGroupDefinition> = emptyList()): List<GroupBudget> {
-        val allNames = (categories.filter { expenseCategory(it.name) }.map { it.name } + summary.categories.keys).distinct()
+                  month: String, scope: BudgetScope, definitions:List<BudgetGroupDefinition> = emptyList(),
+                  monthlyCategoryLimits:List<MonthlyCategoryLimit> = emptyList()): List<GroupBudget> {
+        val allNames = (categories.map{it.name}+summary.categories.keys+
+            monthlyCategoryLimits.filter{it.month==month}.map{it.category}).filter(::expenseCategory).distinct()
         val buckets = allNames.groupBy { groupOf(it,categories,definitions) }
         return catalog(definitions).map { group ->
             val children = buckets[group].orEmpty().associateWith { summary.categories[it] ?: 0L }
-            val limit = limits.firstOrNull { it.month == month && it.scope == scope.name && it.groupId == group.name }?.amount
-            GroupBudget(group, children.values.sum(), limit, children)
+            val assignedLimits=children.keys.mapNotNull{name->categoryLimit(name,categories,monthlyCategoryLimits,month)?.let{name to it}}.toMap()
+            val explicit=limits.firstOrNull { it.month == month && it.scope == scope.name && it.groupId == group.name }
+            val mode=GroupLimitMode.entries.firstOrNull{it.name==explicit?.mode}?:defaultMode(scope)
+            val limit=when(mode){
+                GroupLimitMode.AUTO->assignedLimits.values.sum().takeIf{assignedLimits.isNotEmpty()}
+                GroupLimitMode.MANUAL->explicit?.amount
+                GroupLimitMode.NONE->null
+            }
+            GroupBudget(group, children.values.sum(), limit, children,assignedLimits,mode)
         }
     }
 }

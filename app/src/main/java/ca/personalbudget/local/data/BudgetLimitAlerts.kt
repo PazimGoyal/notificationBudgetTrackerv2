@@ -69,12 +69,12 @@ object BudgetLimitAlerts {
                 categories.forEach{c->val explicit=limits.firstOrNull{it.category==c.name}
                     val limit=explicit?.amount?:c.monthlyBudgetMinor
                     if((explicit!=null||limit>0)&& (household.categories[c.name]?:0)>limit)over.add("category:"+c.name)}
-                BudgetGroups.calculate(household,categories,planning.allGroupLimits(),month,BudgetScope.HOUSEHOLD,planning.allGroupDefinitions()).forEach{g->if(g.limit!=null&&g.spent>g.limit)over.add("household:"+g.group.name)}
+                BudgetGroups.calculate(household,categories,planning.allGroupLimits(),month,BudgetScope.HOUSEHOLD,planning.allGroupDefinitions(),limits).forEach{g->if(g.limit!=null&&g.spent>g.limit)over.add("household:"+g.group.name)}
             }
             val cardLimit=plan?.cardLimit?:prefs.getLong("monthly_budget_minor",250000)
             if(card.unconverted==0){
                 if(cardLimit>0&&card.expenses>cardLimit)over.add("card")
-                BudgetGroups.calculate(card,categories,planning.allGroupLimits(),month,BudgetScope.CARD,planning.allGroupDefinitions()).forEach{g->if(g.limit!=null&&g.spent>g.limit)over.add("card:"+g.group.name)}
+                BudgetGroups.calculate(card,categories,planning.allGroupLimits(),month,BudgetScope.CARD,planning.allGroupDefinitions(),limits).forEach{g->if(g.limit!=null&&g.spent>g.limit)over.add("card:"+g.group.name)}
             }
             over.mapTo(hashSetOf()){ImportReconciler.hash(it)}
         }

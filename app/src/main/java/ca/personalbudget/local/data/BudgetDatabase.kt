@@ -159,6 +159,7 @@ abstract class BudgetDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_duplicate_merges_keeperId ON duplicate_merges(keeperId)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_duplicate_merges_mergedAt ON duplicate_merges(mergedAt)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS budget_group_definitions (id TEXT NOT NULL PRIMARY KEY, label TEXT NOT NULL)")
+                db.execSQL("ALTER TABLE monthly_group_limits ADD COLUMN mode TEXT NOT NULL DEFAULT 'MANUAL'")
             }
         }
 
