@@ -423,4 +423,54 @@ class ImportDatabaseTest {
         assertEquals(2,dao.receiptsFor(w).size)
         assertEquals(0,dao.reconcileWalletDuplicates())
     }
+    @Test fun importedDuplicateIsReversibleAndReplayReturnsToOriginal() = runBlocking {
+        val t=Transaction(sourceAccount=account.name,accountId=account.id,merchant="SAMPLE MARKET",amountMinor=500,
+            occurredAt=1798482000000L,rawText="original CSV",status="POSTED",kind="PURCHASE",category="Groceries",externalFingerprint="csv")
+        val first=dao.ingest(t,"csv","CSV",emptyList())
+        val copy=t.copy(rawText="original email",externalFingerprint="mail")
+        val second=dao.ingest(copy,"email","GMAIL",emptyList())
+        assertEquals(first.id,second.id)
+        assertEquals(ca.personalbudget.local.reconcile.IngestOutcome.MATCHED,second.outcome)
+        val merge=dao.allDuplicateMerges().single()
+        assertTrue(merge.automatic)
+        assertEquals(copy.rawText,merge.original().rawText)
+        assertEquals(listOf("email"),merge.receiptKeys())
+        assertEquals(99500L,AccountLedger.balance(account,dao.allTransactions()))
+        val restored=dao.separateDuplicateMerge(merge.id)
+        assertEquals("original email",dao.transactionById(restored)!!.rawText)
+        assertEquals(99000L,AccountLedger.balance(account,dao.allTransactions()))
+        assertEquals(restored,dao.receipt("email")!!.transactionId)
+        assertEquals(first.id,dao.receipt("csv")!!.transactionId)
+        assertTrue(dao.isDuplicateDismissed(minOf(first.id!!,restored),maxOf(first.id!!,restored)))
+        assertEquals(0,dao.reconcileAutomaticDuplicates())
+        assertEquals(restored,dao.ingest(copy,"email","GMAIL",emptyList()).id)
+        assertTrue(dao.allDuplicateMerges().isEmpty())
+        assertEquals(2,dao.allTransactions().size)
+    }
+
+    @Test fun walletFirstPromotionArchivesOriginalAndRestoresBothReceiptKeys() = runBlocking {
+        val bank=ca.personalbudget.local.capture.CaptureSources.TD_MYSPEND
+        val wallet=ca.personalbudget.local.capture.CaptureSources.WALLET
+        val original=Transaction(sourceAccount="Unassigned",accountId=null,merchant="SAMPLE MARKET",amountMinor=500,
+            occurredAt=1798482000000L,rawText="wallet receipt",status="REVIEW",kind="PURCHASE",category="Other",externalFingerprint="wallet")
+        val a=dao.ingestNotification(original,"wallet","wallet-alert",emptyList(),null,wallet)
+        val bankRow=original.copy(sourceAccount=account.name,accountId=account.id,rawText="bank receipt",status="POSTED",externalFingerprint="bank")
+        val b=dao.ingestNotification(bankRow,"bank","bank-alert",emptyList(),null,bank)
+        assertEquals(a.id,b.id)
+        val merge=dao.allDuplicateMerges().single()
+        assertEquals(original.rawText,merge.original().rawText)
+        assertEquals(setOf("wallet","wallet-alert"),merge.receiptKeys().toSet())
+        // A replay may contain a new representation of the same alert.
+        assertEquals(a.id,dao.ingestNotification(original,"wallet-updated","wallet-alert",emptyList(),null,wallet).id)
+        assertTrue("wallet-updated" in dao.duplicateMerge(merge.id)!!.receiptKeys())
+        val restored=dao.separateDuplicateMerge(merge.id)
+        assertEquals(restored,dao.receipt("wallet-updated")!!.transactionId)
+        assertNull(dao.transactionById(restored)!!.accountId)
+        assertEquals("REVIEW",dao.transactionById(restored)!!.status)
+        assertEquals(account.id,dao.transactionById(a.id!!)!!.accountId)
+        assertEquals(restored,dao.ingestNotification(original,"wallet","wallet-alert",emptyList(),null,wallet).id)
+        assertEquals(a.id,dao.ingestNotification(bankRow,"bank","bank-alert",emptyList(),null,bank).id)
+        assertEquals(0,dao.reconcileAutomaticDuplicates())
+    }
+
 }

@@ -86,7 +86,7 @@ object WidgetRefresh {
         }.also{settings(app).registerOnSharedPreferenceChangeListener(it)}
         scope.launch {
             db.invalidationTracker.createFlow("transactions","accounts","asset_holdings","categories","monthly_plans",
-                "monthly_category_limits","planned_bills","savings_goals","worth_snapshots","transaction_splits","monthly_group_limits",
+                "monthly_category_limits","planned_bills","savings_goals","worth_snapshots","transaction_splits","monthly_group_limits","budget_group_definitions",
                 "income_schedules","pay_allocations","monthly_reserves","mortgage_configs","registered_plans","performance_baselines","allocation_targets","wealth_scenarios")
                 .debounce(500).collect{refresh(app)}
         }
@@ -103,7 +103,7 @@ object WidgetRefresh {
                 val dao=db.transactions();val planning=db.planning();val advanced=db.advanced()
                 WidgetDashboard.Snapshot(dao.allTransactions(),dao.allAccounts(),dao.allHoldings(),dao.allCategories(),
                     PlanningData(plans=planning.allPlans(),limits=planning.allLimits(),bills=planning.allBills(),goals=planning.allGoals(),
-                        worth=planning.allWorth(),splits=planning.allSplits(),groupLimits=planning.allGroupLimits()),
+                        worth=planning.allWorth(),splits=planning.allSplits(),groupLimits=planning.allGroupLimits(),groupDefinitions=planning.allGroupDefinitions()),
                     rate("usd_to_cad_rate"),rate("inr_to_cad_rate"),prefs.getLong("monthly_budget_minor",250000L),
                     advanced=AdvancedData(incomeSchedule=advanced.allIncomeSchedule(),payAllocation=advanced.allPayAllocation(),monthlyReserve=advanced.allMonthlyReserve(),
                         mortgageConfig=advanced.allMortgageConfig(),registeredPlan=advanced.allRegisteredPlan(),performanceBaseline=advanced.allPerformanceBaseline(),

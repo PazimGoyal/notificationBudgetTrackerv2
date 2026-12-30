@@ -182,11 +182,15 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
     var editing by remember { mutableStateOf<BudgetGroup?>(null) }
     var assigning by remember { mutableStateOf(false) }
     var managingGroup by remember { mutableStateOf<BudgetGroup?>(null) }
+    var editingGroups by remember { mutableStateOf(false) }
+    val definitions=data.planning.groupDefinitions
+    val catalog=BudgetGroups.catalog(definitions)
     val active = if (scope == BudgetScope.HOUSEHOLD) household else card
     val master = if (scope == BudgetScope.HOUSEHOLD) householdLimit else cardLimit
-    val groups = BudgetGroups.calculate(active,data.categories,data.planning.groupLimits,month.toString(),scope)
+    val groups = BudgetGroups.calculate(active,data.categories,data.planning.groupLimits,month.toString(),scope,definitions,data.planning.limits)
     val allocated = groups.mapNotNull { it.limit }.sum()
     FinanceCard((onlyGroup?.label?:"Budget groups")+" · $month") {
+        if(onlyGroup==null)OutlinedButton(onClick={editingGroups=true},modifier=Modifier.fillMaxWidth()){Text("Edit category groups · add or rename")}
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             BudgetScope.entries.forEach { option ->
                 FilterChip(selected=scope==option,onClick={scope=option;expanded=null},label={Text(option.label)})
@@ -195,12 +199,15 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
         if(onlyGroup==null){
             Detail("Net spending",planningCad(active.expenses))
             Detail("Group limits allocated",planningCad(allocated))
-            if (master > 0L) Detail("Master limit not allocated",planningCad(master-allocated),allocated>master)
+            if(scope==BudgetScope.HOUSEHOLD)Detail("Category budgets total",planningCad(groups.sumOf{it.categoryAllocated}))
+            if (master > 0L) Detail(if(allocated>master)"Master budget overallocated" else "Master budget unallocated",
+                planningCad(kotlin.math.abs(master-allocated)),allocated>master)
         }
         if (active.unconverted>0) Text("Some foreign-currency transactions are excluded until rates are set.",color=amber,fontSize=11.sp)
-        Text("Group limits and detailed category limits are separate views of the same spending, not additional expenses.",color=muted,fontSize=11.sp)
+        Text(if(scope==BudgetScope.HOUSEHOLD)"Household group budgets total their category limits unless you set an independent cap. Group and category totals are not added together."
+            else "Credit-card limits are independent. You may choose to use the household category allocation as a reference cap.",color=muted,fontSize=11.sp)
         TextButton(onClick={assigning=true}) { Text("Manage category groups") }
-        groups.filter{onlyGroup==null||it.group==onlyGroup}.forEach { group ->
+        groups.filter{onlyGroup==null||it.group.name==onlyGroup.name}.forEach { group ->
             val isExpanded=expanded==group.group
             val remaining=group.remaining
             Surface(color=UiPalette.raised,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
@@ -208,7 +215,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         Column(Modifier.weight(1f)){
                             Text(group.group.label,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
-                            Text("${group.children.size} categories",color=muted,fontSize=11.sp)
+                            Text("${group.children.size} categories · "+group.limitMode.label,color=muted,fontSize=10.sp)
                         }
                         Column(horizontalAlignment=Alignment.End){
                             Text(planningCad(group.spent),fontFamily=FontFamily.Monospace,fontWeight=FontWeight.SemiBold,fontSize=14.sp)
@@ -221,6 +228,12 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
                         color=if(remaining!=null&&remaining<0)amber else MaterialTheme.colorScheme.primary)
                     if(remaining!=null)Text(if(remaining<0)planningCad(-remaining)+" over budget" else planningCad(remaining)+" remaining",
                         color=if(remaining<0)amber else muted,fontSize=11.sp)
+                    if(scope==BudgetScope.HOUSEHOLD||group.limitMode==GroupLimitMode.AUTO){
+                        Detail("Category allocations",planningCad(group.categoryAllocated))
+                        val difference=group.allocationDifference
+                        if(difference!=null&&difference!=0L)Detail(if(difference<0)"Category budgets overallocated" else "Unallocated budget",
+                            planningCad(kotlin.math.abs(difference)),difference<0)
+                    }
                     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                         TextButton(onClick={expanded=if(isExpanded)null else group.group},contentPadding=PaddingValues(horizontal=5.dp,vertical=2.dp)){
                             Text(if(isExpanded)"Hide details" else "View details")
@@ -233,7 +246,10 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
                         HorizontalDivider(color=UiPalette.outline.copy(alpha=.08f))
                         TextButton(onClick={managingGroup=group.group}){Text("Add / manage categories")}
                         if(group.children.isEmpty())Text("No categories assigned.",color=muted,fontSize=11.sp)
-                        group.children.toList().sortedByDescending{it.second}.forEach{(name,spent)->Detail(name,planningCad(spent))}
+                        group.children.toList().sortedByDescending{it.second}.forEach{(name,spent)->
+                            val limit=group.categoryLimits[name]
+                            Detail(name,planningCad(spent)+(if(limit!=null)" / "+planningCad(limit) else ""),limit!=null&&spent>limit)
+                        }
                     }
                 }
             }
@@ -241,21 +257,46 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
 
     }
     editing?.let { group ->
-        val current = groups.first { it.group==group }.limit
-        var amount by remember(group,scope,month) { mutableStateOf(current?.let(::minorText).orEmpty()) }
+        val calculated=groups.firstOrNull{it.group.name==group.name}
+        val current=calculated?.limit
+        val explicit=data.planning.groupLimits.firstOrNull{it.month==month.toString()&&it.scope==scope.name&&it.groupId==group.name}
+        var mode by remember(group,scope,month){mutableStateOf(calculated?.limitMode?:BudgetGroups.defaultMode(scope))}
+        var amount by remember(group,scope,month){mutableStateOf((explicit?.takeIf{it.mode=="MANUAL"}?.amount?:current)?.let(::minorText).orEmpty())}
         val parsed=Money.parse(amount)
+        val categoryAllocated=calculated?.categoryAllocated?:0L
         FinanceDialog(group.label+" · "+scope.label,{editing=null},{
-            vm.savePlanning { vm.planningDao.saveGroupLimit(MonthlyGroupLimit(month.toString(),group.name,scope.name,parsed!!)) }; editing=null
-        },parsed!=null&&parsed>=0) {
-            Text("Limit for $month (CAD)",color=muted)
-            Field("Monthly limit",amount){amount=it}
-            Text("Zero is a spending freeze. Clear the limit to leave it unbudgeted.",color=muted,fontSize=11.sp)
-            if(current!=null)TextButton(onClick={
-                vm.savePlanning { vm.planningDao.deleteGroupLimit(month.toString(),group.name,scope.name) };editing=null
-            }){Text("Clear limit")}
+            vm.savePlanning{
+                require(BudgetGroups.validAssignment(group.name,vm.planningDao.allGroupDefinitions())){"Group no longer exists."}
+                vm.planningDao.saveGroupLimit(MonthlyGroupLimit(month.toString(),group.name,scope.name,
+                    if(mode==GroupLimitMode.MANUAL)requireNotNull(parsed) else 0L,mode.name))
+            };editing=null
+        },mode!=GroupLimitMode.MANUAL||parsed!=null&&parsed>=0){
+            Text("Budget limit for $month (CAD)",color=muted)
+            Choice("Limit mode",mode.name,GroupLimitMode.entries.map{it.name to it.label}){mode=GroupLimitMode.valueOf(it)}
+            Detail(if(scope==BudgetScope.CARD)"Household category allocations" else "Category allocations",planningCad(categoryAllocated))
+            when(mode){
+                GroupLimitMode.AUTO->{
+                    Text(if(calculated?.categoryLimits?.isEmpty()!=false)"No category limits set yet. This group will follow them when added."
+                        else "Effective group limit: "+planningCad(categoryAllocated),color=UiPalette.accent,fontSize=12.sp)
+                    if(scope==BudgetScope.CARD)Text("This uses the household category budgets as a card-only cap; it does not create new spending allocations.",color=muted,fontSize=11.sp)
+                }
+                GroupLimitMode.MANUAL->{
+                    Field("Independent group limit",amount){amount=it}
+                    if(parsed!=null&&scope==BudgetScope.HOUSEHOLD){
+                        val delta=parsed-categoryAllocated
+                        Detail(if(delta<0)"Overallocated" else "Unallocated",planningCad(kotlin.math.abs(delta)),delta<0)
+                    }
+                    Text("Zero is a spending freeze.",color=muted,fontSize=11.sp)
+                }
+                GroupLimitMode.NONE->Text("No group-level cap. Category limits still apply.",color=muted,fontSize=11.sp)
+            }
+            if(explicit!=null)TextButton(onClick={
+                vm.savePlanning{vm.planningDao.deleteGroupLimit(month.toString(),group.name,scope.name)};editing=null
+            }){Text(if(scope==BudgetScope.HOUSEHOLD)"Restore automatic default" else "Restore no-limit default")}
         }
     }
-    managingGroup?.let { group -> GroupCategoryEditor(vm,data.categories,group) { managingGroup=null } }
+    managingGroup?.let { group -> GroupCategoryEditor(vm,data.categories,group,definitions) { managingGroup=null } }
+    if(editingGroups)EditBudgetGroupsDialog(vm,data){editingGroups=false}
     if (assigning) {
         val editable = data.categories.filter { BudgetGroups.expenseCategory(it.name) }
         val assignments = remember(editable) { mutableStateMapOf<String,String>().apply { editable.forEach { put(it.name,it.budgetGroup) } } }
@@ -263,7 +304,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
             vm.savePlanning {
                 editable.forEach { category ->
                     val id=assignments[category.name].orEmpty()
-                    require(BudgetGroups.validAssignment(id)) { "Unknown budget group." }
+                    require(BudgetGroups.validAssignment(id,vm.planningDao.allGroupDefinitions())) { "Unknown budget group." }
                     if (id!=category.budgetGroup) vm.dao.updateCategoryGroup(category.name,id)
                 }
             };assigning=false
@@ -271,7 +312,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
             Text("Reassign categories without changing transactions or their detailed labels. Assignments apply to all months.",color=muted,fontSize=12.sp)
             editable.forEach { category ->
                 Choice(category.name,assignments[category.name].orEmpty(),
-                    listOf("" to ("Automatic: "+BudgetGroups.automatic(category.name).label))+BudgetGroup.entries.map { it.name to it.label }) { assignments[category.name]=it }
+                    listOf("" to ("Automatic: "+catalog.first{it.name==BudgetGroups.automatic(category.name).name}.label))+catalog.map { it.name to it.label }) { assignments[category.name]=it }
             }
         }
     }
@@ -279,9 +320,10 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
 
 /** One category has one effective group. Reassignment never edits transaction amounts or labels. */
 @Composable
-private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>, group: BudgetGroup, close: ()->Unit) {
+private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>, group: BudgetGroup, definitions:List<BudgetGroupDefinition>, close: ()->Unit) {
+    val catalog=BudgetGroups.catalog(definitions)
     val eligible=categories.filter { BudgetGroups.expenseCategory(it.name) }.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }
-    val members=eligible.filter { BudgetGroups.groupOf(it.name,categories)==group }
+    val members=eligible.filter { BudgetGroups.groupOf(it.name,categories,definitions).name==group.name }
     val others=eligible.filterNot { it in members }
     var search by remember(group) { mutableStateOf("") }
     var newName by remember(group) { mutableStateOf("") }
@@ -299,7 +341,7 @@ private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>,
             }
             moves.forEach { (name,id) ->
                 val actual=requireNotNull(vm.dao.findCategory(name)) { "Category changed. Reopen the editor." }
-                require(BudgetGroups.expenseCategory(actual.name)&&BudgetGroups.validAssignment(id))
+                require(BudgetGroups.expenseCategory(actual.name)&&BudgetGroups.validAssignment(id,vm.planningDao.allGroupDefinitions()))
                 vm.dao.updateCategoryGroup(actual.name,id)
             }
             if(cleaned.isNotEmpty()) {
@@ -322,7 +364,7 @@ private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>,
                 Checkbox(checked=selected[cat.name]==true,onCheckedChange={selected[cat.name]=it})
                 Column(Modifier.weight(1f)) {
                     Text(cat.name,fontSize=13.sp)
-                    Text("Currently in "+BudgetGroups.groupOf(cat.name,categories).label,color=muted,fontSize=11.sp)
+                    Text("Currently in "+BudgetGroups.groupOf(cat.name,categories,definitions).label,color=muted,fontSize=11.sp)
                 }
             }
         }
@@ -331,7 +373,7 @@ private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>,
         if(members.isEmpty())Text("No categories assigned yet.",color=muted,fontSize=11.sp)
         members.filter { it.name.contains(search.trim(),true) }.forEach { cat ->
             Choice(cat.name,moves[cat.name]?:cat.budgetGroup,
-                listOf("" to ("Automatic: "+BudgetGroups.automatic(cat.name).label))+BudgetGroup.entries.map { it.name to it.label }) {
+                listOf("" to ("Automatic: "+catalog.first{it.name==BudgetGroups.automatic(cat.name).name}.label))+catalog.map { it.name to it.label }) {
                 if(it==cat.budgetGroup)moves.remove(cat.name) else moves[cat.name]=it
             }
         }
@@ -557,6 +599,8 @@ internal fun TransactionDetailsDialog(vm:BudgetViewModel,tx:Transaction,data:Bud
         };close()
     },splitOk&&(tx.kind!="REFUND"||refund.isBlank()||refundCandidates.any{it.id.toString()==refund})) {
         Text(tx.merchant,fontWeight=FontWeight.SemiBold);Detail("Original amount",moneyForCurrency(tx.amountMinor,tx.currency))
+        Detail("Account",tx.sourceAccount)
+        MergedSourcesSection(vm,tx,data)
         if (eligible) {
             Text("Expense classification",fontWeight=FontWeight.SemiBold)
             listOf("Essential","Discretionary","Unexpected","Recurring").forEach { classification ->
