@@ -1,7 +1,13 @@
 package ca.personalbudget.local
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Edit
+import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,26 +30,34 @@ import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
-private val mint=Color(0xFF5EEAD4)
-private val muted=Color(0xFF92979D)
-private val rose=Color(0xFFFB7185)
+private val mint get() = UiPalette.accent
+private val muted get() = UiPalette.muted
+private val rose get() = UiPalette.danger
 private fun cad(value:Long)=moneyForCurrency(value,"CAD")
 private fun delta(value:Long)=(if(value>0)"+" else "")+cad(value)
 private fun pct(value:Double)="%.1f%%".format(Locale.CANADA,value)
 
 @Composable
-internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:List<Category>,compact:Boolean,onDismiss:()->Unit,onSave:(List<String>,Boolean)->Unit){
+internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:List<Category>,accounts:List<FinancialAccount>,
+    prefs:SharedPreferences,compact:Boolean,onDismiss:()->Unit,onSave:(List<String>,Boolean)->Unit){
     val options=remember(screen,categories){ScreenLayouts.options(screen,categories)}
     val required=ScreenLayouts.required(screen)
     var selected by remember(screen){mutableStateOf(ScreenLayouts.normalize(screen,current,categories))}
     var search by remember(screen){mutableStateOf("")}
     var adding by remember(screen){mutableStateOf(false)}
     var compactSelection by remember(screen){mutableStateOf(compact)}
-    val byId=options.associateBy{it.id}
+    val presetKey=DashboardWidgets.presetKey(screen)
+    var presets by remember(screen){mutableStateOf(DashboardWidgets.decodePresets(screen,presetKey?.let{prefs.getString(it,null)}))}
+    var presetName by remember(screen){mutableStateOf("")}
+    var presetDialog by remember(screen){mutableStateOf(false)}
+    var widgetEditor by remember(screen){mutableStateOf(false)}
+    var editWidgetId by remember(screen){mutableStateOf<String?>(null)}
+    val customOptions=selected.mapNotNull{id->DashboardWidgets.decode(id)?.let{w->HomeDashboard.Option(id,w.label(accounts),w.size.label+" · "+w.style.label)}}
+    val byId=(options+customOptions).associateBy{it.id}
     val visible=selected.filter{it in byId}
     AlertDialog(onDismissRequest=onDismiss,title={Text("Customize "+ScreenLayouts.label(screen))},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            Text("${visible.size} of ${options.size} cards selected",color=muted,fontSize=12.sp)
+            Text("${visible.size} cards selected",color=muted,fontSize=12.sp)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 FilterChip(selected=!adding,onClick={adding=false},label={Text("My cards (${visible.size})")},modifier=Modifier.weight(1f))
                 FilterChip(selected=adding,onClick={adding=true},label={Text("Add cards")},modifier=Modifier.weight(1f))
@@ -56,12 +70,16 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
                     }
                     Switch(checked=compactSelection,onCheckedChange={compactSelection=it})
                 }
-                if(compactSelection)Text("${visible.count{ScreenLayouts.compactMetric(screen,it)!=null}} selected number cards · ${ScreenLayouts.rows(screen,visible,true).count{it.size==2}} paired rows",color=muted,fontSize=11.sp)
+                if(compactSelection)Text("${visible.count{ScreenLayouts.smallCard(screen,it,compactSelection)}} small cards · ${ScreenLayouts.rows(screen,visible,compactSelection).count{it.size==2}} paired rows",color=muted,fontSize=11.sp)
+            }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                if(ScreenLayouts.supportsCompact(screen))OutlinedButton(onClick={editWidgetId=null;widgetEditor=true},modifier=Modifier.weight(1f)){Text("+ Custom widget")}
+                OutlinedButton(onClick={presetDialog=true},modifier=Modifier.weight(1f)){Text("Presets")}
             }
             if(adding)OutlinedTextField(search,{search=it},label={Text("Search available cards")},singleLine=true,modifier=Modifier.fillMaxWidth())
-            LazyColumn(Modifier.heightIn(max=390.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+            LazyColumn(Modifier.heightIn(max=270.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                 if(!adding){
-                    item{Text("Arrange with ↑ and ↓; uncheck to remove.",color=muted,fontSize=12.sp)}
+                    item{Text("Hold and drag the handle, or use ↑ / ↓. Uncheck to remove.",color=muted,fontSize=12.sp)}
                     if(visible.isEmpty())item{Text("No cards selected. Open Add cards to get started.",color=muted,fontSize=12.sp)}
                     items(visible,key={"selected-"+it}){id->
                         val option=byId.getValue(id)
@@ -71,14 +89,24 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
                                 Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
                                 Text(option.subtitle+(if(id in required)" · Always available" else "")+(if(ScreenLayouts.compactMetric(screen,id)!=null)" · Compact eligible" else ""),color=muted,fontSize=11.sp)
                             }
-                            IconButton(onClick={selected=HomeDashboard.move(visible,id,-1)},enabled=visible.indexOf(id)>0,modifier=Modifier.size(40.dp)){
+                            if(DashboardWidgets.decode(id)!=null)IconButton(onClick={editWidgetId=id;widgetEditor=true},modifier=Modifier.size(36.dp)){Icon(Icons.Filled.Edit,"Edit widget",tint=mint)}
+                            Box(Modifier.size(32.dp).pointerInput(id){
+                                var distance=0f
+                                detectDragGesturesAfterLongPress(onDragStart={distance=0f},onDragCancel={distance=0f},onDragEnd={distance=0f}){change,drag->
+                                    change.consume();distance+=drag.y
+                                    val threshold=42.dp.toPx()
+                                    if(distance>threshold){selected=HomeDashboard.move(selected,id,1);distance=0f}
+                                    else if(distance< -threshold){selected=HomeDashboard.move(selected,id,-1);distance=0f}
+                                }
+                            },contentAlignment=Alignment.Center){Icon(Icons.Filled.DragHandle,"Drag to reorder",tint=muted)}
+                            IconButton(onClick={selected=HomeDashboard.move(visible,id,-1)},enabled=visible.indexOf(id)>0,modifier=Modifier.size(32.dp)){
                                 Icon(Icons.Filled.KeyboardArrowUp,"Move ${option.title} up",tint=if(visible.indexOf(id)>0)mint else muted)
                             }
-                            IconButton(onClick={selected=HomeDashboard.move(visible,id,1)},enabled=visible.indexOf(id)<visible.lastIndex,modifier=Modifier.size(40.dp)){
+                            IconButton(onClick={selected=HomeDashboard.move(visible,id,1)},enabled=visible.indexOf(id)<visible.lastIndex,modifier=Modifier.size(32.dp)){
                                 Icon(Icons.Filled.KeyboardArrowDown,"Move ${option.title} down",tint=if(visible.indexOf(id)<visible.lastIndex)mint else muted)
                             }
                         }
-                        HorizontalDivider(color=Color.White.copy(alpha=.07f))
+                        HorizontalDivider(color=UiPalette.outline.copy(alpha=.07f))
                     }
                 } else {
                     val available=options.filter{it.id !in selected&&(search.isBlank()||it.title.contains(search,true)||it.subtitle.contains(search,true))}
@@ -91,7 +119,7 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
                                 Text(option.subtitle+(if(ScreenLayouts.compactMetric(screen,option.id)!=null)" · Compact eligible" else ""),color=muted,fontSize=11.sp)
                             }
                         }
-                        HorizontalDivider(color=Color.White.copy(alpha=.07f))
+                        HorizontalDivider(color=UiPalette.outline.copy(alpha=.07f))
                     }
                 }
             }
@@ -101,6 +129,29 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
             }
         }
     },confirmButton={TextButton(onClick={onSave(ScreenLayouts.normalize(screen,selected,categories),compactSelection)}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+    if(widgetEditor)CustomWidgetEditor(editWidgetId?.let(DashboardWidgets::decode),accounts,categories,{widgetEditor=false}){spec->
+        val encoded=DashboardWidgets.encode(spec)
+        selected=if(editWidgetId==null)selected+encoded else selected.map{if(it==editWidgetId)encoded else it}
+        widgetEditor=false;adding=false
+    }
+    if(presetDialog)AlertDialog(onDismissRequest={presetDialog=false},title={Text("Layout presets")},text={
+        Column(Modifier.heightIn(max=400.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Field("Preset name",presetName){presetName=it.take(60)}
+            OutlinedButton(enabled=presetName.trim().isNotBlank()&&presetKey!=null,onClick={
+                val name=presetName.trim()
+                presets=(presets.filterNot{it.name.equals(name,true)}+DashboardWidgets.Preset(name,selected,compactSelection)).takeLast(10)
+                prefs.edit().putString(requireNotNull(presetKey),DashboardWidgets.encodePresets(presets)).apply();presetName=""
+            }){Text("Save current layout")}
+            presets.forEach{p->
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(p.name,Modifier.weight(1f))
+                    TextButton(onClick={selected=ScreenLayouts.normalize(screen,p.ids,categories);compactSelection=p.compact;presetDialog=false;adding=false}){Text("Load")}
+                    TextButton(onClick={presets=presets.filterNot{it.name==p.name};presetKey?.let{prefs.edit().putString(it,DashboardWidgets.encodePresets(presets)).apply()}}){Text("Delete")}
+                }
+            }
+            Text("Load a preset, then Save layout to apply it.",color=muted,fontSize=11.sp)
+        }
+    },confirmButton={TextButton(onClick={presetDialog=false}){Text("Done")}})
 }
 
 /** Per-dashboard immutable metrics; account and month selection are resolved once by the parent. */
@@ -113,12 +164,12 @@ internal data class HomeCardData(
 )
 
 @Composable
-private fun MetricValue(value:String,subtitle:String?=null,color:Color=Color(0xFFF2F4F3)){
+private fun MetricValue(value:String,subtitle:String?=null,color:Color=UiPalette.text){
     Text(value,fontSize=27.sp,fontFamily=FontFamily.Monospace,color=color,fontWeight=FontWeight.Medium)
     if(subtitle!=null)Text(subtitle,color=muted,fontSize=11.sp)
 }
 @Composable
-private fun AmountRow(label:String,value:String,color:Color=Color(0xFFF2F4F3)){
+private fun AmountRow(label:String,value:String,color:Color=UiPalette.text){
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
         Text(label,Modifier.weight(1f),fontSize=13.sp,color=muted)
         Text(value,fontFamily=FontFamily.Monospace,fontSize=13.sp,color=color)
@@ -129,21 +180,21 @@ private fun BarRows(values:List<Pair<String,Long>>,empty:String="No posted data 
     if(values.isEmpty()){Text(empty,color=muted,fontSize=12.sp);return}
     val max=values.maxOf{ kotlin.math.abs(it.second.toDouble()) }.coerceAtLeast(1.0)
     values.forEach{(label,amount)->
-        AmountRow(label,cad(amount),if(amount<0)mint else Color(0xFFF2F4F3))
-        LinearProgressIndicator(progress={(kotlin.math.abs(amount.toDouble())/max).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp),color=if(amount<0)Color(0xFFB4BDB9)else mint,trackColor=Color(0xFF30363B))
+        AmountRow(label,cad(amount),if(amount<0)mint else UiPalette.text)
+        LinearProgressIndicator(progress={(kotlin.math.abs(amount.toDouble())/max).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp),color=if(amount<0)UiPalette.secondary else mint,trackColor=UiPalette.track)
     }
 }
 @Composable
-private fun RateNotice(missing:Int){if(missing>0)Text("$missing foreign-currency entries excluded from CAD totals.",color=Color(0xFFFFD18A),fontSize=11.sp)}
+private fun RateNotice(missing:Int){if(missing>0)Text("$missing foreign-currency entries excluded from CAD totals.",color=UiPalette.warning,fontSize=11.sp)}
 
-private data class CompactValue(val amount:String,val detail:String,val tone:Color=Color(0xFFF2F4F3),val warning:String?=null)
+private data class CompactValue(val amount:String,val detail:String,val tone:Color=UiPalette.text,val warning:String?=null)
 
 private fun compactValue(id:String,c:HomeCardData):CompactValue{
     val month=c.month.toString()
     val missing=c.summary.unconverted.takeIf{it>0}?.let{"$it unconverted"}
     val portfolioWarning=if(c.portfolio.missingRates)"Missing FX rate" else null
     val plan=c.data.planning.plans.firstOrNull{it.month==month}
-    fun valued(value:Long,description:String,color:Color=Color(0xFFF2F4F3),warning:String?=missing)=
+    fun valued(value:Long,description:String,color:Color=UiPalette.text,warning:String?=missing)=
         CompactValue(cad(value),description,color,warning)
     return when(id){
         "net_worth"->valued(c.portfolio.assets-c.portfolio.liabilities,"Current · CAD",mint,portfolioWarning)
@@ -202,21 +253,24 @@ private fun compactValue(id:String,c:HomeCardData):CompactValue{
 
 @Composable
 internal fun CompactMetricPair(screen:String,ids:List<String>,c:HomeCardData,householdLabel:Boolean=false,onOpen:(String)->Unit){
-    val metrics=ids.mapNotNull{ScreenLayouts.compactMetric(screen,it)}
-    @Composable fun Tile(id:String,modifier:Modifier){
+    val metrics=ids.filter{DashboardWidgets.decode(it)!=null||ScreenLayouts.compactMetric(screen,it)!=null}
+    @Composable fun Tile(raw:String,modifier:Modifier){
+        val spec=DashboardWidgets.decode(raw)
+        if(spec!=null){CustomWidgetTile(spec,c,modifier){onOpen(raw)};return}
+        val id=ScreenLayouts.compactMetric(screen,raw)?:return
         val value=compactValue(id,c)
         val title=HomeDashboard.options.first{it.id==id}.title
-        Surface(onClick={onOpen(id)},modifier=modifier,shape=RoundedCornerShape(16.dp),color=Color(0xFF14161A),
-            border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.08f))){
+        Surface(onClick={onOpen(id)},modifier=modifier,shape=RoundedCornerShape(16.dp),color=UiPalette.panel,
+            border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.08f))){
             BoxWithConstraints(Modifier.padding(10.dp)){
                 val scale=LocalDensity.current.fontScale
                 // Size the monetary text to the actual content width, not the device's display width.
                 val amountSize=((maxWidth.value-2f)/((value.amount.length.coerceAtLeast(1))*0.64f*scale)).coerceIn(12f,21f)
                 Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    Text(title,color=Color(0xFFADB5B1),fontSize=12.sp,fontWeight=FontWeight.Medium)
+                    Text(title,color=UiPalette.secondary,fontSize=12.sp,fontWeight=FontWeight.Medium)
                     Text(value.amount,color=value.tone,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.SemiBold,fontSize=amountSize.sp)
                     Text((if(householdLabel)"Household · " else "")+value.detail,color=muted,fontSize=10.sp)
-                    value.warning?.let{Text(it,color=Color(0xFFFFD18A),fontSize=10.sp)}
+                    value.warning?.let{Text(it,color=UiPalette.warning,fontSize=10.sp)}
                 }
             }
         }
@@ -341,7 +395,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                 val list=c.portfolio.accounts.filter{!it.account.archived&&(id!="card_balances"||it.account.type=="CREDIT_CARD")}
                 if(list.isEmpty())Text("No matching accounts yet.",color=muted,fontSize=12.sp)
                 list.forEach{v->Column(Modifier.fillMaxWidth().clickable{onAccount(v.account)}.padding(vertical=3.dp)){
-                    AmountRow(v.account.name,moneyForCurrency(v.value,v.currency),if(v.account.isLiability)rose else Color(0xFFF2F4F3))
+                    AmountRow(v.account.name,moneyForCurrency(v.value,v.currency),if(v.account.isLiability)rose else UiPalette.text)
                     if(v.partial)Text("Partial · missing FX rate",color=muted,fontSize=10.sp)
                 }}
             }
@@ -393,7 +447,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                 if(limits.isEmpty())Text("No category limits set.",color=muted,fontSize=12.sp)
                 limits.take(8).forEach{(name,limit)->
                     val actual=c.summary.categories[name]?:0L
-                    AmountRow(name,cad(actual)+" / "+cad(limit),if(actual>limit)rose else Color(0xFFF2F4F3))
+                    AmountRow(name,cad(actual)+" / "+cad(limit),if(actual>limit)rose else UiPalette.text)
                     LinearProgressIndicator(progress={(actual.toDouble()/limit).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp),color=if(actual>limit)rose else mint)
                 }
                 if(showBudgetLink)TextButton(onClick=onBudget){Text("Open budget")}
@@ -408,7 +462,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                 groups.forEach{group->
                     val limit=group.limit
                     AmountRow(group.group.label,if(limit==null)cad(group.spent) else cad(group.spent)+" / "+cad(limit),
-                        if(limit!=null&&group.spent>limit)rose else Color(0xFFF2F4F3))
+                        if(limit!=null&&group.spent>limit)rose else UiPalette.text)
                     if(limit!=null&&limit>0)LinearProgressIndicator(progress={(group.spent.toDouble()/limit).toFloat().coerceIn(0f,1f)},
                         modifier=Modifier.fillMaxWidth().height(4.dp),color=if(group.spent>limit)rose else mint)
                 }

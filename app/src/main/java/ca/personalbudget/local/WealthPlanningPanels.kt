@@ -14,7 +14,7 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.util.Locale
 
-private val amber=Color(0xFFFFD18A)
+private val amber get() = UiPalette.warning
 private fun pct(bps:Int)="%.2f%%".format(Locale.CANADA,bps/100.0)
 private fun bps(text:String):Int?=Money.parse(text)?.takeIf{it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()}?.toInt()
 

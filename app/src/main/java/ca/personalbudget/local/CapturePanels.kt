@@ -29,7 +29,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private val warning=Color(0xFFFFD18A)
+private val warning get() = UiPalette.warning
 private fun sourceLabel(id:String)=if(id=="GMAIL")"Gmail" else CaptureSources.options.firstOrNull{it.second==id}?.first?:id
 private fun eventTime(at:Long)=if(at<=0)"Unknown time" else Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d · h:mm a"))
 

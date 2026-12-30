@@ -27,10 +27,10 @@ import androidx.compose.ui.unit.sp
 import ca.personalbudget.local.data.*
 import java.util.Locale
 
-private val mint=Color(0xFF5EEAD4)
-private val muted=Color(0xFF92979D)
-private val rose=Color(0xFFFB7185)
-private val surface=Color(0xFF14161A)
+private val mint get() = UiPalette.accent
+private val muted get() = UiPalette.muted
+private val rose get() = UiPalette.danger
+private val surface get() = UiPalette.panel
 private fun cad(value:Long)=moneyForCurrency(value,"CAD")
 internal fun accountTypeLabel(account:FinancialAccount):String=when(account.type){
     "CHEQUING"->"Everyday"
@@ -54,7 +54,7 @@ internal enum class PortfolioAction { DETAILS, CHECK, EDIT, DELETE, INVESTMENT, 
 internal fun PortfolioOverviewPanel(overview:PortfolioPresentation.Overview,onAdd:()->Unit,
     onOpen:(FinancialAccount)->Unit,onAction:(FinancialAccount,PortfolioAction)->Unit,showOverview:Boolean=true,showAccounts:Boolean=true,showHeader:Boolean=true) {
     var archived by remember { mutableStateOf(false) }
-    val colors=listOf(mint,Color(0xFFB4BDB9),Color(0xFF66716E),Color(0xFFD7B987))
+    val colors=listOf(mint,UiPalette.secondary,Color(0xFF66716E),Color(0xFFD7B987))
     val visible=overview.accounts.filterNot { it.account.archived }
     val archivedAccounts=overview.accounts.filter { it.account.archived }
     Column(verticalArrangement=Arrangement.spacedBy(14.dp)){
@@ -62,7 +62,7 @@ internal fun PortfolioOverviewPanel(overview:PortfolioPresentation.Overview,onAd
             Text("Portfolio",fontSize=28.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
             TextButton(onClick=onAdd){Text("+ Account")}
         }
-        if(showOverview)Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=surface,border=BorderStroke(1.dp,Color.White.copy(alpha=.07f))){
+        if(showOverview)Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=surface,border=BorderStroke(1.dp,UiPalette.outline.copy(alpha=.07f))){
             Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(11.dp)){
                 Text("Net worth · CAD",color=muted,fontSize=11.sp)
                 Text(cad(overview.assets-overview.liabilities),fontFamily=FontFamily.Monospace,fontWeight=FontWeight.Medium,fontSize=29.sp)
@@ -96,7 +96,7 @@ internal fun PortfolioOverviewPanel(overview:PortfolioPresentation.Overview,onAd
                         if(entries.size==1)Spacer(Modifier.weight(1f))
                     }
                 }
-                if(overview.missingRates)Text("CAD totals exclude amounts without an exchange rate.",color=Color(0xFFFFD18A),fontSize=11.sp)
+                if(overview.missingRates)Text("CAD totals exclude amounts without an exchange rate.",color=UiPalette.warning,fontSize=11.sp)
             }
         }
         if(showAccounts){
@@ -151,7 +151,7 @@ private fun CompactAccountCard(value:PortfolioPresentation.AccountValue,overview
         else -> ""
     }
     Surface(modifier.clickable(onClick=onOpen),shape=RoundedCornerShape(17.dp),color=surface,
-        border=BorderStroke(1.dp,Color.White.copy(alpha=.08f))){
+        border=BorderStroke(1.dp,UiPalette.outline.copy(alpha=.08f))){
         Column(Modifier.padding(12.dp).heightIn(min=144.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Surface(shape=RoundedCornerShape(50),color=accent.copy(alpha=.06f),border=BorderStroke(1.dp,accent.copy(alpha=.19f))){
@@ -181,7 +181,7 @@ private fun CompactAccountCard(value:PortfolioPresentation.AccountValue,overview
             Text(account.name,fontSize=14.sp,fontWeight=FontWeight.SemiBold,minLines=2,maxLines=2,overflow=TextOverflow.Ellipsis)
             Text(accountTypeLabel(account)+(if(value.partial&&value.holdingCount>0)" · Partial" else ""),fontSize=11.sp,color=muted,maxLines=1,overflow=TextOverflow.Ellipsis)
             Text(moneyForCurrency(value.value,value.currency),fontSize=18.sp,fontFamily=FontFamily.Monospace,
-                fontWeight=FontWeight.Medium,color=if(account.isLiability)rose else Color(0xFFF2F4F3))
+                fontWeight=FontWeight.Medium,color=if(account.isLiability)rose else UiPalette.text)
             Box(Modifier.fillMaxWidth().heightIn(min=32.dp)){
             if(value.trend.size>=2){
                 Column(verticalArrangement=Arrangement.spacedBy(2.dp)){
@@ -237,10 +237,10 @@ internal fun AccountSpendingPanel(rows:List<SpendingByAccount.Row>,month:String,
                         Text(row.name,fontSize=13.sp,fontWeight=FontWeight.Medium)
                         Text((row.account?.let(::accountTypeLabel)?:"Needs account assignment")+if(missing>0)" · $missing unconverted" else "",fontSize=10.sp,color=muted)
                     }
-                    Text(cad(number),fontFamily=FontFamily.Monospace,fontSize=13.sp,color=if(number<0)mint else Color(0xFFF2F4F3))
+                    Text(cad(number),fontFamily=FontFamily.Monospace,fontSize=13.sp,color=if(number<0)mint else UiPalette.text)
                     Text("›",color=muted)
                 }
-                if(number>0)LinearProgressIndicator(progress={(number.toDouble()/max).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(3.dp),color=mint,trackColor=Color(0xFF30363B))
+                if(number>0)LinearProgressIndicator(progress={(number.toDouble()/max).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(3.dp),color=mint,trackColor=UiPalette.track)
             }
         }
         if(!outflow&&rows.isNotEmpty()){
@@ -253,7 +253,7 @@ internal fun AccountSpendingPanel(rows:List<SpendingByAccount.Row>,month:String,
         AlertDialog(onDismissRequest={detail=null},title={Text(row.name+" · "+month)},text={
             Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
                 Text((if(outflow)"Money out: " else "Net expenses: ")+cad(if(outflow)row.outflow else row.expenses),fontWeight=FontWeight.SemiBold)
-                if((if(outflow)row.outflowMissing else row.expenseMissing)>0)Text("Some transactions are missing CAD exchange rates.",color=Color(0xFFFFD18A),fontSize=11.sp)
+                if((if(outflow)row.outflowMissing else row.expenseMissing)>0)Text("Some transactions are missing CAD exchange rates.",color=UiPalette.warning,fontSize=11.sp)
                 if(entries.isEmpty())Text("No posted transactions for this view.",color=muted)
                 LazyColumn(Modifier.heightIn(max=390.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                     items(entries,key={it.id}){tx->
@@ -264,7 +264,7 @@ internal fun AccountSpendingPanel(rows:List<SpendingByAccount.Row>,month:String,
                             }
                             Text(moneyForCurrency(if(!outflow&&tx.kind=="REFUND")-tx.amountMinor else tx.amountMinor,tx.currency),fontSize=12.sp,fontFamily=FontFamily.Monospace)
                         }
-                        HorizontalDivider(color=Color.White.copy(alpha=.05f))
+                        HorizontalDivider(color=UiPalette.outline.copy(alpha=.05f))
                     }
                 }
             }

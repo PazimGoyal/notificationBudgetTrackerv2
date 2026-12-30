@@ -19,7 +19,8 @@ object ScreenLayouts {
         section("subcategories","Parent / child groups","Totals for named subcategories"),
         section("categories","All category budgets","Editable limits and transaction drill-down for every expense category"),
         section("bill_manager","Bills & subscriptions","Manage bill schedules, due dates and confirmations"),
-        section("goal_manager","Savings goals","Manage goals and contributions")
+        section("goal_manager","Savings goals","Manage goals and contributions"),
+        section("calendar","Budget calendar","Daily posted activity, upcoming bills, and income")
     )
     private val portfolio=listOf(
         section("allocation","Portfolio overview","Net worth, assets, debt and allocation breakdown"),
@@ -34,7 +35,8 @@ object ScreenLayouts {
         section("duplicates","Find duplicates","Review and merge possible duplicate records"),
         section("filters","Search & filters","Search, saved filters, sort and bulk-edit matching transactions"),
         section("ledger","Transaction list","All matching activity and linked transfer details"),
-        section("notice","Ledger guidance","How review records and transfers affect totals")
+        section("notice","Ledger guidance","How review records and transfers affect totals"),
+        section("calendar","Calendar","Daily posted activity and scheduled payments")
     )
     private val settings=listOf(
         section("capture_status","Capture status","Android permission and listener connectivity"),
@@ -77,19 +79,22 @@ object ScreenLayouts {
         val metric=if(screen==HOME)id else if(id.startsWith(METRIC))id.removePrefix(METRIC) else return null
         return metric.takeIf{supportsCompact(screen)&&it in compactMetrics}
     }
+    fun smallCard(screen:String,id:String,compact:Boolean):Boolean =
+        supportsCompact(screen) && (DashboardWidgets.decode(id)?.let{it.size==DashboardWidgets.Size.SMALL}
+            ?: (compact&&compactMetric(screen,id)!=null))
     fun isCompactRow(screen:String,row:List<String>,compact:Boolean):Boolean =
-        compact && row.isNotEmpty() && row.all { compactMetric(screen,it)!=null }
+        row.isNotEmpty() && row.all { smallCard(screen,it,compact) }
 
     /** Pack numeric cards in pairs even when a full-width card occurs between them.
      * A full-width card is deferred only until the pending pair is complete.
      * Numeric and full-width relative order are preserved independently. */
     fun rows(screen:String,ids:List<String>,compact:Boolean):List<List<String>> {
-        if(!compact||!supportsCompact(screen))return ids.map{listOf(it)}
+        if(!supportsCompact(screen))return ids.map{listOf(it)}
         return buildList {
             var pending:String?=null
             val deferred=mutableListOf<String>()
             for(id in ids){
-                if(compactMetric(screen,id)!=null){
+                if(smallCard(screen,id,compact)){
                     val first=pending
                     if(first==null)pending=id else {
                         add(listOf(first,id));pending=null
@@ -112,6 +117,7 @@ object ScreenLayouts {
         HOME->HomeDashboard.defaults
         "Budget"->budget.take(6).map{it.id}
         "Category Detail"->listOf("records")
+        ACTIVITY,ACCOUNT_ACTIVITY->activity.filterNot{it.id=="calendar"}.map{it.id}
         else->native[screen].orEmpty().map{it.id}
     }
     fun categoryId(name:String)=CATEGORY+Base64.getUrlEncoder().withoutPadding().encodeToString(name.toByteArray(Charsets.UTF_8))
@@ -137,9 +143,17 @@ object ScreenLayouts {
     /** Without a category list, retain valid category IDs for backup and app start.
      * With a list, only display/edit categories that currently exist. */
     fun normalize(screen:String,ids:List<String>,categories:List<Category>?=null):List<String>{
-        if(screen==HOME)return HomeDashboard.normalize(ids)
         val allowed=options(screen,categories.orEmpty()).mapTo(hashSetOf()){it.id}
-        val picked=ids.filter{it in allowed||(screen=="Budget"&&categories==null&&categoryName(it)!=null)}.distinct()
+        val instances=mutableSetOf<String>()
+        val picked=ids.filter{id->
+            val widget=DashboardWidgets.decode(id)
+            when{
+                widget!=null&&supportsCompact(screen)->instances.add(widget.instance)
+                id in allowed->true
+                screen=="Budget"&&categories==null&&categoryName(id)!=null->true
+                else->false
+            }
+        }.distinct()
         return picked+required(screen).filterNot{it in picked}
     }
     fun load(screen:String,raw:String?,categories:List<Category>?=null):List<String> =

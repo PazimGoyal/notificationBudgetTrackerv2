@@ -565,6 +565,24 @@ interface TransactionDao {
     }
 
     @androidx.room.Transaction
+    suspend fun approveQuickReview(expected:Transaction,category:String) {
+        val current=requireNotNull(transactionById(expected.id)){"Transaction was removed."}
+        require(current==expected){"Transaction changed. Review the updated record again."}
+        val account=current.accountId?.let{accountById(it)}
+        require(QuickReview.canApprove(current,account)){QuickReview.reason(current,account)}
+        val chosen=requireNotNull(findCategory(category)){"Choose an existing category."}
+        if(current.status=="REVIEW"){
+            val possible=transactionsForAccount(requireNotNull(current.accountId)).any{other->
+                other.id!=current.id && other.status!="PENDING" && ImportReconciler.possible(other,current) &&
+                    !isDuplicateDismissed(minOf(other.id,current.id),maxOf(other.id,current.id))
+            }
+            require(!possible){"Possible duplicate: open Find duplicates and resolve the match before approving."}
+        }
+        updateTransactionDetails(current.id,current.merchant,current.amountMinor,current.kind,"POSTED",chosen.name,
+            current.direction,current.occurredAt,current.accountId,current.sourceAccount)
+    }
+
+    @androidx.room.Transaction
     suspend fun updateTransactionDetails(id: Long, merchant: String, amountMinor: Long, kind: String, status: String, category: String, direction: String, occurredAt: Long, accountId: String?, sourceAccount: String, targetAccountId: String? = null) {
         val old = transactionById(id) ?: return
         require(old.status != "DUPLICATE_REVIEW" || status != "POSTED") { "Resolve this possible duplicate first." }

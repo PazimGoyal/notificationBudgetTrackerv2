@@ -11,6 +11,9 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,12 +26,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val background = Color(0xFF0A0B0D)
-private val panel = Color(0xFF14161A)
-private val accent = Color(0xFF5EEAD4)
-private val foreground = Color(0xFFF2F4F3)
-private val secondary = Color(0xFFADB5B1)
-
+private val background get() = UiPalette.background
+private val panel get() = UiPalette.panel
+private val accent get() = UiPalette.accent
+private val foreground get() = UiPalette.text
+private val secondary get() = UiPalette.secondary
 internal data class ChromeAction(val label:String,val run:()->Unit)
 
 @Composable
@@ -43,7 +45,8 @@ internal fun FinanceToolbar(
     onCurrent:()->Unit,
     onEdit:()->Unit,
     onBack:(()->Unit)?,
-    actions:List<ChromeAction>
+    actions:List<ChromeAction>,
+    onSearch:()->Unit,onPrivacy:()->Unit,onReview:()->Unit,reviewCount:Int
 ) {
     var menu by remember { mutableStateOf(false) }
     Surface(color=background,modifier=Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)) {
@@ -54,7 +57,12 @@ internal fun FinanceToolbar(
                     Text(title,color=foreground,fontWeight=FontWeight.SemiBold,fontSize=23.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                     if(!subtitle.isNullOrBlank())Text(subtitle,color=secondary,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
-                IconButton(onClick=onEdit){Icon(Icons.Filled.Edit,"Customize screen",tint=accent)}
+                IconButton(onClick=onSearch,modifier=Modifier.size(40.dp)){Icon(Icons.Filled.Search,"Search everything",tint=foreground)}
+                if(reviewCount>0)IconButton(onClick=onReview,modifier=Modifier.size(40.dp)){
+                    BadgedBox(badge={Badge(containerColor=UiPalette.warning,contentColor=UiPalette.onAccent){Text(if(reviewCount>99)"99+" else reviewCount.toString(),fontSize=8.sp)}}){Icon(Icons.Filled.RateReview,"Review inbox",tint=accent)}
+                }
+                IconButton(onClick=onPrivacy,modifier=Modifier.size(40.dp)){Icon(Icons.Filled.VisibilityOff,"Hide financial information",tint=foreground)}
+                IconButton(onClick=onEdit,modifier=Modifier.size(40.dp)){Icon(Icons.Filled.Edit,"Customize screen",tint=accent)}
                 Box{
                     IconButton(onClick={menu=true}){Icon(Icons.Filled.MoreVert,"Quick actions",tint=foreground)}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
@@ -65,7 +73,7 @@ internal fun FinanceToolbar(
                 }
             }
             if(month!=null){
-                Surface(color=panel,shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,Color.White.copy(alpha=.08f))){
+                Surface(color=panel,shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,UiPalette.outline.copy(alpha=.08f))){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         IconButton(onClick=onPrevious){Icon(Icons.Filled.ChevronLeft,"Previous month",tint=foreground)}
                         Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally){
@@ -89,7 +97,7 @@ internal fun RowScope.FinanceDockItem(label:String,selected:Boolean,image:ImageV
     ){
         Surface(color=if(selected)accent.copy(alpha=.13f)else Color.Transparent,shape=RoundedCornerShape(14.dp)) {
             Box(Modifier.width(40.dp).height(28.dp),contentAlignment=Alignment.Center){
-                BadgedBox(badge={if(reviewCount>0)Badge(containerColor=Color(0xFFFFD18A),contentColor=background){Text(if(reviewCount>99)"99+" else reviewCount.toString(),fontSize=9.sp)}}){
+                BadgedBox(badge={if(reviewCount>0)Badge(containerColor=UiPalette.warning,contentColor=background){Text(if(reviewCount>99)"99+" else reviewCount.toString(),fontSize=9.sp)}}){
                     Icon(image,label,tint=if(selected)accent else secondary,modifier=Modifier.size(21.dp))
                 }
             }
