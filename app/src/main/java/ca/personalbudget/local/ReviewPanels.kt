@@ -1,6 +1,9 @@
 package ca.personalbudget.local
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.composed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -128,4 +131,19 @@ internal fun ReviewInboxDialog(data:BudgetData,close:()->Unit,onReview:(Transact
             }
         }
     },confirmButton={TextButton(onClick=close){Text("Done")}})
+}
+
+/** A deliberate horizontal swipe opens a non-destructive action; vertical scroll remains native. */
+internal fun Modifier.reviewSwipe(enabled:Boolean,review:()->Unit,edit:()->Unit):Modifier = composed {
+    val onReview by rememberUpdatedState(review)
+    val onEdit by rememberUpdatedState(edit)
+    if(!enabled)this else pointerInput(enabled){
+        var distance=0f
+        detectHorizontalDragGestures(onDragStart={distance=0f},onDragCancel={distance=0f},
+            onDragEnd={
+                val threshold=72.dp.toPx()
+                if(distance>threshold)onReview() else if(distance< -threshold)onEdit()
+                distance=0f
+            }){change,delta->change.consume();distance+=delta}
+    }
 }

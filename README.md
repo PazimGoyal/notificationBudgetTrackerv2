@@ -19,7 +19,7 @@ A private, local-first household spending tracker built with Kotlin, Jetpack Com
 
 ## v0.17.0: adaptive dashboards and transaction review
 - Custom independent account/category/household widgets, compact and wide cards, chart styles, reordering, and saved screen presets.
-- Quick review from transaction rows, long press, and a unified inbox. Existing duplicate, pending, and linked-transfer protections are retained.
+- Quick review from transaction rows, long press, swipe, and a unified inbox; selection-based bulk editing and deletion. Existing duplicate, pending, and linked-transfer protections are retained.
 - Account activity summaries, transaction calendar, global search, selectable appearance themes, and a privacy curtain.
 - Existing database, package identity, imports, backup and signing workflows remain compatible.
 

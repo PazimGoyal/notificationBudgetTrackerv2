@@ -285,6 +285,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var portfolioAccountId by remember { mutableStateOf<String?>(null) }
     var sortOrder by remember { mutableStateOf("Newest first") }
     var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    var bulkSelection by remember { mutableStateOf<Set<Long>?>(null) }
+    var selectActivity by remember { mutableStateOf(false) }
+    var selectedActivityIds by remember { mutableStateOf(setOf<Long>()) }
     var deletionRequest by remember { mutableStateOf<DeleteRequest?>(null) }
     var bulkApplyAccount by remember { mutableStateOf(false) }
     var bulkAccountId by remember { mutableStateOf<String?>(null) }
@@ -437,6 +440,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     val displayedTransactions = (if (hasSearchFilters) matchingTransactions else monthRows)
         .filter { it.status != "DUPLICATE_REVIEW" || filterStatus == "DUPLICATE_REVIEW" }
     val displayedActivity = remember(displayedTransactions, transactions) { ActivityEntries.group(displayedTransactions, transactions) }
+    val selectableActivityIds=displayedActivity.filter{it.counterpart==null&&it.primary.transferGroupId==null&&it.primary.matchedTransactionId==null}.map{it.primary.id}.toSet()
+    val selectedVisibleIds=selectedActivityIds.intersect(selectableActivityIds)
+    LaunchedEffect(selectedTab,portfolioAccountId,selectedMonth){selectActivity=false;selectedActivityIds=emptySet()}
+    LaunchedEffect(selectableActivityIds){selectedActivityIds=selectedActivityIds.intersect(selectableActivityIds)}
+    fun toggleActivity(id:Long){if(id in selectableActivityIds)selectedActivityIds=if(id in selectedActivityIds)selectedActivityIds-id else selectedActivityIds+id}
+
     fun openAccountActivity(account: FinancialAccount) {
         searchText = ""; selectedCategory = null; minAmountText = ""; maxAmountText = ""; dateFromText = ""; dateToText = ""
         filterKind = "All types"; filterStatus = "All statuses"; sortOrder = "Newest first"
@@ -832,7 +841,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
     val listState=key(selectedTab,portfolioAccountId,selectedCategory.takeIf{selectedTab=="Category Detail"}){rememberLazyListState()}
     val quickActions=listOf(
-        ChromeAction("Add transaction"){editingTransaction=null;showTransactionDialog=true},
+        ChromeAction("Add transaction"){editingTransaction=null;newTransactionKind="PURCHASE";showTransactionDialog=true},
         ChromeAction("Import bank CSV"){if(!operationBusy)importLauncher.launch(arrayOf("text/*","application/csv","application/vnd.ms-excel")) else dialogMessage="An import operation is in progress."},
         ChromeAction("Import bank PDF"){pdfLauncher.launch(arrayOf("application/pdf"))},
         ChromeAction("Import Gmail label"){showGmailImport=true},
@@ -876,7 +885,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     FinanceDockItem("Activity",selectedTab=="Transactions"&&portfolioAccountId==null,Icons.Filled.ReceiptLong,reviewCount+duplicateCount){
                         if(portfolioAccountId!=null){portfolioAccountId=null;filterAccount="All accounts"};selectedTab="Transactions"
                     }
-                    FinanceAddAction{editingTransaction=null;showTransactionDialog=true}
+                    FinanceAddAction{editingTransaction=null;newTransactionKind="PURCHASE";showTransactionDialog=true}
                     FinanceDockItem("Budget",selectedTab=="Budget"||selectedTab=="Category Detail",Icons.Filled.PieChart){selectedTab="Budget"}
                     FinanceDockItem("Portfolio",selectedTab=="Portfolio"||activeLayout==ScreenLayouts.ACCOUNT_ACTIVITY,Icons.Filled.AccountBalanceWallet){selectedTab="Portfolio"}
                     FinanceDockItem("Settings",selectedTab=="Settings",Icons.Filled.Settings){selectedTab="Settings"}
@@ -1005,7 +1014,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     TextButton(onClick={editingLayout="Home"}){Text("Choose cards")}
                 } }
                 item {
-                    Button(onClick = { editingTransaction = null; showTransactionDialog = true }, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = UiPalette.accent, contentColor = UiPalette.onAccent)) {
+                    Button(onClick = { editingTransaction = null; newTransactionKind="PURCHASE"; showTransactionDialog = true }, modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = UiPalette.accent, contentColor = UiPalette.onAccent)) {
                         Text("+  ADD TRANSACTION", fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -1469,7 +1478,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 SettingsGroupLabel("QUICK ACTIONS")
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick={editingTransaction=null;showTransactionDialog=true},modifier=Modifier.weight(1f).heightIn(min=50.dp),shape=RoundedCornerShape(12.dp)){Text("+ Transaction")}
+                    OutlinedButton(onClick={editingTransaction=null;newTransactionKind="PURCHASE";showTransactionDialog=true},modifier=Modifier.weight(1f).heightIn(min=50.dp),shape=RoundedCornerShape(12.dp)){Text("+ Transaction")}
                     OutlinedButton(onClick={showCategoryDialog=true},modifier=Modifier.weight(1f).heightIn(min=50.dp),shape=RoundedCornerShape(12.dp)){Text("+ Category")}
                 }
             }
@@ -1687,6 +1696,27 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     FilledTonalButton(onClick={showReviewInbox=true},modifier=Modifier.weight(1f)){Text("Review inbox · ${reviewCount+duplicateCount}")}
                     OutlinedButton(onClick={showCalendar=true}){Text("Calendar")}
                 }}
+                item(key="activity-selection"){
+                    Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            if(selectActivity){
+                                Text("${selectedVisibleIds.size} selected",Modifier.weight(1f),fontSize=12.sp,color=UiPalette.accent)
+                                TextButton(onClick={selectedActivityIds=selectableActivityIds}){Text("Select all")}
+                                TextButton(onClick={selectActivity=false;selectedActivityIds=emptySet()}){Text("Cancel")}
+                            }else{
+                                Text("Hold or swipe right to review",Modifier.weight(1f),fontSize=11.sp,color=UiPalette.muted)
+                                TextButton(enabled=selectableActivityIds.isNotEmpty(),onClick={selectActivity=true}){Text("Select")}
+                            }
+                        }
+                        if(selectActivity){
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                OutlinedButton(enabled=selectedVisibleIds.isNotEmpty(),modifier=Modifier.weight(1f),onClick={bulkSelection=selectedVisibleIds;showBulkCategoryDialog=true}){Text("Edit selected")}
+                                OutlinedButton(enabled=selectedVisibleIds.isNotEmpty(),modifier=Modifier.weight(1f),onClick={deletionRequest=DeleteRequest(selectedVisibleIds.toList(),"Delete selected transactions?")}){Text("Delete selected")}
+                            }
+                            Text("Linked transfers must be edited or deleted together.",fontSize=11.sp,color=UiPalette.muted)
+                        }
+                    }
+                }
                 val cards=layoutFor(activityScreen)
                 ScreenLayouts.rows(activityScreen,cards,compactFor(activityScreen)).forEach{row->
                     if(ScreenLayouts.isCompactRow(activityScreen,row,compactFor(activityScreen))){
@@ -1819,7 +1849,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     }
                 }
                 if (hasSearchFilters && matchingTransactions.isNotEmpty()) {
-                    item(key="activity-filters-4") { OutlinedButton(onClick = { showBulkCategoryDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    item(key="activity-filters-4") { OutlinedButton(onClick = { bulkSelection=null; showBulkCategoryDialog = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                         Text("BULK EDIT CATEGORY / TYPE  ·  " + matchingTransactions.size, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .6.sp)
                     } }
                 }
@@ -1871,10 +1901,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                     }
                                 }
                             }
-                        } else Surface(Modifier.fillMaxWidth().combinedClickable(onClick={openTransaction(tx)},onLongClick={openReview(tx)},onLongClickLabel="Quick review"),
-                            color = UiPalette.panel, shape = RoundedCornerShape(15.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .06f))) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        } else Surface(Modifier.fillMaxWidth().combinedClickable(onClick={if(selectActivity)toggleActivity(tx.id) else openTransaction(tx)},onLongClick={openReview(tx)},onLongClickLabel="Quick review")
+                            .reviewSwipe(!selectActivity,{openReview(tx)},{openTransaction(tx)}),
+                            color = if(tx.id in selectedVisibleIds&&selectActivity)UiPalette.selected else UiPalette.panel, shape = RoundedCornerShape(15.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if(tx.id in selectedVisibleIds&&selectActivity)UiPalette.accent else UiPalette.outline.copy(alpha = .06f))) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                if(selectActivity)Checkbox(checked=tx.id in selectedVisibleIds,enabled=tx.id in selectableActivityIds,onCheckedChange={toggleActivity(tx.id)},modifier=Modifier.size(36.dp))
                                 Surface(color = UiPalette.inset, shape = RoundedCornerShape(12.dp)) {
                                     Box(Modifier.size(42.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                         TransactionCategoryIcon(tx.category, tx.kind)
@@ -2449,6 +2481,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
 
     if (showBulkCategoryDialog) {
+        val bulkRows=bulkSelection?.let{ids->transactions.filter{it.id in ids&&it.transferGroupId==null&&it.matchedTransactionId==null}}?:matchingTransactions
         var applyCategory by remember { mutableStateOf(false) }
         var bulkCategory by remember { mutableStateOf(categories.firstOrNull()?.name ?: "Other") }
         var applyKind by remember { mutableStateOf(false) }
@@ -2472,14 +2505,14 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         val hasBulkChanges = applyCategory || applyKind || applyAccount || applyDirection || applyStatus || applyDate
         AlertDialog(
             onDismissRequest = { showBulkCategoryDialog = false },
-            title = { Text("Update matching transactions") },
+            title = { Text(if(bulkSelection==null)"Update chosen transactions" else "Update selected transactions") },
             text = {
                 Column(
                     modifier = Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Text("Select only the fields you want to change. Every unchecked field stays exactly as it is for each transaction.")
-                    Text(matchingTransactions.size.toString() + " matching transactions", color = UiPalette.accent, fontWeight = FontWeight.SemiBold)
+                    Text(bulkRows.size.toString() + " chosen transactions", color = UiPalette.accent, fontWeight = FontWeight.SemiBold)
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Checkbox(checked = applyCategory, onCheckedChange = { applyCategory = it })
                         Text("Change category")
@@ -2562,23 +2595,23 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     Divider(color = UiPalette.outline.copy(alpha = .08f))
                     TextButton(
                         onClick = {
-                            deletionRequest=DeleteRequest(matchingTransactions.map { it.id },"Delete matching transactions?")
+                            deletionRequest=DeleteRequest(bulkRows.map { it.id },"Delete chosen transactions?")
                             showBulkCategoryDialog = false
                         },
-                        enabled = matchingTransactions.isNotEmpty(),
+                        enabled = bulkRows.isNotEmpty(),
                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                    ) { Text("DELETE ALL " + matchingTransactions.size + " MATCHING TRANSACTIONS") }
+                    ) { Text("DELETE ALL " + bulkRows.size + " CHOSEN TRANSACTIONS") }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = hasBulkChanges && (!applyDate || parsedBulkDate != null) && matchingTransactions.isNotEmpty(),
+                    enabled = hasBulkChanges && (!applyDate || parsedBulkDate != null) && bulkRows.isNotEmpty(),
                     onClick = {
-                        val ids = matchingTransactions.map { it.id }
+                        val ids = bulkRows.map { it.id }
                         val targetAccount = accounts.firstOrNull { it.id == selectedAccountId }
                         val newAccountName = targetAccount?.name ?: "Unassigned"
                         scope.launch {
-                            if (applyAccount && targetAccount != null && matchingTransactions.any { !it.currency.equals(targetAccount.currency,true) }) {
+                            if (applyAccount && targetAccount != null && bulkRows.any { !it.currency.equals(targetAccount.currency,true) }) {
                                 dialogMessage = "Some selected transactions have a different currency. Filter them first."
                                 return@launch
                             }

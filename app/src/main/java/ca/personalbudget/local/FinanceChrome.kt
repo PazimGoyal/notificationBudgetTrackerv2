@@ -109,7 +109,7 @@ internal fun RowScope.FinanceDockItem(label:String,selected:Boolean,image:ImageV
 @Composable
 internal fun RowScope.FinanceAddAction(onClick:()->Unit){
     Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
-        FloatingActionButton(onClick=onClick,shape=RoundedCornerShape(17.dp),containerColor=accent,contentColor=background,modifier=Modifier.size(46.dp),elevation=FloatingActionButtonDefaults.elevation(0.dp,0.dp,0.dp,0.dp)){
+        FloatingActionButton(onClick=onClick,shape=RoundedCornerShape(17.dp),containerColor=accent,contentColor=UiPalette.onAccent,modifier=Modifier.size(46.dp),elevation=FloatingActionButtonDefaults.elevation(0.dp,0.dp,0.dp,0.dp)){
             Icon(Icons.Filled.Add,"Add transaction",modifier=Modifier.size(25.dp))
         }
     }
