@@ -53,6 +53,7 @@ object BackupStore {
             }}
         })
         root.put("uiTheme",prefs.getString("ui_theme","MINT"))
+        root.put("uiDense",prefs.getBoolean("ui_dense",false))
         root.put("csvProfiles",JSONObject().apply { prefs.all.filter { (k,v) -> k.startsWith("csv_profile_") || k.startsWith("csv_date_") || k.startsWith("csv_direction_") }.forEach { (k,v) -> if(v is String) put(k,v) } })
         val capture=context.getSharedPreferences("capture",Context.MODE_PRIVATE)
         root.put("capture",item("allowed_packages" to JSONArray(capture.getStringSet("allowed_packages",emptySet<String>())?.toList() ?: emptyList<String>()),
@@ -160,6 +161,7 @@ object BackupStore {
             val raw=presetJson?.opt(screen) as? String
             if(raw==null)edit.remove(key) else edit.putString(key,DashboardWidgets.encodePresets(DashboardWidgets.decodePresets(screen,raw)))
         }}
+        edit.putBoolean("ui_dense",root.optBoolean("uiDense",false))
         root.optString("uiTheme","MINT").takeIf{it in setOf("MINT","BLUE","PURPLE","GOLD","AMOLED","LIGHT")}?.let{edit.putString("ui_theme",it)}
         profiles.all.keys.filter{it.startsWith("csv_profile_")||it.startsWith("csv_date_")||it.startsWith("csv_direction_")}.forEach{edit.remove(it)}
         root.optJSONObject("csvProfiles")?.let{json->json.keys().forEach{k->if(k.startsWith("csv_profile_")||k.startsWith("csv_date_")||k.startsWith("csv_direction_"))edit.putString(k,json.getString(k))}}

@@ -41,6 +41,8 @@ class StabilityTest {
         assertNull(StatementDates.parse("20260832","AUTO"))
         assertNull(StatementDates.parse("2026-12-27 junk","AUTO"))
         assertNotNull(StatementDates.parse("2024-02-29","AUTO"))
+        assertEquals(LocalDate.of(2026,12,13), StatementDates.localDay(StatementDates.parse("Dec 13, 2026","AUTO")!!))
+        assertEquals(LocalDate.of(2026,12,13), StatementDates.localDay(StatementDates.parse("December 13 2026","AUTO")!!))
     }
 
     @Test fun duplicateIdentityDoesNotConfuseTransfersOrAccounts() {

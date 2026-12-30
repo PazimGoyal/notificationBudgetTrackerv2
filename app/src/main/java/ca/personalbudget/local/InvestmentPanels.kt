@@ -60,7 +60,7 @@ internal fun InvestmentTrackingDialog(account: FinancialAccount, onDismiss: () -
         onDismissRequest = onDismiss,
         title = { Text(if (aggregate) "Track total investment value" else "Switch to holdings mode") },
         text = {
-            Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(UiPalette.space(10,5))) {
                 Text(account.name + " · " + account.currency, fontWeight = FontWeight.SemiBold)
                 if (account.valueTracked) Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Switch(checked = aggregate, onCheckedChange = { checked ->

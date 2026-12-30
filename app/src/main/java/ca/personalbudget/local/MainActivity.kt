@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ca.personalbudget.local.capture.BankNotificationListener
+import ca.personalbudget.local.capture.CaptureSources
 import ca.personalbudget.local.data.BackupStore
 import ca.personalbudget.local.data.Category
 import ca.personalbudget.local.data.CategoryEngine
@@ -96,10 +97,12 @@ class MainActivity : ComponentActivity() {
         requiresUnlock = securityPrefs.getBoolean("app_lock",false)
         if (requiresUnlock || securityPrefs.getBoolean("protect_screen",false)) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         UiPalette.select(securityPrefs.getString("ui_theme","MINT")?:"MINT")
+        UiPalette.dense=securityPrefs.getBoolean("ui_dense",false)
         setContent {
             DisposableEffect(securityPrefs){
                 val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener{prefs,key->
                     if(key=="ui_theme")UiPalette.select(prefs.getString(key,"MINT")?:"MINT")
+                    if(key=="ui_dense")UiPalette.dense=prefs.getBoolean(key,false)
                 }
                 securityPrefs.registerOnSharedPreferenceChangeListener(listener)
                 onDispose{securityPrefs.unregisterOnSharedPreferenceChangeListener(listener)}
@@ -161,6 +164,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     val dao = viewModel.dao
     val data by viewModel.data.collectAsStateWithLifecycle()
     val operationBusy by viewModel.busy.collectAsStateWithLifecycle()
+    var captureActionBusy by remember { mutableStateOf(false) }
     val operationMessage by viewModel.message.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -577,7 +581,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             text = {
                 Column(
                     modifier = Modifier.heightIn(max = 590.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(UiPalette.space(8,4))
                 ) {
                     if (csvPreviewLoading) {
                         CircularProgressIndicator()
@@ -773,7 +777,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 onDismissRequest = { showProblemRows = false },
                 title = { Text("$invalidRows rows need attention") },
                 text = {
-                    LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(UiPalette.space(10,6))) {
                         item {
                             Text("Record numbers include the header as row 1. Fix the mappings or correct the original file. You can also export just these rows.",
                                 style = MaterialTheme.typography.bodySmall)
@@ -849,6 +853,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         ChromeAction("Review inbox (${reviewCount+duplicateCount})"){showReviewInbox=true},
         ChromeAction("Calendar"){showCalendar=true},
         ChromeAction("Appearance & theme"){showThemePicker=true},
+        ChromeAction(if(UiPalette.dense)"Comfortable display" else "Compact display"){UiPalette.dense=!UiPalette.dense;settingsPrefs.edit().putBoolean("ui_dense",UiPalette.dense).apply()},
         ChromeAction("Hide financial information"){UiPalette.privateView=true},
         ChromeAction("Add transfer"){editingTransaction=null;newTransactionKind="TRANSFER";showTransactionDialog=true},
         ChromeAction("Reconcile account"){showReconcilePicker=true},
@@ -896,9 +901,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         Box(Modifier.fillMaxSize().background(UiPalette.background).padding(padding),contentAlignment=Alignment.TopCenter){
         LazyColumn(
             state = listState,
-            modifier = Modifier.widthIn(max=920.dp).fillMaxWidth().fillMaxHeight().padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp)
+            modifier = Modifier.widthIn(max=920.dp).fillMaxWidth().fillMaxHeight().padding(horizontal = UiPalette.space(14,9)),
+            verticalArrangement = Arrangement.spacedBy(UiPalette.space(12,6)),
+            contentPadding = PaddingValues(top = UiPalette.space(10,5), bottom = 24.dp)
         ) {
 
             if (selectedTab == "Home") {
@@ -917,7 +922,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         "net_worth" -> {
                 item(key="home-net-worth") {
                     Surface(Modifier.fillMaxWidth(), color = UiPalette.panel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .08f))) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Column(Modifier.padding(UiPalette.space(20,14)), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Text("NET WORTH", color = UiPalette.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.7.sp)
                             Text(money.format(cadNetWorth / 100.0), color = UiPalette.text, fontSize = 40.sp, fontWeight = FontWeight.Light, fontFamily = FontFamily.Monospace, maxLines = 1)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -945,7 +950,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     val fraction = if (chosenCardLimit > 0) (cardSummary.expenses.toFloat() / chosenCardLimit).coerceIn(0f, 1f) else 0f
                     val sweep by androidx.compose.animation.core.animateFloatAsState(fraction, androidx.compose.animation.core.tween(250), label = "budget-ring")
                     Surface(Modifier.fillMaxWidth(), color = UiPalette.panel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .08f))) {
-                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Column(Modifier.padding(UiPalette.space(18,12)), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 Text("CREDIT-CARD SPENDING", color = UiPalette.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
                                 Text(if (cardSummary.unconverted > 0) "$cardSummary.unconverted UNCONVERTED" else "POSTED", color = UiPalette.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
@@ -961,7 +966,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                         Text("USED", color = UiPalette.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.2.sp)
                                     }
                                 }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UiPalette.space(8,4))) {
                                     Text(money.format(cardSummary.expenses / 100.0), color = UiPalette.accent, fontSize = 25.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Light, maxLines = 1)
                                     Text("OF  " + money.format(chosenCardLimit / 100.0) + "  LIMIT", color = UiPalette.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = .7.sp)
                                     val left = chosenCardLimit - cardSummary.expenses
@@ -991,7 +996,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         "weekly_trend" -> {
                 item(key="home-weekly-trend") {
                     Surface(Modifier.fillMaxWidth(), color = UiPalette.panel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .08f))) {
-                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.padding(UiPalette.space(18,12)), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 Text("SPENDING TREND", color = UiPalette.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
                                 Text("WEEKLY", color = UiPalette.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp)
@@ -1038,7 +1043,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     "spending" -> {
                     item(key="insights-spending-1") {
                         val grouped = summary.categories.filterValues { it > 0 }.toList().sortedByDescending { it.second }
-                        Surface(Modifier.fillMaxWidth(), color = UiPalette.panel, shape = RoundedCornerShape(18.dp)) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("SPENDING BY CATEGORY", color = UiPalette.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace); if (grouped.isEmpty()) Text("No posted spending to analyze yet.", color = UiPalette.muted); grouped.take(8).forEach { Text(it.first + "     " + money.format(it.second / 100.0), color = UiPalette.secondary, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }; Text("Income  " + money.format(incomeMinor / 100.0), color = UiPalette.accent); Text("Net cash flow  " + money.format(netIncomeMinor / 100.0), color = UiPalette.text) } }
+                        Surface(Modifier.fillMaxWidth(), color = UiPalette.panel, shape = RoundedCornerShape(18.dp)) { Column(Modifier.padding(UiPalette.space(18,12)), verticalArrangement = Arrangement.spacedBy(UiPalette.space(10,6))) { Text("SPENDING BY CATEGORY", color = UiPalette.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace); if (grouped.isEmpty()) Text("No posted spending to analyze yet.", color = UiPalette.muted); grouped.take(8).forEach { Text(it.first + "     " + money.format(it.second / 100.0), color = UiPalette.secondary, fontFamily = FontFamily.Monospace, fontSize = 12.sp) }; Text("Income  " + money.format(incomeMinor / 100.0), color = UiPalette.accent); Text("Net cash flow  " + money.format(netIncomeMinor / 100.0), color = UiPalette.text) } }
                     }
                     }
                     "comparison" -> {
@@ -1084,7 +1089,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     }
                     when(cardId){
                     "accounts" -> {
-                    items(accounts, key = { "account-feature-" + it.id }) { account -> Surface(Modifier.fillMaxWidth().clickable { openAccountActivity(account) }, color = UiPalette.panel, shape = RoundedCornerShape(16.dp)) { Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { Text(account.name, color = UiPalette.text); Text(account.institution + " · " + account.type + " · " + account.currency, color = UiPalette.muted, fontSize = 10.sp) }; Text(moneyForCurrency(currentBalances[account.id] ?: account.balanceMinor, account.currency), color = UiPalette.secondary, fontFamily = FontFamily.Monospace) } } }
+                    items(accounts, key = { "account-feature-" + it.id }) { account -> Surface(Modifier.fillMaxWidth().clickable { openAccountActivity(account) }, color = UiPalette.panel, shape = RoundedCornerShape(16.dp)) { Row(Modifier.padding(UiPalette.space(16,10)), horizontalArrangement = Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { Text(account.name, color = UiPalette.text); Text(account.institution + " · " + account.type + " · " + account.currency, color = UiPalette.muted, fontSize = 10.sp) }; Text(moneyForCurrency(currentBalances[account.id] ?: account.balanceMinor, account.currency), color = UiPalette.secondary, fontFamily = FontFamily.Monospace) } } }
                     }
                     else -> if(cardId.startsWith(ScreenLayouts.METRIC))item(key="Accounts"+"-"+cardId){
                         ExtraHomeCard(cardId.removePrefix(ScreenLayouts.METRIC),homeData,::openTransaction,::openAccountActivity,
@@ -1098,7 +1103,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 cards.forEach{cardId->when(cardId){
                     "records" -> {
                     if (selectedCategory == null) item(key="category-detail-1") { Text("Choose a category from Budget to see its monthly activity.", color = UiPalette.muted) }
-                    else { val rows = monthRows.filter { includesCategory(it,selectedCategory!!) }; item(key="category-detail-2") { Text(rows.size.toString() + " records this month", color = UiPalette.muted) }; items(rows, key = { "category-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().combinedClickable(onClick={openTransaction(tx)},onLongClick={openReview(tx)},onLongClickLabel="Quick review"), color = UiPalette.panel, shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = UiPalette.text); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = UiPalette.secondary, fontFamily = FontFamily.Monospace) } } } }
+                    else { val rows = monthRows.filter { includesCategory(it,selectedCategory!!) }; item(key="category-detail-2") { Text(rows.size.toString() + " records this month", color = UiPalette.muted) }; items(rows, key = { "category-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().combinedClickable(onClick={openTransaction(tx)},onLongClick={openReview(tx)},onLongClickLabel="Quick review"), color = UiPalette.panel, shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(UiPalette.space(14,8)), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = UiPalette.text); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = UiPalette.secondary, fontFamily = FontFamily.Monospace) } } } }
                     }
                     "category_summary" -> {
                     item(key="category-detail-summary"){
@@ -1136,7 +1141,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     if (recurring.isEmpty()) item(key="bills-recurring-2") { Text("Not enough recurring history yet.",color=UiPalette.muted) }
                     items(recurring, key={ it.merchant + "|" + it.currency }) { candidate ->
                         Surface(Modifier.fillMaxWidth(),color=UiPalette.panel,shape=RoundedCornerShape(16.dp)) {
-                            Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Column(Modifier.padding(UiPalette.space(14,8)),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                                 Text(candidate.merchant,color=UiPalette.text,fontWeight=FontWeight.SemiBold)
                                 Text(candidate.count.toString()+" purchases across "+candidate.months+" months · average "+moneyForCurrency(candidate.averageMinor,candidate.currency),color=UiPalette.muted,fontSize=11.sp)
                             }
@@ -1181,7 +1186,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     item(key="search-controls-1") { OutlinedTextField(value = searchText, onValueChange = { searchText = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Merchant, account or raw text") }, singleLine = true); TextButton(onClick = { selectedTab = "Transactions"; showAdvancedFilters = true }) { Text("OPEN FILTERS & RESULTS", color = UiPalette.accent) }; Text(matchingTransactions.size.toString() + " matching records", color = UiPalette.muted) }
                     }
                     "results" -> {
-                    items(matchingTransactions.take(30), key = { "search-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().combinedClickable(onClick={openTransaction(tx)},onLongClick={openReview(tx)},onLongClickLabel="Quick review"), color = UiPalette.panel, shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = UiPalette.text); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = UiPalette.secondary, fontFamily = FontFamily.Monospace) } } }
+                    items(matchingTransactions.take(30), key = { "search-feature-" + it.id }) { tx -> Surface(Modifier.fillMaxWidth().combinedClickable(onClick={openTransaction(tx)},onLongClick={openReview(tx)},onLongClickLabel="Quick review"), color = UiPalette.panel, shape = RoundedCornerShape(14.dp)) { Row(Modifier.padding(UiPalette.space(14,8)), horizontalArrangement = Arrangement.SpaceBetween) { Text(tx.merchant, color = UiPalette.text); Text(moneyForCurrency(tx.amountMinor, tx.currency), color = UiPalette.secondary, fontFamily = FontFamily.Monospace) } } }
                     }
                     else -> Unit
                 }}
@@ -1242,7 +1247,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     item(key="portfolio-holdings-detail"){
                         Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
                         Surface(Modifier.fillMaxWidth(), color = UiPalette.raised, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .07f))) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.padding(UiPalette.space(16,10)), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text("DETAILED HOLDINGS VALUE", color = UiPalette.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
@@ -1267,7 +1272,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             holdings.forEach { holding ->
                                 val gain = holding.currentValueMinor - holding.costBasisMinor
                                 Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = UiPalette.raised)) {
-                                    Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                    Row(Modifier.padding(UiPalette.space(14,8)), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                         Surface(color = UiPalette.raised, shape = RoundedCornerShape(12.dp)) {
                                             Box(Modifier.size(40.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { Text(holding.assetType.take(2).uppercase(), color = UiPalette.accent, fontWeight = FontWeight.Bold, fontSize = 11.sp) }
                                         }
@@ -1292,7 +1297,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         if (allocationByType.isNotEmpty()) {
                             Text("ASSET ALLOCATION", color = UiPalette.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.3.sp)
                             Surface(Modifier.fillMaxWidth(), color = UiPalette.raised, shape = RoundedCornerShape(18.dp)) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(Modifier.padding(UiPalette.space(16,10)), verticalArrangement = Arrangement.spacedBy(UiPalette.space(10,6))) {
                                     allocationByType.forEach { (assetType, value) ->
                                         val share = if (convertedHoldingValue > 0L) value.toDouble() / convertedHoldingValue else 0.0
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1323,7 +1328,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     "history" -> {
                 item(key="portfolio-history-toggle"){
                     Surface(Modifier.fillMaxWidth().clickable{showPortfolioHistory=!showPortfolioHistory},shape=RoundedCornerShape(16.dp),color=UiPalette.panel){
-                        Row(Modifier.padding(14.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                        Row(Modifier.padding(UiPalette.space(14,8)),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
                             Column(Modifier.weight(1f)){
                                 Text("History & investment journal",fontWeight=FontWeight.SemiBold,fontSize=14.sp)
                                 Text("${data.planning.worth.size} saved net worth snapshots",color=UiPalette.muted,fontSize=11.sp)
@@ -1344,6 +1349,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             if (selectedTab == "Settings") {
                 item(key="settings-appearance"){FinanceCard("Appearance"){
                     Detail("Theme",UiPalette.choices.firstOrNull{it.first==UiPalette.theme}?.second?:"Mint dark")
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text("Compact display",Modifier.weight(1f),fontSize=13.sp)
+                        Switch(checked=UiPalette.dense,onCheckedChange={UiPalette.dense=it;settingsPrefs.edit().putBoolean("ui_dense",it).apply()})
+                    }
                     TextButton(onClick={showThemePicker=true}){Text("Choose theme")}
                     TextButton(onClick={UiPalette.privateView=true}){Text("Hide financial information")}
                 }}
@@ -1373,7 +1382,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     "capture_status" -> {
             item(key="settings-capture_status-1") {
                 Surface(Modifier.fillMaxWidth(), color=UiPalette.raised, shape=RoundedCornerShape(18.dp), border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.accent.copy(alpha=.2f))) {
-                    Row(Modifier.padding(16.dp), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.padding(UiPalette.space(16,10)), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                         Surface(color=UiPalette.accent.copy(alpha=.13f), shape=RoundedCornerShape(13.dp)) { Box(Modifier.size(44.dp),contentAlignment=androidx.compose.ui.Alignment.Center) { Icon(Icons.Filled.Settings,contentDescription=null,tint=UiPalette.accent,modifier=Modifier.size(23.dp)) } }
                         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
                             Text("Capture status",color=UiPalette.text,fontWeight=FontWeight.SemiBold)
@@ -1388,7 +1397,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             item(key="settings-backup-1") {
                 SettingsGroupLabel("DATA & BACKUP")
                 Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=UiPalette.panel),border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.07f))) {
-                    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.padding(UiPalette.space(16,10)),verticalArrangement=Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                             Surface(color=UiPalette.accent.copy(alpha=.12f),shape=RoundedCornerShape(11.dp)) { Box(Modifier.size(38.dp),contentAlignment=androidx.compose.ui.Alignment.Center) { Icon(Icons.Filled.AccountBalanceWallet,contentDescription=null,tint=UiPalette.accent) } }
                             Column { Text("Full backup",color=UiPalette.text,fontWeight=FontWeight.SemiBold); Text("Save or restore your complete finance setup",color=UiPalette.muted,fontSize=11.sp) }
@@ -1452,7 +1461,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             item(key="settings-imports-1") {
                 SettingsGroupLabel("IMPORT & EXPORT")
                 Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=UiPalette.panel),border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.07f))) {
-                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.padding(UiPalette.space(14,8)),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         SettingsActionRow("Import transactions",if (operationBusy) "An operation is in progress" else "Bring in a bank CSV file",{if (!operationBusy) importLauncher.launch(arrayOf("text/*","application/csv","application/vnd.ms-excel"))})
                         SettingsActionRow("Import history","Review or safely undo recent CSV imports",{showImportHistory=true})
                         SettingsActionRow("Import PDF statement","Local OCR, review and select recognized rows",{pdfLauncher.launch(arrayOf("application/pdf"))})
@@ -1491,11 +1500,31 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     "capture" -> {
             item(key="settings-capture-1") {
                 SettingsGroupLabel("BANK CONNECTIONS & CAPTURE")
-                SettingsActionRow("Capture inbox","Inspect processed, ignored, duplicate and failed alerts",{showCaptureInbox=true})
+                SettingsActionRow("Capture inbox","See new, merged, duplicate, replayed and failed alerts; open the retained transaction",{showCaptureInbox=true})
+                SettingsActionRow("Read last 5 active alerts","Recheck up to five newest alerts across enabled banks and Wallet",{
+                    if(!operationBusy&&!captureActionBusy){captureActionBusy=true;scope.launch{
+                        try{
+                            val result=BankNotificationListener.replayActive(limit=5)
+                            dialogMessage=result?.description?:"Notification listener is not connected. Check notification access."
+                            captureDiagnosticsVersion++
+                        }catch(e:Exception){dialogMessage=e.message?:"Unable to recheck alerts."}
+                        finally{captureActionBusy=false}
+                    }}
+                })
+                SettingsActionRow("Repair existing unassigned notifications","Match existing Review entries using account rules; never auto-post old entries",{
+                    if(!operationBusy&&!captureActionBusy){captureActionBusy=true;scope.launch{
+                        try{
+                            val defaults=CaptureSources.options.mapNotNull{(_,pkg)->capturePrefs.getString("account_id_"+pkg,null)?.let{pkg to it}}.toMap()
+                            val result=ca.personalbudget.local.capture.CaptureProcessor.repairExisting(BudgetDatabase.get(context),defaults)
+                            dialogMessage="Repaired ${result.first} notification entries; ${result.second} still need an account. Repaired entries remain in Review (or Duplicate Review)."
+                        }catch(e:Exception){dialogMessage=e.message?:"Repair failed."}
+                        finally{captureActionBusy=false}
+                    }}
+                })
                 SettingsActionRow("Capture automation rules","Route masked card/account numbers, categorize and rename alerts",{showCaptureRules=true})
                 SettingsActionRow("Gmail label import","Direct Google read-only import to Review",{showGmailImport=true})
                 Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=UiPalette.panel),border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.07f))) {
-                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.padding(UiPalette.space(14,8)),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text("Notification access",color=UiPalette.text,fontWeight=FontWeight.SemiBold)
                         Text("Select the banking apps to capture. Unfamiliar monetary alerts are saved to Review; clear summaries and security notices are skipped.",color=UiPalette.muted,fontSize=11.sp)
                         SettingsActionRow("Android notification access",if(listenerAccessGranted) "Permission granted" else "Tap to grant permission",onNotificationAccess)
@@ -1535,13 +1564,15 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                     }
                                 }
                                 run {
-                                    Text("Select an account only if these alerts are for that account. If the source tracks several accounts, leave it unassigned and review.",color=UiPalette.muted,fontSize=10.sp)
-                                    TextButton(onClick={
-                                        val count=BankNotificationListener.replayActive(packageName)
-                                        dialogMessage=when(count){
-                                            null->"Notification listener not connected. Check Android notification access."
-                                            0->"No active $appName notifications. New alerts will be captured as they arrive."
-                                            else->"Rechecking $count active $appName notifications. See Diagnostics for the result."
+                                    Text("Automatic matching uses bank and account type. Add masked-number rules for multiple accounts; choose a fallback only if every alert belongs to it.",color=UiPalette.muted,fontSize=10.sp)
+                                    TextButton(enabled=!operationBusy&&!captureActionBusy,onClick={
+                                        captureActionBusy=true;scope.launch{
+                                            try{
+                                                val result=BankNotificationListener.replayActive(packageName)
+                                                dialogMessage=result?.description?:"Notification listener not connected. Check Android notification access."
+                                                captureDiagnosticsVersion++
+                                            }catch(e:Exception){dialogMessage=e.message?:"Could not read alerts."}
+                                            finally{captureActionBusy=false}
                                         }
                                     }){Text("Recheck active $appName alerts")}
                                 }
@@ -1559,7 +1590,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             item(key="settings-reader-1") {
                 SettingsGroupLabel("ON-SCREEN READER")
                 Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=UiPalette.panel),border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.07f))) {
-                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.padding(UiPalette.space(14,8)),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                         Text("Read transactions from your banking app",color=UiPalette.text,fontWeight=FontWeight.SemiBold)
                         Text("Open Scotia, TD or Wealthsimple, use the floating Read transactions control, then return here to review the extracted text.",color=UiPalette.muted,fontSize=11.sp)
                         SettingsActionRow("Accessibility permission","Enable the manual on-screen reader",{context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))})
@@ -1575,7 +1606,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             item(key="settings-diagnostics-1") {
                 SettingsGroupLabel("DIAGNOSTICS")
                 Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=UiPalette.panel),border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.07f))) {
-                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.padding(UiPalette.space(14,8)),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                         Text("LATEST CAPTURE",color=UiPalette.muted,fontSize=9.sp,fontFamily=FontFamily.Monospace,letterSpacing=1.1.sp)
                         Text(lastCaptureEvent,color=UiPalette.text,fontSize=12.sp)
                         if(lastCapturePackage.isNotBlank()) Text("Source: "+lastCapturePackage,color=UiPalette.muted,fontSize=10.sp)
@@ -1639,7 +1670,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             }
                     }
                     "categories" -> {
-                items(budgetCategories,key={"budget-category-list-"+it.name}){category->
+                if(compactFor("Budget")||UiPalette.dense){
+                    items(budgetCategories.chunked(2),key={group->"budget-category-pair-"+group.joinToString("|"){it.name}}){group->
+                        BudgetCategoryRow(group,summary,data.planning.limits,selectedMonth,selectedCategory,
+                            {category->selectedCategory=category.name;parentTab="Budget";selectedTab="Category Detail"},{budgetCategory=it})
+                    }
+                }else items(budgetCategories,key={"budget-category-list-"+it.name}){category->
                     val categoryPlan=data.planning.limits.firstOrNull{it.month==selectedMonth.toString()&&it.category==category.name}
                     BudgetCategoryTile(category,summary.categories[category.name]?:0L,categoryPlan,selectedCategory==category.name,
                         {selectedCategory=category.name;parentTab="Budget";selectedTab="Category Detail"},{budgetCategory=category})
@@ -1696,6 +1732,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     FilledTonalButton(onClick={showReviewInbox=true},modifier=Modifier.weight(1f)){Text("Review inbox · ${reviewCount+duplicateCount}")}
                     OutlinedButton(onClick={showCalendar=true}){Text("Calendar")}
                 }}
+                item(key="activity-capture-log"){LatestCaptureResult(viewModel){showCaptureInbox=true}}
                 item(key="activity-selection"){
                     Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -1742,7 +1779,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         else InvestmentTracking.householdRows(activityRows,accounts).filter { it.status == "POSTED" && (it.kind == "PURCHASE" || it.kind == "FEE") }.sumOf { txCad(it) } -
                             InvestmentTracking.householdRows(activityRows,accounts).filter { it.status == "POSTED" && it.kind == "REFUND" }.sumOf { txCad(it) }
                     Surface(Modifier.fillMaxWidth(), color = UiPalette.panel, shape = RoundedCornerShape(18.dp), border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .08f))) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Column(Modifier.padding(UiPalette.space(16,10)), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Text(monthName.uppercase(Locale.CANADA),color=UiPalette.muted,fontSize=10.sp,fontFamily=FontFamily.Monospace)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1812,7 +1849,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 if (showAdvancedFilters) {
                     item(key="activity-filters-3") {
                         Surface(Modifier.fillMaxWidth(), color = UiPalette.panel, shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .08f))) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.padding(UiPalette.space(14,8)), verticalArrangement = Arrangement.spacedBy(UiPalette.space(10,6))) {
                                 Text("REFINE RESULTS", color = UiPalette.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.4.sp)
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedTextField(value = minAmountText, onValueChange = { minAmountText = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } }, modifier = Modifier.weight(1f), label = { Text("Min amount ($)") }, singleLine = true)
@@ -1859,7 +1896,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 if (displayedActivity.isEmpty()) {
                     item(key="activity-ledger-1") {
                         Surface(Modifier.fillMaxWidth(), color = UiPalette.panel, shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .08f))) {
-                            Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(UiPalette.space(8,4))) {
                                 Text("NO ACTIVITY FOUND", color = UiPalette.secondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
                                 Text("Try changing your search or filters, or import a bank CSV.", color = UiPalette.muted, fontSize = 12.sp)
                             }
@@ -1872,7 +1909,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     activityGroups.forEach{(day,entries)->
                     if(day.isNotBlank())stickyHeader(key="activity-day-"+day){
                         Surface(color=UiPalette.background,modifier=Modifier.fillMaxWidth()){
-                            Text(day,Modifier.padding(horizontal=3.dp,vertical=7.dp),fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=UiPalette.muted)
+                            Text(day,Modifier.padding(horizontal=3.dp,vertical=UiPalette.space(7,3)),fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=UiPalette.muted)
                         }
                     }
                     items(entries, key = { it.key }) { entry ->
@@ -1883,21 +1920,18 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             Surface(Modifier.fillMaxWidth().combinedClickable(onClick={transferDetailId=tx.id},onLongClick={openReview(tx)},onLongClickLabel="Review transfer"),
                                 color = UiPalette.panel, shape = RoundedCornerShape(15.dp),
                                 border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.accent.copy(alpha = .22f))) {
-                                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(if (tx.kind == "CARD_PAYMENT") "LINKED CARD PAYMENT" else "LINKED TRANSFER",
-                                            color = UiPalette.accent, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                                        Text(if(from.currency==to.currency)moneyForCurrency(tx.amountMinor,tx.currency) else "FX transfer", fontWeight = FontWeight.SemiBold,
-                                            fontFamily = FontFamily.Monospace, color = UiPalette.accent)
+                                Row(Modifier.fillMaxWidth().padding(horizontal=UiPalette.space(12,8),vertical=UiPalette.space(9,5)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                    Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                                        Text(if(tx.kind=="CARD_PAYMENT")"LINKED CARD PAYMENT" else "LINKED TRANSFER",fontSize=9.sp,color=UiPalette.accent,fontFamily=FontFamily.Monospace)
+                                        Text(from.sourceAccount+" → "+to.sourceAccount,fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=UiPalette.text,maxLines=2)
+                                        Text("− "+(if(from.currency!=to.currency)moneyForCurrency(from.amountMinor,from.currency)+" · " else "")+from.merchant+" · "+StatementDates.localDay(from.occurredAt),
+                                            color=UiPalette.secondary,fontSize=10.sp)
+                                        Text("+ "+(if(from.currency!=to.currency)moneyForCurrency(to.amountMinor,to.currency)+" · " else "")+to.merchant+" · "+StatementDates.localDay(to.occurredAt),
+                                            color=UiPalette.secondary,fontSize=10.sp)
                                     }
-                                    Text(from.sourceAccount + " → " + to.sourceAccount, fontWeight = FontWeight.SemiBold, color = UiPalette.text)
-                                    Text("− " + (if(from.currency!=to.currency)moneyForCurrency(from.amountMinor,from.currency)+" · " else "") + from.merchant + " · " + SimpleDateFormat("MMM d, yyyy",Locale.CANADA).format(Date(from.occurredAt)),
-                                        color = UiPalette.secondary, fontSize = 12.sp)
-                                    Text("+ " + (if(from.currency!=to.currency)moneyForCurrency(to.amountMinor,to.currency)+" · " else "") + to.merchant + " · " + SimpleDateFormat("MMM d, yyyy",Locale.CANADA).format(Date(to.occurredAt)),
-                                        color = UiPalette.accent, fontSize = 12.sp)
-                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                        Text("Two account entries",Modifier.weight(1f),color=UiPalette.muted,fontSize=10.sp)
-                                        TextButton(onClick={openReview(tx)}){Text("Review")}
+                                    Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(1.dp)){
+                                        Text(if(from.currency==to.currency)moneyForCurrency(tx.amountMinor,tx.currency) else "FX transfer",color=UiPalette.accent,fontSize=13.sp,fontWeight=FontWeight.SemiBold,fontFamily=FontFamily.Monospace)
+                                        IconButton(onClick={openReview(tx)},modifier=Modifier.size(36.dp)){Icon(Icons.Filled.RateReview,"Review linked transfer",tint=UiPalette.accent,modifier=Modifier.size(19.dp))}
                                     }
                                 }
                             }
@@ -1905,14 +1939,14 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             .reviewSwipe(!selectActivity,{openReview(tx)},{openTransaction(tx)}),
                             color = if(tx.id in selectedVisibleIds&&selectActivity)UiPalette.selected else UiPalette.panel, shape = RoundedCornerShape(15.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, if(tx.id in selectedVisibleIds&&selectActivity)UiPalette.accent else UiPalette.outline.copy(alpha = .06f))) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 13.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = UiPalette.space(10,7), vertical = UiPalette.space(13,4)), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 if(selectActivity)Checkbox(checked=tx.id in selectedVisibleIds,enabled=tx.id in selectableActivityIds,onCheckedChange={toggleActivity(tx.id)},modifier=Modifier.size(36.dp))
                                 Surface(color = UiPalette.inset, shape = RoundedCornerShape(12.dp)) {
-                                    Box(Modifier.size(42.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                                    Box(Modifier.size(UiPalette.space(42,32)), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                         TransactionCategoryIcon(tx.category, tx.kind)
                                     }
                                 }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(UiPalette.space(4,1))) {
                                     Text(tx.merchant, color = UiPalette.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     Text((if(FinancePlanning.validSplits(tx,splitsById[tx.id].orEmpty())) "Split categories" else tx.category) + "  ·  " + tx.sourceAccount, color = UiPalette.muted, fontSize = 10.sp, maxLines = 1)
                                     Text(sourceLabel(tx,data.notificationChannels[tx.id].orEmpty()),fontSize=10.sp,color=UiPalette.muted,maxLines=1)
@@ -1964,7 +1998,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             onDismissRequest = { showTransferMatchDialog = false },
             title = { Text(if (showDismissedMatches) "Dismissed transfer pairs" else "Possible transfer matches") },
             text = {
-                LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyColumn(Modifier.heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(UiPalette.space(10,6))) {
                     item {
                         Text("Link two existing transactions to show one transfer in Activity. Rejecting a pair keeps both records; no link needed confirms just that transaction.", style = MaterialTheme.typography.bodySmall)
                         TextButton(onClick = { showDismissedMatches = !showDismissedMatches }) {
@@ -2019,7 +2053,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             onDismissRequest = { transferDetailId = null },
             title = { Text(if (row?.kind == "CARD_PAYMENT") "Linked card payment" else "Linked transfer") },
             text = {
-                Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(UiPalette.space(10,6))) {
                     if (row == null || other == null) Text("The linked records are unavailable or still updating. Close and reopen if needed.")
                     else {
                         val from = if (row.direction == "OUTFLOW") row else other
@@ -2086,7 +2120,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             var kind by remember(id) { mutableStateOf(tx.kind.takeIf { it in options } ?: options.first()) }
             AlertDialog(onDismissRequest = { standaloneId = null }, title = { Text("No link needed") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(UiPalette.space(8,4))) {
                         Text(tx.sourceAccount + " · " + tx.merchant + " · " + moneyForCurrency(tx.amountMinor,tx.currency))
                         Text("Confirm this as a standalone transaction. Choose how it should count in your budget. Transfers/card payments remain excluded from income and expenses.", style = MaterialTheme.typography.bodySmall)
                         FilterDropdown("Count as", kind, options) { kind = it }
@@ -2126,7 +2160,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             shape = RoundedCornerShape(14.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .08f))
                         ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.padding(UiPalette.space(12,8)), verticalArrangement = Arrangement.spacedBy(UiPalette.space(8,4))) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                     Text(if (group.confidence >= 78) "HIGH CONFIDENCE" else "REVIEW MATCH", color = if (group.confidence >= 78) UiPalette.accent else UiPalette.warning, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
                                     Text("${group.confidence}% match", color = UiPalette.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
@@ -2237,7 +2271,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             {quickReviewId=null;reviewFromInbox=false;openDuplicateScan()},
             {quickReviewId=null;reviewFromInbox=false;if(tx.transferGroupId!=null)transferDetailId=tx.id else showTransferMatchDialog=true},
             tx.takeIf{it.transferGroupId==null&&it.matchedTransactionId==null&&!it.linkIgnored&&it.status !in setOf("DUPLICATE_REVIEW","PENDING")&&it.kind!="HOLD"}?.let{row->{quickReviewId=null;reviewFromInbox=false;standaloneId=row.id}},
-            ::closeReview)
+            ::closeReview,{rule->viewModel.advancedDao.saveCaptureRule(rule)})
     }}
     if(showGlobalSearch)GlobalSearchDialog(data,quickActions+
         listOf(ChromeAction("Budget"){selectedTab="Budget"},ChromeAction("Portfolio"){selectedTab="Portfolio"},ChromeAction("Accounts"){parentTab=selectedTab;selectedTab="Accounts"},
@@ -2254,7 +2288,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         }
     },confirmButton={TextButton(onClick={showReconcilePicker=false}){Text("Cancel")}})
     if(showThemePicker)AlertDialog(onDismissRequest={showThemePicker=false},title={Text("App appearance")},text={
-        Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
+        Column(Modifier.heightIn(max=500.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(4.dp)){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){Text("Compact display",fontWeight=FontWeight.SemiBold);Text("Smaller cards, less spacing, same information",fontSize=11.sp,color=UiPalette.muted)}
+                Switch(checked=UiPalette.dense,onCheckedChange={UiPalette.dense=it;settingsPrefs.edit().putBoolean("ui_dense",it).apply()})
+            }
+            HorizontalDivider()
             UiPalette.choices.forEach{(id,label)->
                 Row(Modifier.fillMaxWidth().clickable{UiPalette.select(id);settingsPrefs.edit().putString("ui_theme",id).apply()}.padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically){
                     RadioButton(selected=UiPalette.theme==id,onClick={UiPalette.select(id);settingsPrefs.edit().putString("ui_theme",id).apply()});Text(label)
@@ -2651,7 +2690,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             onDismissRequest = { showBulkRenameDialog = false },
             title = { Text("Bulk find & replace") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(UiPalette.space(8,4))) {
                     Text("Find text in transaction names and replace every occurrence across your transaction history. Matching is case-insensitive.")
                     OutlinedTextField(
                         value = findText,
@@ -2852,7 +2891,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 viewModel.savePlanning{viewModel.planningDao.saveSavedSearch(value)};showSaveSearch=false
             }){Text("Save / replace")}},dismissButton={TextButton(onClick={showSaveSearch=false}){Text("Cancel")}})
     }
-    if(showCaptureInbox)CaptureInboxDialog(viewModel,{showCaptureInbox=false},{showCaptureInbox=false;selectedTab="Transactions"})
+    if(showCaptureInbox)CaptureInboxDialog(viewModel,{showCaptureInbox=false},{showCaptureInbox=false;selectedTab="Transactions"},{id->transactionById[id]?.let{openReview(it)}})
     if(showCaptureRules)CaptureRulesDialog(viewModel,data){showCaptureRules=false}
     if(showGmailImport)GmailLabelDialog(viewModel,data){showGmailImport=false}
     if(showIntegrity){
@@ -3074,7 +3113,7 @@ private fun TransactionEditor(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "Add transaction" else "Edit transaction") },
         text = {
-            Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(UiPalette.space(8,4))) {
                 if(onForeignLink!=null)OutlinedButton(onClick=onForeignLink,modifier=Modifier.fillMaxWidth()){Text("Link different-currency transfer")}
                 if (onDetails != null) OutlinedButton(onClick=onDetails,modifier=Modifier.fillMaxWidth()){Text("Splits, tags, notes & refunds")}
                 if (onViewLink != null) {
@@ -3247,11 +3286,11 @@ private fun AccountEditor(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "Add account" else "Edit account") },
         text = {
-            Column(Modifier.heightIn(max = 550.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.heightIn(max = 550.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(UiPalette.space(10,6))) {
                 Text("BANK OR FINANCIAL INSTITUTION", color = UiPalette.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.1.sp)
                 Box {
                     Surface(Modifier.fillMaxWidth().clickable { bankMenu = true }, color = UiPalette.raised, shape = RoundedCornerShape(13.dp), border = androidx.compose.foundation.BorderStroke(1.dp, UiPalette.outline.copy(alpha = .1f))) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(Modifier.padding(UiPalette.space(12,8)), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Surface(color = brand, shape = RoundedCornerShape(9.dp)) {
                                 Box(Modifier.size(36.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
                                     Text(institution.take(2).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)

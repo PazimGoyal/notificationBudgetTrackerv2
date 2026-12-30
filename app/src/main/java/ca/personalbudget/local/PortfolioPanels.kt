@@ -57,13 +57,13 @@ internal fun PortfolioOverviewPanel(overview:PortfolioPresentation.Overview,onAd
     val colors=listOf(mint,UiPalette.secondary,Color(0xFF66716E),Color(0xFFD7B987))
     val visible=overview.accounts.filterNot { it.account.archived }
     val archivedAccounts=overview.accounts.filter { it.account.archived }
-    Column(verticalArrangement=Arrangement.spacedBy(14.dp)){
+    Column(verticalArrangement=Arrangement.spacedBy(UiPalette.space(14,7))){
         if(showHeader)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Portfolio",fontSize=28.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
             TextButton(onClick=onAdd){Text("+ Account")}
         }
         if(showOverview)Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),color=surface,border=BorderStroke(1.dp,UiPalette.outline.copy(alpha=.07f))){
-            Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(11.dp)){
+            Column(Modifier.padding(UiPalette.space(14,8)),verticalArrangement=Arrangement.spacedBy(11.dp)){
                 Text("Net worth · CAD",color=muted,fontSize=11.sp)
                 Text(cad(overview.assets-overview.liabilities),fontFamily=FontFamily.Monospace,fontWeight=FontWeight.Medium,fontSize=29.sp)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -124,7 +124,7 @@ private fun AccountGrid(values:List<PortfolioPresentation.AccountValue>,overview
     val fontScale=LocalDensity.current.fontScale
     BoxWithConstraints(Modifier.fillMaxWidth()){
         val columns=if(maxWidth<320.dp||fontScale>1.25f)1 else if(maxWidth>=780.dp)4 else if(maxWidth>=540.dp)3 else 2
-        Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+        Column(verticalArrangement=Arrangement.spacedBy(UiPalette.space(10,5))){
             values.chunked(columns).forEach { row ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)){
                     row.forEach { value ->
@@ -152,7 +152,7 @@ private fun CompactAccountCard(value:PortfolioPresentation.AccountValue,overview
     }
     Surface(modifier.clickable(onClick=onOpen),shape=RoundedCornerShape(17.dp),color=surface,
         border=BorderStroke(1.dp,UiPalette.outline.copy(alpha=.08f))){
-        Column(Modifier.padding(12.dp).heightIn(min=144.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+        Column(Modifier.padding(UiPalette.space(12,7)).heightIn(min=UiPalette.space(144,110)),verticalArrangement=Arrangement.spacedBy(5.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Surface(shape=RoundedCornerShape(50),color=accent.copy(alpha=.06f),border=BorderStroke(1.dp,accent.copy(alpha=.19f))){
                     Box(Modifier.size(32.dp),contentAlignment=Alignment.Center){
@@ -251,11 +251,11 @@ internal fun AccountSpendingPanel(rows:List<SpendingByAccount.Row>,month:String,
     detail?.let{row->
         val entries=(if(outflow)row.outflowRows else row.expenseRows).sortedByDescending{it.occurredAt}
         AlertDialog(onDismissRequest={detail=null},title={Text(row.name+" · "+month)},text={
-            Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+            Column(verticalArrangement=Arrangement.spacedBy(UiPalette.space(6,3))){
                 Text((if(outflow)"Money out: " else "Net expenses: ")+cad(if(outflow)row.outflow else row.expenses),fontWeight=FontWeight.SemiBold)
                 if((if(outflow)row.outflowMissing else row.expenseMissing)>0)Text("Some transactions are missing CAD exchange rates.",color=UiPalette.warning,fontSize=11.sp)
                 if(entries.isEmpty())Text("No posted transactions for this view.",color=muted)
-                LazyColumn(Modifier.heightIn(max=390.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                LazyColumn(Modifier.heightIn(max=390.dp),verticalArrangement=Arrangement.spacedBy(UiPalette.space(6,3))){
                     items(entries,key={it.id}){tx->
                         Row(Modifier.fillMaxWidth().clickable{detail=null;onTransaction(tx)}.padding(vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             Column(Modifier.weight(1f)){

@@ -36,7 +36,7 @@ internal fun GlobalSearchDialog(data:BudgetData,actions:List<ChromeAction>,close
     val tx=if(q.isEmpty())emptyList() else data.transactions.filter{it.merchant.contains(q,true)||it.sourceAccount.contains(q,true)||it.category.contains(q,true)}.sortedByDescending{it.occurredAt}.take(60)
     val options=actions.filter{q.isEmpty()||it.label.contains(q,true)}
     AlertDialog(onDismissRequest=close,title={Text("Search everything")},text={
-        Column(Modifier.heightIn(max=540.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Column(Modifier.heightIn(max=540.dp),verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
             OutlinedTextField(query,{query=it},label={Text("Accounts, merchants, categories, actions")},singleLine=true,modifier=Modifier.fillMaxWidth())
             LazyColumn(Modifier.heightIn(max=430.dp)){
                 if(accounts.isNotEmpty())item{Text("Accounts",color=UiPalette.accent,fontWeight=FontWeight.Medium)}

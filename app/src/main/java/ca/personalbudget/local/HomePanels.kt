@@ -51,12 +51,13 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
     var presetName by remember(screen){mutableStateOf("")}
     var presetDialog by remember(screen){mutableStateOf(false)}
     var widgetEditor by remember(screen){mutableStateOf(false)}
+    var widgetGallery by remember(screen){mutableStateOf(false)}
     var editWidgetId by remember(screen){mutableStateOf<String?>(null)}
     val customOptions=selected.mapNotNull{id->DashboardWidgets.decode(id)?.let{w->HomeDashboard.Option(id,w.label(accounts),w.size.label+" · "+w.style.label)}}
     val byId=(options+customOptions).associateBy{it.id}
     val visible=selected.filter{it in byId}
     AlertDialog(onDismissRequest=onDismiss,title={Text("Customize "+ScreenLayouts.label(screen))},text={
-        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Column(verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
             Text("${visible.size} cards selected",color=muted,fontSize=12.sp)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 FilterChip(selected=!adding,onClick={adding=false},label={Text("My cards (${visible.size})")},modifier=Modifier.weight(1f))
@@ -76,6 +77,7 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
                 if(ScreenLayouts.supportsCompact(screen))OutlinedButton(onClick={editWidgetId=null;widgetEditor=true},modifier=Modifier.weight(1f)){Text("+ Custom widget")}
                 OutlinedButton(onClick={presetDialog=true},modifier=Modifier.weight(1f)){Text("Presets")}
             }
+            if(ScreenLayouts.supportsCompact(screen)&&adding)TextButton(onClick={widgetGallery=true}){Text("Browse widget & chart gallery")}
             if(adding)OutlinedTextField(search,{search=it},label={Text("Search available cards")},singleLine=true,modifier=Modifier.fillMaxWidth())
             LazyColumn(Modifier.heightIn(max=270.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                 if(!adding){
@@ -129,13 +131,31 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
             }
         }
     },confirmButton={TextButton(onClick={onSave(ScreenLayouts.normalize(screen,selected,categories),compactSelection)}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+    if(widgetGallery)AlertDialog(onDismissRequest={widgetGallery=false},title={Text("Widget & chart gallery")},text={
+        val templates=remember{DashboardWidgets.templates()}
+        LazyColumn(Modifier.heightIn(max=440.dp),verticalArrangement=Arrangement.spacedBy(UiPalette.space(6,3))){
+            items(templates,key={it.instance}){spec->
+                Row(Modifier.fillMaxWidth().clickable{
+                    selected=selected+DashboardWidgets.encode(spec.copy(instance=java.util.UUID.randomUUID().toString()))
+                    widgetGallery=false;adding=false
+                }.padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){
+                        Text(spec.label(accounts),fontWeight=FontWeight.Medium)
+                        Text(spec.style.label+" · "+spec.size.label,fontSize=11.sp,color=muted)
+                    }
+                    Text("+ Add",color=mint,fontSize=12.sp)
+                }
+                HorizontalDivider()
+            }
+        }
+    },confirmButton={TextButton(onClick={widgetGallery=false}){Text("Close")}})
     if(widgetEditor)CustomWidgetEditor(editWidgetId?.let(DashboardWidgets::decode),accounts,categories,{widgetEditor=false}){spec->
         val encoded=DashboardWidgets.encode(spec)
         selected=if(editWidgetId==null)selected+encoded else selected.map{if(it==editWidgetId)encoded else it}
         widgetEditor=false;adding=false
     }
     if(presetDialog)AlertDialog(onDismissRequest={presetDialog=false},title={Text("Layout presets")},text={
-        Column(Modifier.heightIn(max=400.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Column(Modifier.heightIn(max=400.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
             Field("Preset name",presetName){presetName=it.take(60)}
             OutlinedButton(enabled=presetName.trim().isNotBlank()&&presetKey!=null,onClick={
                 val name=presetName.trim()
@@ -280,9 +300,9 @@ internal fun CompactMetricPair(screen:String,ids:List<String>,c:HomeCardData,hou
         // Preserve readable one-column tiles for truly narrow widths or large accessibility fonts.
         if(metrics.size==2&&maxWidth>=260.dp&&LocalDensity.current.fontScale<=1.4f){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                metrics.forEach{metric->Tile(metric,Modifier.weight(1f).heightIn(min=112.dp))}
+                metrics.forEach{metric->Tile(metric,Modifier.weight(1f).heightIn(min=UiPalette.space(112,82)))}
             }
-        }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+        }else Column(verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
             metrics.forEach{metric->Tile(metric,Modifier.fillMaxWidth())}
         }
     }
@@ -529,8 +549,24 @@ internal fun EmptyScreenLayout(onEdit:()->Unit){
 }
 
 @Composable
-internal fun BudgetCategoryTile(category:Category,spent:Long,plan:MonthlyCategoryLimit?,selected:Boolean,onOpen:(()->Unit)?,onEdit:()->Unit){
+internal fun BudgetCategoryTile(category:Category,spent:Long,plan:MonthlyCategoryLimit?,selected:Boolean,onOpen:(()->Unit)?,onEdit:()->Unit,modifier:Modifier=Modifier.fillMaxWidth(),compact:Boolean=false){
     val limit=plan?.amount?:category.monthlyBudgetMinor
+    if(compact){
+        Surface(modifier=modifier.then(if(onOpen!=null)Modifier.clickable(onClick=onOpen)else Modifier),color=UiPalette.panel,
+            shape=RoundedCornerShape(13.dp),border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.08f))){
+            Column(Modifier.padding(UiPalette.space(11,8)),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                Text(category.name+(if(plan?.fixed==true)" · Fixed" else "")+(if(selected)" ✓" else ""),fontSize=12.sp,fontWeight=FontWeight.SemiBold,color=mint,maxLines=2)
+                Text(cad(spent),fontSize=18.sp,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.SemiBold)
+                Text(if(limit>0)"of "+cad(limit) else "No limit",fontSize=10.sp,color=muted)
+                if(limit>0){
+                    LinearProgressIndicator(progress={(spent.toDouble()/limit).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp),color=if(spent>limit)rose else mint)
+                    Text(if(limit>=spent)cad(limit-spent)+" left" else cad(spent-limit)+" over",fontSize=10.sp,color=if(limit>=spent)muted else rose)
+                }
+                TextButton(onClick=onEdit,contentPadding=PaddingValues(horizontal=3.dp,vertical=0.dp),modifier=Modifier.heightIn(min=32.dp)){Text(if(limit>0)"Edit limit" else "Set budget",fontSize=11.sp)}
+            }
+        }
+        return
+    }
     FinanceCard(category.name+(if(plan?.fixed==true)" · Fixed" else "")+(if(selected)"  ✓" else "")){
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f).then(if(onOpen!=null)Modifier.clickable(onClick=onOpen)else Modifier)){
@@ -544,5 +580,21 @@ internal fun BudgetCategoryTile(category:Category,spent:Long,plan:MonthlyCategor
             Text(if(remaining>=0)cad(remaining)+" remaining" else cad(kotlin.math.abs(remaining))+" over budget",color=if(remaining>=0)muted else rose,fontSize=12.sp)
         }
         if(onOpen!=null)TextButton(onClick=onOpen){Text("View category activity")}
+    }
+}
+
+
+@Composable internal fun BudgetCategoryRow(categories:List<Category>,summary:MonthlySummary,plans:List<MonthlyCategoryLimit>,
+    month:YearMonth,selected:String?,onOpen:(Category)->Unit,onEdit:(Category)->Unit){
+    BoxWithConstraints(Modifier.fillMaxWidth()){
+        val two=maxWidth>=260.dp&&LocalDensity.current.fontScale<=1.4f
+        @Composable fun Tile(category:Category,modifier:Modifier){
+            BudgetCategoryTile(category,summary.categories[category.name]?:0L,plans.firstOrNull{it.month==month.toString()&&it.category==category.name},
+                selected==category.name,{onOpen(category)},{onEdit(category)},modifier,compact=true)
+        }
+        if(two)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)){
+            categories.forEach{Tile(it,Modifier.weight(1f))}
+            if(categories.size==1)Spacer(Modifier.weight(1f))
+        }else Column(verticalArrangement=Arrangement.spacedBy(6.dp)){categories.forEach{Tile(it,Modifier.fillMaxWidth())}}
     }
 }

@@ -38,7 +38,7 @@ internal fun newId() = UUID.randomUUID().toString()
 @Composable
 internal fun FinanceCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxWidth(), shape=RoundedCornerShape(16.dp), color=UiPalette.panel) {
-        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(UiPalette.space(16,10)),verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))) {
             Text(title,color=mint,fontWeight=FontWeight.SemiBold)
             content()
         }
@@ -72,7 +72,7 @@ internal fun Choice(label: String, value: String, items: List<Pair<String,String
 @Composable
 internal fun FinanceDialog(title: String, close: ()->Unit, save: ()->Unit, valid: Boolean = true, content: @Composable ColumnScope.()->Unit) {
     AlertDialog(onDismissRequest=close,title={Text(title)},text={
-        Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp),content=content)
+        Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(UiPalette.space(10,5)),content=content)
     }, confirmButton={TextButton(onClick=save,enabled=valid){Text("Save")}},dismissButton={TextButton(onClick=close){Text("Cancel")}})
 }
 
@@ -458,7 +458,7 @@ internal fun AccountReconciliationDialog(vm:BudgetViewModel,account:FinancialAcc
         else -> "Actual bank balance"
     }
     AlertDialog(onDismissRequest={if(!saving)close()},title={Text("Reconcile "+account.name)},text={
-        Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(UiPalette.space(10,5))){
             val saved=result
             if(saved!=null){
                 Text(if(update)"Account balance updated" else "Balance check saved",color=mint,fontWeight=FontWeight.SemiBold)

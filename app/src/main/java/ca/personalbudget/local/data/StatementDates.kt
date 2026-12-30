@@ -12,8 +12,8 @@ import java.util.Locale
 
 object StatementDates {
     private val numeric = Regex("""^(\d{1,2})([/-])(\d{1,2})\2(\d{4})(?:[ T](\d{1,2}:\d{2}(?::\d{2})?))?$""")
-    private fun formatter(pattern: String) =
-        DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern(pattern).toFormatter(Locale.CANADA).withResolverStyle(ResolverStyle.STRICT)
+    private fun formatter(pattern: String, locale: Locale = Locale.CANADA) =
+        DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern(pattern).toFormatter(locale).withResolverStyle(ResolverStyle.STRICT)
 
     fun localDay(millis: Long): LocalDate = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
     fun endOfDay(millis: Long): Long = localDay(millis).plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() - 1
@@ -79,7 +79,10 @@ object StatementDates {
             else -> listOf("uuuu-MM-dd","uuuuMMdd")
         }
         for (pattern in datePatterns) {
+            // Canadian CLDR abbreviations can include a period (e.g. Dec.). Bank screens
+            // also use the standard unpunctuated English forms. Both are unambiguous.
             val d = runCatching { LocalDate.parse(text, formatter(pattern)) }.getOrNull()
+                ?: runCatching { LocalDate.parse(text, formatter(pattern, Locale.ENGLISH)) }.getOrNull()
             if (d != null && d.year in 1900..2200) return d.atStartOfDay(zone).toInstant().toEpochMilli()
         }
         if (format != "YYYYMMDD") {

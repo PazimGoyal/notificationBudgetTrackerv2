@@ -22,13 +22,22 @@ object ImportReconciler {
         if (a.accountId != null && b.accountId != null) a.accountId == b.accountId
         else a.sourceAccount.isNotBlank() && a.sourceAccount.equals(b.sourceAccount, true)
 
+    /** A formerly unassigned alert may match a newly mapped receipt, but is never a strong match. */
+    private fun unassignedNotificationPair(a:Transaction,b:Transaction):Boolean =
+        (a.accountId==null||b.accountId==null)&&
+        a.transferGroupId==null&&b.transferGroupId==null&&a.matchedTransactionId==null&&b.matchedTransactionId==null&&
+        a.status!="PENDING"&&b.status!="PENDING"&&
+        NotificationDuplicates.sources(a,emptyList()).intersect(NotificationDuplicates.sources(b,emptyList())).isNotEmpty()&&
+        daysNearAndSimilar(a,b)
+    private fun daysNearAndSimilar(a:Transaction,b:Transaction)=StatementDates.daysApart(a.occurredAt,b.occurredAt)<=2&&similarity(a.merchant,b.merchant)>=0.9
+
     fun swappedDate(a: Long,b: Long): Boolean {
         val x = StatementDates.localDay(a); val y = StatementDates.localDay(b)
         return x != y && x.year == y.year && x.monthValue == y.dayOfMonth && x.dayOfMonth == y.monthValue
     }
 
     fun possible(a: Transaction, b: Transaction): Boolean =
-        sameAccount(a, b) && a.currency.equals(b.currency, true) && a.amountMinor == b.amountMinor &&
+        (sameAccount(a,b)||unassignedNotificationPair(a,b)) && a.currency.equals(b.currency, true) && a.amountMinor == b.amountMinor &&
             a.direction == b.direction && a.kind != "HOLD" && b.kind != "HOLD" &&
             ((StatementDates.daysApart(a.occurredAt,b.occurredAt) <= 2 &&
                 (similarity(a.merchant,b.merchant) >= 0.4 || StatementDates.daysApart(a.occurredAt,b.occurredAt) == 0L)) ||

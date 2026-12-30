@@ -40,7 +40,7 @@ private fun bps(text:String):Int?=Money.parse(text)?.takeIf{it in Int.MIN_VALUE.
     var editScenario by remember{mutableStateOf(false)}
     val allocation=remember(data.accounts,data.holdings,balances,a.allocationTarget,usd,inr){AdvancedPlanning.allocation(data.accounts,data.holdings,balances,a.allocationTarget,usd,inr)}
     AlertDialog(onDismissRequest=close,title={Text("Wealth planning")},text={
-        Column(Modifier.heightIn(max=550.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        Column(Modifier.heightIn(max=550.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(UiPalette.space(10,5))){
             Choice("Section",tab,listOf("Mortgage","Registered","Returns","Allocation","Projection","Maturities & dividends").map{it to it}){tab=it}
             when(tab){
                 "Mortgage"->{

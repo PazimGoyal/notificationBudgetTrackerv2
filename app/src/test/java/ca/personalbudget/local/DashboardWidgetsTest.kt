@@ -54,4 +54,26 @@ class DashboardWidgetsTest {
         assertFalse(QuickReview.canApprove(row,account.copy(archived=true)))
         assertFalse(QuickReview.canApprove(row,null))
     }
+    @Test fun galleryMetricsAndChartsUseRealLedgerData(){
+        val rows=listOf(tx(1,amount=1000),tx(2,amount=3000),tx(3,"TRANSFER",amount=900),tx(4,"REFUND",amount=200,direction="INFLOW"),
+            tx(5,status="REVIEW").copy(accountId=null),tx(6,status="DUPLICATE_REVIEW"),tx(7,status="PENDING"),
+            tx(8,amount=800).copy(occurredAt=month.minusMonths(1).atDay(3).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()))
+        val accounts=listOf(account,other);val balances=mapOf("a" to 10_000L,"b" to 20_000L)
+        val portfolio=PortfolioPresentation.overview(accounts,emptyList(),balances,rows,null,null)
+        fun calc(metric:DashboardWidgets.Metric,style:DashboardWidgets.Style=DashboardWidgets.Style.NUMBER)=
+            DashboardWidgets.calculate(DashboardWidgets.Spec(metric=metric,size=DashboardWidgets.Size.MEDIUM,style=style),month,rows,accounts,balances,portfolio,emptyList(),null,null,listOf(Category("Food")))
+        assertEquals(4000L,calc(DashboardWidgets.Metric.GROSS_PURCHASES).amount)
+        assertEquals(2000L,calc(DashboardWidgets.Metric.AVG_PURCHASE).amount)
+        assertEquals(3000L,calc(DashboardWidgets.Metric.LARGEST_PURCHASE).amount)
+        assertEquals(900L,calc(DashboardWidgets.Metric.TRANSFER_OUT).amount)
+        assertEquals(1L,calc(DashboardWidgets.Metric.UNASSIGNED_COUNT).amount)
+        assertEquals(1L,calc(DashboardWidgets.Metric.DUPLICATE_COUNT).amount)
+        assertEquals(3800L,calc(DashboardWidgets.Metric.EXPENSES,DashboardWidgets.Style.CUMULATIVE).chartPoints.last().value)
+        assertEquals(3800L,calc(DashboardWidgets.Metric.EXPENSES,DashboardWidgets.Style.WEEKLY).chartPoints.sumOf{it.value})
+        val history=calc(DashboardWidgets.Metric.EXPENSES,DashboardWidgets.Style.HISTORY)
+        assertEquals(6,history.chartPoints.size)
+        assertEquals(800L,history.chartPoints[4].value)
+        assertEquals(3800L,calc(DashboardWidgets.Metric.EXPENSES,DashboardWidgets.Style.CATEGORY_RANK).segments.sumOf{it.value})
+        assertTrue(DashboardWidgets.templates().all{DashboardWidgets.valid(it)&&DashboardWidgets.decode(DashboardWidgets.encode(it))==it})
+    }
 }

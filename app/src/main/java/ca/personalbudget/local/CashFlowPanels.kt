@@ -63,7 +63,7 @@ private val amber get() = UiPalette.warning
         val liquid=data.accounts.filter{!it.archived&&it.type in setOf("CHEQUING","SAVINGS","CASH")}.map{a->Money.cad(balances[a.id]?:a.balanceMinor,a.currency,usd,inr)}
         val opening=if(current&&liquid.isNotEmpty()&&liquid.all{it!=null}&&f.excluded==0)liquid.filterNotNull().sum()else null
         AlertDialog(onDismissRequest={calendar=false},title={Text("Cash-flow calendar · $month")},text={
-            Column(Modifier.heightIn(max=510.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Column(Modifier.heightIn(max=510.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
                 if(opening!=null)Detail("Recorded liquid balance today",planningCad(opening))
                 Text("Scheduled income and unpaid bills only. Credit-card repayments, reserves and other spending must be separately planned. Overdue bills are shown today. Same-day income is assumed recorded or still pending.",style=MaterialTheme.typography.bodySmall)
                 var running=opening
@@ -88,7 +88,7 @@ private val amber get() = UiPalette.warning
     var deleteIncome by remember{mutableStateOf<IncomeSchedule?>(null)}
     val monthly=adv.monthlyReserve.filter{it.month==month.toString()}
     AlertDialog(onDismissRequest=close,title={Text("Paycheques & sinking funds")},text={
-        Column(Modifier.heightIn(max=540.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Column(Modifier.heightIn(max=540.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(UiPalette.space(12,6))){
             Text("Recurring net income in CAD",fontWeight=FontWeight.SemiBold)
             Text("Schedules are estimates only; they do not create income transactions.",style=MaterialTheme.typography.bodySmall)
             Button(onClick={editIncome=IncomeSchedule(newId(),"",0,LocalDate.now().toString(),"BIWEEKLY")}){Text("Add income schedule")}
