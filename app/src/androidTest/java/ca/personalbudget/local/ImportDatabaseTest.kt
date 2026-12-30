@@ -32,6 +32,27 @@ class ImportDatabaseTest {
     }
     @After fun close() { db.close() }
 
+    @Test fun accountReconciliationPersistsSnapshotAndCheckAtomicallyWithoutLedgerEdits() = runBlocking {
+        val repository=BudgetRepository(db)
+        val now=System.currentTimeMillis()
+        val row=Transaction(sourceAccount=account.name,accountId=account.id,merchant="Purchase",amountMinor=500,
+            occurredAt=now-1000,capturedAt=now-1000,rawText="",status="POSTED",kind="PURCHASE",category="Other",
+            externalFingerprint="reconcile-db-test")
+        dao.insert(row)
+        val originalRows=dao.allTransactions()
+        val before=AccountLedger.balance(account,originalRows)
+        val checkOnly=repository.reconcileAccount(account,before,90_000,false,now)
+        assertEquals(account,dao.accountById(account.id))
+        assertEquals(checkOnly.check,db.planning().allChecks().single())
+        val applied=repository.reconcileAccount(account,before,90_000,true,now+1)
+        assertEquals(applied.account,dao.accountById(account.id))
+        assertEquals(0L,db.planning().allChecks().single().difference)
+        assertEquals(originalRows,dao.allTransactions())
+        assertTrue(runCatching{repository.reconcileAccount(account,before,80_000,true,now+2)}.isFailure)
+        assertEquals(applied.account,dao.accountById(account.id))
+        assertEquals(applied.check,db.planning().allChecks().single())
+    }
+
     @Test fun aggregateInvestmentImportIsIdempotentAndCannotOverwriteTotalValue() = runBlocking {
         val ws=FinancialAccount("ws","Wealthsimple",type="INVESTMENT",balanceMinor=120_000,updatedAt=0,
             valueTracked=true,contributionsThrough="1969-01-01",openingDepositsMinor=0)

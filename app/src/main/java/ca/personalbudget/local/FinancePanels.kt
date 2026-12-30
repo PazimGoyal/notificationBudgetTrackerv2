@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ca.personalbudget.local.data.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.YearMonth
@@ -441,20 +443,67 @@ internal fun GoalsPanel(vm: BudgetViewModel,data: BudgetData,balances: Map<Strin
 @Composable
 internal fun AccountReconciliationDialog(vm:BudgetViewModel,account:FinancialAccount,balance:Long,previous:AccountCheck?,close:()->Unit) {
     var actual by remember(account.id){mutableStateOf("")}
-    val parsed=Money.parse(actual)
-    FinanceDialog("Reconcile ${account.name}",close,{
-        vm.checkAccount(account.id,parsed!!);close()
-    },parsed!=null) {
-        Detail("Calculated now",moneyForCurrency(balance,account.currency))
-        Field("Actual bank balance (${account.currency})",actual){actual=it}
-        if(parsed!=null)Detail("Difference",moneyForCurrency(parsed-balance,account.currency),parsed!=balance)
-        Text("Enter a card or loan balance as positive debt. Compare both totals at the same point in time. Saving records the difference; it does not change the account balance or create a transaction.",color=muted,fontSize=12.sp)
-        previous?.let {
-            HorizontalDivider();Text("Last recorded check · "+StatementDates.localDay(it.checkedAt))
-            Detail("Bank balance",moneyForCurrency(it.bankBalance,it.currency));Detail("App balance",moneyForCurrency(it.appBalance,it.currency))
-            Detail("Difference",moneyForCurrency(it.difference,it.currency),it.difference!=0L)
-        }
+    var update by remember(account.id){mutableStateOf(true)}
+    var saving by remember(account.id){mutableStateOf(false)}
+    var error by remember(account.id){mutableStateOf<String?>(null)}
+    var result by remember(account.id){mutableStateOf<AccountReconciliation.Plan?>(null)}
+    val scope=rememberCoroutineScope()
+    val parsed=Money.parse(actual,account.currency)
+    val difference=parsed?.let{AccountReconciliation.difference(it,balance)}
+    val valid=parsed!=null&&difference!=null&&AccountReconciliation.validActual(account,parsed)
+    val label=when {
+        account.valueTracked -> "Actual total investment value"
+        account.type=="INVESTMENT" -> "Actual investment cash balance"
+        account.isLiability -> "Actual amount owed"
+        else -> "Actual bank balance"
     }
+    AlertDialog(onDismissRequest={if(!saving)close()},title={Text("Reconcile "+account.name)},text={
+        Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            val saved=result
+            if(saved!=null){
+                Text(if(update)"Account balance updated" else "Balance check saved",color=mint,fontWeight=FontWeight.SemiBold)
+                Detail("Previous calculated balance",moneyForCurrency(saved.previousBalance,account.currency))
+                Detail("Actual balance",moneyForCurrency(saved.check.bankBalance,account.currency))
+                Detail("Saved app balance",moneyForCurrency(saved.check.appBalance,account.currency))
+                Detail("Remaining difference",moneyForCurrency(saved.check.difference,account.currency),saved.check.difference!=0L)
+                Text("No transactions, transfer links or budget totals were changed.",color=muted,fontSize=12.sp)
+            }else{
+                Detail("Calculated balance",moneyForCurrency(balance,account.currency))
+                OutlinedTextField(actual,{actual=it;error=null},label={Text("$label (${account.currency})")},singleLine=true,
+                    enabled=!saving,modifier=Modifier.fillMaxWidth(),isError=actual.isNotBlank()&&!valid)
+                if(difference!=null)Detail("Difference",moneyForCurrency(difference,account.currency),difference!=0L)
+                if(account.isLiability)Text("Enter positive debt; a negative balance means a credit on the account.",color=muted,fontSize=12.sp)
+                if(account.valueTracked)Text("Include cash and investments. Contributions and holdings remain unchanged.",color=muted,fontSize=12.sp)
+                else if(account.type=="INVESTMENT")Text("Enter cash only; separately tracked holdings are already counted.",color=muted,fontSize=12.sp)
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(checked=update,onCheckedChange={update=it;error=null},enabled=!saving)
+                    Column(Modifier.weight(1f)){
+                        Text("Update account balance",fontWeight=FontWeight.Medium)
+                        Text(if(update)"Use the amount as a new current balance snapshot. Confirm it includes already posted transactions." else "Record the difference without changing the account.",color=muted,fontSize=12.sp)
+                    }
+                }
+                if(update)Text("Use the bank’s posted balance, not available funds or pending authorizations. Later posted activity will continue to affect this account.",color=muted,fontSize=12.sp)
+                error?.let{Text(it,color=MaterialTheme.colorScheme.error,fontSize=12.sp)}
+                previous?.let {
+                    HorizontalDivider();Text("Last recorded check · "+StatementDates.localDay(it.checkedAt))
+                    Detail("Bank balance",moneyForCurrency(it.bankBalance,it.currency));Detail("App balance",moneyForCurrency(it.appBalance,it.currency))
+                    Detail("Difference",moneyForCurrency(it.difference,it.currency),it.difference!=0L)
+                }
+            }
+        }
+    },confirmButton={
+        TextButton(enabled=result!=null||valid&&!saving,onClick={
+            if(result!=null)close() else {
+                saving=true;error=null
+                scope.launch{
+                    try{result=vm.reconcileAccount(account,balance,requireNotNull(parsed),update)}
+                    catch(cancelled:CancellationException){throw cancelled}
+                    catch(e:Exception){error=e.message?:"Could not reconcile the balance. Try again."}
+                    finally{saving=false}
+                }
+            }
+        }){Text(if(result!=null)"Done" else if(saving)"Saving…" else if(update)"Reconcile & update" else "Save check")}
+    },dismissButton={if(result==null)TextButton(onClick=close,enabled=!saving){Text("Cancel")}})
 }
 
 @Composable

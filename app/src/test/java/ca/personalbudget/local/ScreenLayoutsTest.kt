@@ -54,6 +54,24 @@ class ScreenLayoutsTest {
         }
         assertEquals(listOf("ledger","summary","filters"),ScreenLayouts.normalize("Transactions",listOf("ledger","summary","invalid")))
     }
+    @Test fun compactDefaultsAndSeparatedNumberCardsActuallyPairAcrossAllSupportedScreens() {
+        val defaults=ScreenLayouts.rows("Home",HomeDashboard.defaults,true)
+        assertEquals(listOf("net_worth","card_budget"),defaults.first())
+        assertEquals(listOf("weekly_trend"),defaults[1])
+        assertEquals(16,HomeDashboard.options.count{ScreenLayouts.compactMetric("Home",it.id)!=null})
+        val ids=listOf("net_worth","weekly_trend","investments","category_spending","card_balances","account_spending")
+        val packed=ScreenLayouts.rows("Home",ids,true)
+        assertEquals(listOf(listOf("net_worth","investments"),listOf("weekly_trend"),listOf("category_spending"),
+            listOf("card_balances"),listOf("account_spending")),packed)
+        assertTrue(ScreenLayouts.isCompactRow("Home",listOf("card_balances"),true))
+        assertFalse(ScreenLayouts.isCompactRow("Home",listOf("card_balances"),false))
+        assertFalse(ScreenLayouts.isCompactRow("Home",listOf("weekly_trend"),true))
+        ScreenLayouts.screens.filter{it!="Home"&&ScreenLayouts.supportsCompact(it)}.forEach{screen->
+            val items=listOf("metric:net_worth",ScreenLayouts.defaults(screen).first(),"metric:investments")
+            assertEquals(listOf("metric:net_worth","metric:investments"),ScreenLayouts.rows(screen,items,true).first())
+        }
+    }
+
     @Test fun compactRowsKeepOrderAndFullWidthCards() {
         val ids=listOf("income","expenses","weekly_trend","savings","savings_rate","net_worth")
         assertEquals(listOf(listOf("income","expenses"),listOf("weekly_trend"),listOf("savings","savings_rate"),listOf("net_worth")),
@@ -61,8 +79,8 @@ class ScreenLayoutsTest {
         assertEquals(ids.map{listOf(it)},ScreenLayouts.rows("Home",ids,false))
         val budget=listOf("metric:income","groups","metric:expenses","metric:savings","metric:savings_rate")
         val rows=ScreenLayouts.rows("Budget",budget,true)
-        assertEquals(listOf(listOf("metric:income"),listOf("groups"),listOf("metric:expenses","metric:savings"),listOf("metric:savings_rate")),rows)
-        assertEquals(budget,rows.flatten())
+        assertEquals(listOf(listOf("metric:income","metric:expenses"),listOf("groups"),listOf("metric:savings","metric:savings_rate")),rows)
+        assertEquals(budget.toSet(),rows.flatten().toSet())
         assertEquals(emptyList<List<String>>(),ScreenLayouts.rows("Budget",emptyList(),true))
         assertNull(ScreenLayouts.compactKey("Settings"))
         assertNotEquals(ScreenLayouts.compactKey("Home"),ScreenLayouts.compactKey("Budget"))
