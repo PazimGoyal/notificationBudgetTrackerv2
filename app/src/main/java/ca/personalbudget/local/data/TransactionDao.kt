@@ -760,6 +760,12 @@ interface TransactionDao {
         return count
     }
 
+    @Query("SELECT * FROM transactions WHERE accountId=:id")
+    suspend fun transactionsForAccount(id: String): List<Transaction>
+
+    @Query("UPDATE accounts SET balanceMinor=:balance, updatedAt=:asOf, snapshotRecordedAt=:recordedAt WHERE id=:id AND snapshotRecordedAt=:expectedRecordedAt")
+    suspend fun updateReconciledSnapshot(id: String, balance: Long, asOf: Long, recordedAt: Long, expectedRecordedAt: Long): Int
+
     @Query("UPDATE accounts SET balanceMinor=:balance, updatedAt=:asOf, snapshotRecordedAt=:recordedAt WHERE id=:id AND updatedAt<=:asOf")
     suspend fun updateAccountSnapshotIfNewer(id: String, balance: Long, asOf: Long, recordedAt: Long = System.currentTimeMillis()): Int
 

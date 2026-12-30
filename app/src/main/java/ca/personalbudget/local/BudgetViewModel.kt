@@ -65,6 +65,26 @@ class BudgetRepository(private val database: BudgetDatabase) {
                           mapping: CsvManager.ImportMapping, snapshot: StatementSnapshot?, approvedSkippedRows: Set<Int>) =
         CsvManager.importTransactions(database, preview, account, mapping, snapshot, approvedSkippedRows)
 
+    /** Read and write the snapshot and check in one database transaction. */
+    suspend fun reconcileAccount(expected: FinancialAccount, expectedBalance: Long, actual: Long,
+                                 updateBalance: Boolean, checkedAt: Long = System.currentTimeMillis()): AccountReconciliation.Plan =
+        database.withTransaction {
+            val current = requireNotNull(dao.accountById(expected.id)) { "Account no longer exists." }
+            val rows = dao.transactionsForAccount(expected.id)
+            require(current == expected && AccountLedger.balance(current, rows) == expectedBalance) {
+                "The account balance changed while you were reviewing it. Check the updated total and try again."
+            }
+            val plan = AccountReconciliation.plan(current, rows, actual, checkedAt, updateBalance)
+            if (updateBalance) {
+                require(dao.updateReconciledSnapshot(current.id, plan.account.balanceMinor,
+                    plan.account.updatedAt, plan.account.snapshotRecordedAt, current.snapshotRecordedAt) == 1) {
+                    "Could not update the account snapshot."
+                }
+            }
+            planningDao.saveAccountCheck(plan.check)
+            plan
+        }
+
     suspend fun undoImport(id: Long) = dao.undoCsvBatch(id)
 }
 
@@ -92,10 +112,9 @@ class BudgetViewModel(application: Application) : AndroidViewModel(application) 
             planningDao.saveRefundLink(RefundLink(refundId,purchaseId))
         }
     }
-    fun checkAccount(id: String, actual: Long) = savePlanning {
-        val account = requireNotNull(dao.accountById(id));
-        planningDao.saveAccountCheck(AccountCheck(id,System.currentTimeMillis(),actual,AccountLedger.balance(account,dao.allTransactions().filter { it.accountId == id }),account.currency))
-    }
+    suspend fun reconcileAccount(account: FinancialAccount, expectedBalance: Long, actual: Long, updateBalance: Boolean) =
+        repository.reconcileAccount(account, expectedBalance, actual, updateBalance)
+
     val dao = repository.dao
     val data = repository.data.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BudgetData())
     private val _busy = MutableStateFlow(false)

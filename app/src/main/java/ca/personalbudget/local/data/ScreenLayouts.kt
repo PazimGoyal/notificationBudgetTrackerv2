@@ -66,23 +66,39 @@ object ScreenLayouts {
         screen in native->"screen_layout_"+screen.lowercase(java.util.Locale.ROOT).replace(Regex("[^a-z0-9]+"),"_")
         else->null
     }
-    private val compactMetrics=setOf("income","expenses","savings","savings_rate")
+    private val compactMetrics=setOf(
+        "net_worth","card_budget","income","expenses","savings","savings_rate","household_budget",
+        "assets_debt","liquid_balances","investments","card_balances","bills","activity_review",
+        "refunds","spending_pace","mortgage_debt"
+    )
     fun supportsCompact(screen:String)=screen in setOf(HOME,"Budget","Portfolio",ACTIVITY,ACCOUNT_ACTIVITY,"Insights","Accounts","Bills & Subscriptions","Goals")
     fun compactKey(screen:String):String?=if(supportsCompact(screen))preferenceKey(screen)?.let{"compact_"+it}else null
     fun compactMetric(screen:String,id:String):String? {
         val metric=if(screen==HOME)id else if(id.startsWith(METRIC))id.removePrefix(METRIC) else return null
         return metric.takeIf{supportsCompact(screen)&&it in compactMetrics}
     }
-    /** Pair only adjacent simple number cards, preserving the user's order and full-width charts. */
+    fun isCompactRow(screen:String,row:List<String>,compact:Boolean):Boolean =
+        compact && row.isNotEmpty() && row.all { compactMetric(screen,it)!=null }
+
+    /** Pack numeric cards in pairs even when a full-width card occurs between them.
+     * A full-width card is deferred only until the pending pair is complete.
+     * Numeric and full-width relative order are preserved independently. */
     fun rows(screen:String,ids:List<String>,compact:Boolean):List<List<String>> {
         if(!compact||!supportsCompact(screen))return ids.map{listOf(it)}
         return buildList {
-            var i=0
-            while(i<ids.size){
-                if(i+1<ids.size&&compactMetric(screen,ids[i])!=null&&compactMetric(screen,ids[i+1])!=null){
-                    add(listOf(ids[i],ids[i+1]));i+=2
-                }else{add(listOf(ids[i]));i++}
+            var pending:String?=null
+            val deferred=mutableListOf<String>()
+            for(id in ids){
+                if(compactMetric(screen,id)!=null){
+                    val first=pending
+                    if(first==null)pending=id else {
+                        add(listOf(first,id));pending=null
+                        deferred.forEach{add(listOf(it))};deferred.clear()
+                    }
+                }else if(pending==null)add(listOf(id))else deferred.add(id)
             }
+            pending?.let{add(listOf(it))}
+            deferred.forEach{add(listOf(it))}
         }
     }
     fun required(screen:String):Set<String> = when(screen){

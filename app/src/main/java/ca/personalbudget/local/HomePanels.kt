@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ca.personalbudget.local.data.*
@@ -48,7 +49,14 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
                 FilterChip(selected=adding,onClick={adding=true},label={Text("Add cards")},modifier=Modifier.weight(1f))
             }
             if(!adding&&ScreenLayouts.supportsCompact(screen)){
-                FilterChip(selected=compactSelection,onClick={compactSelection=!compactSelection},label={Text("Compact number cards · 2 across")})
+                Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth()){
+                    Column(Modifier.weight(1f)){
+                        Text("Compact number cards · 2 across",fontSize=13.sp,fontWeight=FontWeight.Medium)
+                        Text("Pairs number cards; charts remain full width. Tap tiles for details.",color=muted,fontSize=11.sp)
+                    }
+                    Switch(checked=compactSelection,onCheckedChange={compactSelection=it})
+                }
+                if(compactSelection)Text("${visible.count{ScreenLayouts.compactMetric(screen,it)!=null}} selected number cards · ${ScreenLayouts.rows(screen,visible,true).count{it.size==2}} paired rows",color=muted,fontSize=11.sp)
             }
             if(adding)OutlinedTextField(search,{search=it},label={Text("Search available cards")},singleLine=true,modifier=Modifier.fillMaxWidth())
             LazyColumn(Modifier.heightIn(max=390.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
@@ -61,7 +69,7 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
                             Checkbox(checked=true,enabled=id !in required,onCheckedChange={selected=selected.filterNot{it==id}})
                             Column(Modifier.weight(1f)){
                                 Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
-                                Text(option.subtitle+(if(id in required)" · Always available" else ""),color=muted,fontSize=11.sp)
+                                Text(option.subtitle+(if(id in required)" · Always available" else "")+(if(ScreenLayouts.compactMetric(screen,id)!=null)" · Compact eligible" else ""),color=muted,fontSize=11.sp)
                             }
                             IconButton(onClick={selected=HomeDashboard.move(visible,id,-1)},enabled=visible.indexOf(id)>0,modifier=Modifier.size(40.dp)){
                                 Icon(Icons.Filled.KeyboardArrowUp,"Move ${option.title} up",tint=if(visible.indexOf(id)>0)mint else muted)
@@ -80,7 +88,7 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
                             Checkbox(checked=false,onCheckedChange={selected=(selected+option.id).distinct()})
                             Column(Modifier.weight(1f)){
                                 Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
-                                Text(option.subtitle,color=muted,fontSize=11.sp)
+                                Text(option.subtitle+(if(ScreenLayouts.compactMetric(screen,option.id)!=null)" · Compact eligible" else ""),color=muted,fontSize=11.sp)
                             }
                         }
                         HorizontalDivider(color=Color.White.copy(alpha=.07f))
@@ -128,36 +136,97 @@ private fun BarRows(values:List<Pair<String,Long>>,empty:String="No posted data 
 @Composable
 private fun RateNotice(missing:Int){if(missing>0)Text("$missing foreign-currency entries excluded from CAD totals.",color=Color(0xFFFFD18A),fontSize=11.sp)}
 
+private data class CompactValue(val amount:String,val detail:String,val tone:Color=Color(0xFFF2F4F3"),val warning:String?=null)
+
+private fun compactValue(id:String,c:HomeCardData):CompactValue{
+    val month=c.month.toString()
+    val missing=c.summary.unconverted.takeIf{it>0}?.let{"$it unconverted"}
+    val portfolioWarning=if(c.portfolio.missingRates)"Missing FX rate" else null
+    val plan=c.data.planning.plans.firstOrNull{it.month==month}
+    fun valued(value:Long,description:String,color:Color=Color(0xFFF2F4F3),warning:String?=missing)=
+        CompactValue(cad(value),description,color,warning)
+    return when(id){
+        "net_worth"->valued(c.portfolio.assets-c.portfolio.liabilities,"Current · CAD",mint,portfolioWarning)
+        "card_budget"->{
+            val limit=plan?.cardLimit?:c.defaultCardLimit
+            valued(c.cardSummary.expenses,if(limit>0)"${cad(limit-c.cardSummary.expenses)} remaining" else "Posted · $month",
+                if(limit>0&&c.cardSummary.expenses>limit)rose else mint,c.cardSummary.unconverted.takeIf{it>0}?.let{"$it unconverted"})
+        }
+        "income"->valued(c.summary.income,month,mint)
+        "expenses"->valued(c.summary.expenses,month)
+        "savings"->valued(c.summary.savings,month,if(c.summary.savings>=0)mint else rose)
+        "savings_rate"->CompactValue(if(c.summary.income>0)pct(c.summary.savings.toDouble()/c.summary.income*100)else "—",
+            if(c.summary.income>0)month else "No posted income",if(c.summary.savings>=0)mint else rose,missing)
+        "household_budget"->{
+            val prior=c.data.planning.plans.firstOrNull{it.month==c.month.minusMonths(1).toString()}
+            val rollover=if(plan?.rollover==true&&prior!=null&&prior.householdLimit>0&&c.prior.unconverted==0)
+                (prior.householdLimit-c.prior.expenses.coerceAtLeast(0)).coerceAtLeast(0) else 0L
+            val limit=plan?.householdLimit?:0L
+            if(limit>0)valued(limit+rollover-c.summary.expenses,"Remaining · $month",if(limit+rollover>=c.summary.expenses)mint else rose)
+            else CompactValue("Set limit","Monthly household budget",warning=missing)
+        }
+        "assets_debt"->valued(c.portfolio.assets,"Debt: ${cad(c.portfolio.liabilities)}",mint,portfolioWarning)
+        "liquid_balances"->{
+            val cash=c.portfolio.accounts.filter{it.account.type in setOf("CHEQUING","SAVINGS","CASH")}
+            val amounts=cash.map{Money.cad(c.balances[it.account.id]?:it.account.balanceMinor,it.account.currency,c.usd,c.inr)}
+            valued(amounts.filterNotNull().sum(),"Cash & savings",mint,if(amounts.any{it==null})"Missing FX rate" else null)
+        }
+        "investments"->valued(c.portfolio.allocation.firstOrNull{it.label=="Investments"}?.value?:0L,"Current value",mint,portfolioWarning)
+        "card_balances","mortgage_debt"->{
+            val type=if(id=="card_balances")"CREDIT_CARD" else "MORTGAGE"
+            val selected=c.data.accounts.filter{!it.archived&&it.type==type}
+            val amounts=selected.map{Money.cad(c.balances[it.id]?:it.balanceMinor,it.currency,c.usd,c.inr)}
+            valued(amounts.filterNotNull().sum(),"Owing · ${selected.size} accounts",rose,if(amounts.any{it==null})"Missing FX rate" else null)
+        }
+        "bills"->{
+            val bills=c.data.planning.bills.flatMap{b->FinancePlanning.dueDates(b,c.month.atEndOfMonth(),c.month.atDay(1)).map{b to it}}
+                .filter{(bill,day)->bill.lastPaidDue.isBlank()||day>LocalDate.parse(bill.lastPaidDue)}
+            val amounts=bills.map{(bill,_)->Money.cad(bill.amount,bill.currency,c.usd,c.inr)}
+            valued(amounts.filterNotNull().sum(),"${bills.size} unconfirmed · $month",warning=if(amounts.any{it==null})"Missing FX rate" else null)
+        }
+        "activity_review"->CompactValue(c.rows.count{it.status=="REVIEW"||it.status=="DUPLICATE_REVIEW"}.toString(),
+            "${c.rows.count{it.status=="POSTED"}} posted · needs review",warning=null)
+        "refunds"->{
+            val expenses=c.householdRows.filter{it.status=="POSTED"&&it.kind in setOf("PURCHASE","FEE","REFUND")}
+            val refunds=expenses.filter{it.kind=="REFUND"}.mapNotNull{Money.cad(it.amountMinor,it.currency,c.usd,c.inr)}.sum()
+            valued(refunds,"Refunds · $month",mint,if(expenses.any{Money.cad(it.amountMinor,it.currency,c.usd,c.inr)==null})"Missing FX rate" else null)
+        }
+        "spending_pace"->{
+            val today=LocalDate.now()
+            val days=if(c.month==YearMonth.from(today))today.dayOfMonth else c.month.lengthOfMonth()
+            valued(c.summary.expenses/days,"Net expenses / day")
+        }
+        else->error("Not a compact metric: $id")
+    }
+}
+
 @Composable
-internal fun CompactMetricPair(screen:String,ids:List<String>,c:HomeCardData,householdLabel:Boolean=false){
+internal fun CompactMetricPair(screen:String,ids:List<String>,c:HomeCardData,householdLabel:Boolean=false,onOpen:(String)->Unit){
     val metrics=ids.mapNotNull{ScreenLayouts.compactMetric(screen,it)}
     @Composable fun Tile(id:String,modifier:Modifier){
-        val amount=when(id){
-            "income"->cad(c.summary.income)
-            "expenses"->cad(c.summary.expenses)
-            "savings"->cad(c.summary.savings)
-            else->if(c.summary.income>0)pct(c.summary.savings.toDouble()/c.summary.income*100)else "—"
-        }
-        val color=when(id){
-            "income"->mint
-            "savings","savings_rate"->if(c.summary.savings>=0)mint else rose
-            else->Color(0xFFF2F4F3)
-        }
+        val value=compactValue(id,c)
         val title=HomeDashboard.options.first{it.id==id}.title
-        Surface(modifier=modifier,shape=RoundedCornerShape(16.dp),color=Color(0xFF14161A),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))){
-            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                Text(title,color=Color(0xFFADB5B1),fontSize=12.sp,fontWeight=FontWeight.Medium)
-                Text(amount,color=color,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.SemiBold,fontSize=20.sp)
-                Text((if(householdLabel)"Household · " else "")+c.month.toString(),color=muted,fontSize=11.sp)
-                if(id=="savings_rate"&&c.summary.income<=0L)Text("No posted income",color=muted,fontSize=10.sp)
-                RateNotice(c.summary.unconverted)
+        Surface(onClick={onOpen(id)},modifier=modifier,shape=RoundedCornerShape(16.dp),color=Color(0xFF14161A),
+            border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.08f))){
+            BoxWithConstraints(Modifier.padding(10.dp)){
+                val scale=LocalDensity.current.fontScale
+                // Size the monetary text to the actual content width, not the device's display width.
+                val amountSize=((maxWidth.value-2f)/((value.amount.length.coerceAtLeast(1))*0.64f*scale)).coerceIn(12f,21f)
+                Column(verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    Text(title,color=Color(0xFFADB5B1),fontSize=12.sp,fontWeight=FontWeight.Medium)
+                    Text(value.amount,color=value.tone,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.SemiBold,fontSize=amountSize.sp)
+                    Text((if(householdLabel)"Household · " else "")+value.detail,color=muted,fontSize=10.sp)
+                    value.warning?.let{Text(it,color=Color(0xFFFFD18A),fontSize=10.sp)}
+                }
             }
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()){
-        if(maxWidth>=300.dp&&androidx.compose.ui.platform.LocalDensity.current.fontScale<=1.3f){
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                metrics.forEach{metric->Tile(metric,Modifier.weight(1f).fillMaxHeight())}
+        // Two columns on normal phones (including smaller display-size settings).
+        // Preserve readable one-column tiles for truly narrow widths or large accessibility fonts.
+        if(metrics.size==2&&maxWidth>=260.dp&&LocalDensity.current.fontScale<=1.4f){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                metrics.forEach{metric->Tile(metric,Modifier.weight(1f).heightIn(min=112.dp))}
             }
         }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             metrics.forEach{metric->Tile(metric,Modifier.fillMaxWidth())}

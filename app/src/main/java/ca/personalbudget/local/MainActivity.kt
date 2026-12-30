@@ -198,6 +198,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     })}
     fun compactFor(screen:String)=compactLayouts[screen]?:false
     var editingLayout by rememberSaveable{mutableStateOf<String?>(null)}
+    var compactDetail by remember{mutableStateOf<Pair<String,String>?>(null)}
     fun layoutFor(screen:String)=ScreenLayouts.normalize(screen,layouts[screen]?:ScreenLayouts.defaults(screen),categories)
     val homeCards=layoutFor("Home")
     DisposableEffect(settingsPrefs){
@@ -871,8 +872,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
 
             if (selectedTab == "Home") {
                 ScreenLayouts.rows("Home",homeCards,compactFor("Home")).forEach { row ->
-                    if(row.size==2){
-                        item(key="home-compact-"+row.joinToString("|")){CompactMetricPair("Home",row,homeData)}
+                    if(ScreenLayouts.isCompactRow("Home",row,compactFor("Home"))){
+                        item(key="home-compact-"+row.joinToString("|")){CompactMetricPair("Home",row,homeData,onOpen={compactDetail="Home" to it})}
                         return@forEach
                     }
                     val cardId=row.single()
@@ -987,8 +988,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 "Insights" -> {
                 val cards=layoutFor("Insights")
                 ScreenLayouts.rows("Insights",cards,compactFor("Insights")).forEach{row->
-                    if(row.size==2){
-                        item(key="Insights-compact-"+row.joinToString("|")){CompactMetricPair("Insights",row,homeData)}
+                    if(ScreenLayouts.isCompactRow("Insights",row,compactFor("Insights"))){
+                        item(key="Insights-compact-"+row.joinToString("|")){CompactMetricPair("Insights",row,homeData,onOpen={compactDetail="Insights" to it})}
                         return@forEach
                     }
                     val cardId=row.single()
@@ -1030,8 +1031,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     item(key="accounts-add-1") { TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("+ ADD ACCOUNT", color = Color(0xFF5EEAD4)) }; Text("Balances are snapshots plus subsequent posted activity. No bank aggregator is connected.", color = Color(0xFF8B9490), fontSize = 11.sp) }
                 val cards=layoutFor("Accounts")
                 ScreenLayouts.rows("Accounts",cards,compactFor("Accounts")).forEach{row->
-                    if(row.size==2){
-                        item(key="Accounts-compact-"+row.joinToString("|")){CompactMetricPair("Accounts",row,homeData)}
+                    if(ScreenLayouts.isCompactRow("Accounts",row,compactFor("Accounts"))){
+                        item(key="Accounts-compact-"+row.joinToString("|")){CompactMetricPair("Accounts",row,homeData,onOpen={compactDetail="Accounts" to it})}
                         return@forEach
                     }
                     val cardId=row.single()
@@ -1069,8 +1070,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 "Bills & Subscriptions" -> {
                 val cards=layoutFor("Bills & Subscriptions")
                 ScreenLayouts.rows("Bills & Subscriptions",cards,compactFor("Bills & Subscriptions")).forEach{row->
-                    if(row.size==2){
-                        item(key="Bills & Subscriptions-compact-"+row.joinToString("|")){CompactMetricPair("Bills & Subscriptions",row,homeData)}
+                    if(ScreenLayouts.isCompactRow("Bills & Subscriptions",row,compactFor("Bills & Subscriptions"))){
+                        item(key="Bills & Subscriptions-compact-"+row.joinToString("|")){CompactMetricPair("Bills & Subscriptions",row,homeData,onOpen={compactDetail="Bills & Subscriptions" to it})}
                         return@forEach
                     }
                     val cardId=row.single()
@@ -1101,8 +1102,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 "Goals" -> {
                 val cards=layoutFor("Goals")
                 ScreenLayouts.rows("Goals",cards,compactFor("Goals")).forEach{row->
-                    if(row.size==2){
-                        item(key="Goals-compact-"+row.joinToString("|")){CompactMetricPair("Goals",row,homeData)}
+                    if(ScreenLayouts.isCompactRow("Goals",row,compactFor("Goals"))){
+                        item(key="Goals-compact-"+row.joinToString("|")){CompactMetricPair("Goals",row,homeData,onOpen={compactDetail="Goals" to it})}
                         return@forEach
                     }
                     val cardId=row.single()
@@ -1140,8 +1141,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 val cards=layoutFor("Portfolio")
                 ScreenLayouts.rows("Portfolio",cards,compactFor("Portfolio")).forEach{row->
-                    if(row.size==2){
-                        item(key="Portfolio-compact-"+row.joinToString("|")){CompactMetricPair("Portfolio",row,homeData)}
+                    if(ScreenLayouts.isCompactRow("Portfolio",row,compactFor("Portfolio"))){
+                        item(key="Portfolio-compact-"+row.joinToString("|")){CompactMetricPair("Portfolio",row,homeData,onOpen={compactDetail="Portfolio" to it})}
                         return@forEach
                     }
                     val cardId=row.single()
@@ -1534,8 +1535,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 (prior.householdLimit-priorSummary.expenses.coerceAtLeast(0)).coerceAtLeast(0) else 0L
                 val cards=layoutFor("Budget")
                 ScreenLayouts.rows("Budget",cards,compactFor("Budget")).forEach{row->
-                    if(row.size==2){
-                        item(key="Budget-compact-"+row.joinToString("|")){CompactMetricPair("Budget",row,homeData)}
+                    if(ScreenLayouts.isCompactRow("Budget",row,compactFor("Budget"))){
+                        item(key="Budget-compact-"+row.joinToString("|")){CompactMetricPair("Budget",row,homeData,onOpen={compactDetail="Budget" to it})}
                         return@forEach
                     }
                     val cardId=row.single()
@@ -1618,8 +1619,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 val cards=layoutFor(activityScreen)
                 ScreenLayouts.rows(activityScreen,cards,compactFor(activityScreen)).forEach{row->
-                    if(row.size==2){
-                        item(key=activityScreen+"-compact-"+row.joinToString("|")){CompactMetricPair(activityScreen,row,homeData,householdLabel=true)}
+                    if(ScreenLayouts.isCompactRow(activityScreen,row,compactFor(activityScreen))){
+                        item(key=activityScreen+"-compact-"+row.joinToString("|")){CompactMetricPair(activityScreen,row,homeData,householdLabel=true,onOpen={compactDetail=activityScreen to it})}
                         return@forEach
                     }
                     val cardId=row.single()
@@ -2111,6 +2112,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             edit.apply()
             editingLayout=null
         }
+    }
+    compactDetail?.let { (screen,metric) ->
+        AlertDialog(onDismissRequest={compactDetail=null},title={Text(HomeDashboard.options.first{it.id==metric}.title)},text={
+            Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                ExtraHomeCard(metric,homeData,{tx->compactDetail=null;openTransaction(tx)},{account->compactDetail=null;openAccountActivity(account)},
+                    {compactDetail=null;selectedTab="Budget"},{compactDetail=null;selectedTab="Portfolio"},
+                    householdLabel=screen==ScreenLayouts.ACCOUNT_ACTIVITY,showBudgetLink=screen!="Budget",showPortfolioLink=screen!="Portfolio")
+                if(screen=="Home"&&metric=="net_worth")TextButton(onClick={compactDetail=null;showExchangeRateDialog=true}){Text("Exchange rates")}
+            }
+        },confirmButton={TextButton(onClick={compactDetail=null}){Text("Close")}})
     }
     investmentTrackingId?.let { id -> accounts.firstOrNull { it.id == id }?.let { account ->
         InvestmentTrackingDialog(account, onDismiss = { investmentTrackingId = null }, onSave = { saved ->
