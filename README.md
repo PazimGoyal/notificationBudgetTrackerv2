@@ -21,7 +21,7 @@ A private, local-first household spending tracker built with Kotlin, Jetpack Com
 - Fixed screen toolbar makes edit, month navigation, import, review and quick actions reachable without scrolling to the top. The dock highlights active destinations and flags review work. Switching screens opens its own list, not the previous screen's scroll offset.
 - The layout editor has separate My cards and Add cards views; adjacent income, expense, savings and savings-rate cards can appear side by side, with a per-screen toggle and accessible single-column fallback for narrow screens or large fonts. The selection and density preferences are portable in backups.
 - Budget group cards use compact spending, limit and remaining rows with expandable category management, preserving all prior budget calculations and controls.
-- Permanent release signing follows TVPro's owner-controlled approach, with a separate key for this application. See [one-time signing setup](docs/SIGNING.md). Builds cannot publish an installable APK unless the owner-provided signing certificate matches the pinned fingerprint.
+- Permanent release signing follows TVPro's owner-controlled approach, with a separate key for this application. See [one-time signing setup](docs/SIGNING.md). Owner-signed releases require the pinned owner certificate. Private development builds can instead be signed locally with a separate retained signing identity pinned in the repository; unsigned CI signing inputs contain no private key.
 - A legacy debug-signed installation may need one final reinstall after a verified encrypted backup, including separately protecting vault fields that cannot be exported. Future releases with the same signer and package can update normally.
 
 ## Custom screen layouts (v0.11.2)
