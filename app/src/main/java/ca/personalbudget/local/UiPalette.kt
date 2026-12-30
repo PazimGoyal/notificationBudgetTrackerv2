@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
 /** Central palette and explicit on-screen privacy curtain. Device settings remain local. */
 internal object UiPalette {
@@ -13,6 +14,8 @@ internal object UiPalette {
     var theme by mutableStateOf("MINT")
         private set
     var privateView by mutableStateOf(false)
+    var dense by mutableStateOf(false)
+    fun space(normal:Int,compact:Int)=(if(dense)compact else normal).dp
     fun select(value:String){theme=value.takeIf{v->choices.any{it.first==v}}?:"MINT"}
     val light get()=theme=="LIGHT"
     val background get()=when{light->Color(0xFFF4F6F5);theme=="AMOLED"->Color.Black;else->Color(0xFF0A0B0D)}

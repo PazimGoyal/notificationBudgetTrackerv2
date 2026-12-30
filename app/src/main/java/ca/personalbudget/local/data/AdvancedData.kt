@@ -39,6 +39,8 @@ data class WealthScenario(@PrimaryKey val id:String, val initialValue:Long, val 
 interface AdvancedDao {
     @Query("SELECT * FROM capture_audit ORDER BY lastAt DESC")
     fun observeCaptureAudit():Flow<List<CaptureAudit>>
+    @Query("SELECT * FROM capture_audit ORDER BY lastAt DESC LIMIT 1")
+    fun observeLatestCapture():Flow<CaptureAudit?>
     @Query("SELECT * FROM capture_audit") suspend fun allCaptureAudit():List<CaptureAudit>
     @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun saveCaptureAudit(row:CaptureAudit)
     @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun restoreCaptureAudit(rows:List<CaptureAudit>)
@@ -112,9 +114,9 @@ interface AdvancedDao {
     @androidx.room.Transaction suspend fun recordCapture(row:CaptureAudit) {
         val old=captureById(row.id)
         val trail=ca.personalbudget.local.capture.CaptureAuditTrail
-        val previous=old?.let{trail.summary(it.detail).substringBefore("\nPrevious attempt:")}
-        val summary=trail.summary(row.detail)+(if(previous!=null&&previous!=trail.summary(row.detail))"\nPrevious attempt: "+previous.take(400) else "")
-        val detail=trail.detail(summary,trail.links(row.detail)+old?.let{trail.links(it.detail)}.orEmpty())
+        val previous=old?.let{val text=trail.summary(it.detail);text.substringAfter("\nFirst outcome: ",text.substringBefore("\nPrevious attempt:"))}
+        val summary=trail.summary(row.detail)+(if(previous!=null&&previous!=trail.summary(row.detail))"\nFirst outcome: "+previous.take(400) else "")
+        val detail=trail.detail(summary,old?.let{trail.links(it.detail)}.orEmpty()+trail.links(row.detail))
         saveCaptureAudit(row.copy(attempts=(old?.attempts?:0)+1,preview=row.preview.ifBlank{old?.preview.orEmpty()},detail=detail))
         pruneCapture()
     }

@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import ca.personalbudget.local.capture.*
 import ca.personalbudget.local.data.*
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
@@ -33,6 +34,19 @@ private val warning get() = UiPalette.warning
 private fun sourceLabel(id:String)=if(id=="GMAIL")"Gmail" else CaptureSources.options.firstOrNull{it.second==id}?.first?:id
 private fun eventTime(at:Long)=if(at<=0)"Unknown time" else Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d · h:mm a"))
 
+@Composable internal fun LatestCaptureResult(vm:BudgetViewModel,onOpen:()->Unit){
+    val latest by vm.advancedDao.observeLatestCapture().collectAsState(initial=null)
+    Surface(onClick=onOpen,color=UiPalette.panel,shape=androidx.compose.foundation.shape.RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
+        Row(Modifier.padding(UiPalette.space(12,8)),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                Text("Capture history"+(latest?.let{" · "+it.status.replace('_',' ')}?:""),fontSize=12.sp,fontWeight=androidx.compose.ui.text.font.FontWeight.Medium,color=UiPalette.accent)
+                Text(latest?.let{CaptureAuditTrail.summary(it.detail).substringBefore('\n')}?:"See notification and duplicate results",fontSize=10.sp,color=UiPalette.muted,maxLines=2)
+            }
+            Text("View",fontSize=12.sp,color=UiPalette.accent)
+        }
+    }
+}
+
 @Composable internal fun CaptureInboxDialog(vm:BudgetViewModel,close:()->Unit,openActivity:()->Unit,openRetained:(Long)->Unit) {
     val records by vm.advancedDao.observeCaptureAudit().collectAsState(initial=emptyList())
     var filter by remember{mutableStateOf("All")}
@@ -45,13 +59,13 @@ private fun eventTime(at:Long)=if(at<=0)"Unknown time" else Instant.ofEpochMilli
             CaptureAuditTrail.links(it.detail).any{link->link.label.startsWith("MATCHED")||link.label.startsWith("REPLAY")||link.label.startsWith("DUPLICATE")}))
         &&(source=="ALL"||it.source==source)}
     AlertDialog(onDismissRequest=close,title={Text("Capture inbox")},text={
-        Column(Modifier.heightIn(max=520.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Column(Modifier.heightIn(max=520.dp),verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
             Text("Recent 1,500 selected-source events. Ignored security/summary alerts retain no content. Capture history is device-only.",style=MaterialTheme.typography.bodySmall)
             Choice("Status",filter,listOf("All","Duplicate activity","PROCESSED","REVIEW","DUPLICATE_REVIEW","MATCHED","REPLAYED","MIXED","MATCHED_OR_REPLAYED","IGNORED","FAILED").map{it to it.replace("_"," ")}){filter=it}
             Choice("Source",source,listOf("ALL" to "All")+(CaptureSources.options.map{(name,id)->id to name})+("GMAIL" to "Gmail")){source=it}
             Text("${filtered.size} events · ${records.count{it.status=="FAILED"}} failures",style=MaterialTheme.typography.bodySmall)
             message?.let{Text(it,color=warning,fontSize=12.sp)}
-            LazyColumn(Modifier.weight(1f,fill=false),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            LazyColumn(Modifier.weight(1f,fill=false),verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
                 items(filtered,key={it.id}){r->
                     FinanceCard(sourceLabel(r.source)+" · "+r.status.replace("_"," ")){
                         Text(eventTime(r.occurredAt)+" · attempts ${r.attempts}",style=MaterialTheme.typography.bodySmall)
@@ -79,7 +93,7 @@ private fun eventTime(at:Long)=if(at<=0)"Unknown time" else Instant.ofEpochMilli
 @Composable internal fun CaptureRulesDialog(vm:BudgetViewModel,data:BudgetData,close:()->Unit) {
     var editing by remember{mutableStateOf<CaptureRule?>(null)}
     AlertDialog(onDismissRequest=close,title={Text("Capture automation rules")},text={
-        Column(Modifier.heightIn(max=500.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Column(Modifier.heightIn(max=500.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
             Text("Route by masked last four digits or an exact text fragment. Choose All sources or a single bank/Gmail. Conflicting rules return to Review.",style=MaterialTheme.typography.bodySmall)
             Button(onClick={editing=CaptureRule(newId(),"ALL","MASKED_LAST4","",null,"","","")}){Text("Add rule")}
             data.advanced.captureRule.forEach{r->
@@ -164,7 +178,7 @@ private fun eventTime(at:Long)=if(at<=0)"Unknown time" else Instant.ofEpochMilli
         }
     }
     AlertDialog(onDismissRequest={if(!busy)close()},title={Text("Gmail label import")},text={
-        Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(UiPalette.space(10,5))){
             Text("Connect directly to Google with read-only authorization. Only messages in the selected custom label are fetched; new entries go to Review. Tokens are not saved by this app.",style=MaterialTheme.typography.bodySmall)
             Text("First use requires Gmail API enabled and an Android OAuth client registered for the installed APK's signing SHA-1.",color=warning,style=MaterialTheme.typography.bodySmall)
             if(token==null)Button(enabled=!busy&&activity!=null,onClick={
@@ -206,11 +220,11 @@ private fun eventTime(at:Long)=if(at<=0)"Unknown time" else Instant.ofEpochMilli
     var filter by remember{mutableStateOf("Missing")}
     val rows=when(filter){"Missing"->audit.missing;"Ambiguous"->audit.ambiguous;else->audit.matched}
     AlertDialog(onDismissRequest=close,title={Text("Statement reconciliation")},text={
-        Column(Modifier.heightIn(max=540.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Column(Modifier.heightIn(max=540.dp),verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
             Text("Strong one-to-one matches: ${audit.matched.size} · missing: ${audit.missing.size} · ambiguous: ${audit.ambiguous.size} · app-only posted: ${audit.appOnly.size}",style=MaterialTheme.typography.bodySmall)
             Text("App-only means not found in the selected CSV date range, not necessarily an error. Confirm the CSV covers the complete statement.",style=MaterialTheme.typography.bodySmall,color=warning)
             Choice("Show",filter,listOf("Missing","Ambiguous","Matched","App-only").map{it to it}){filter=it}
-            LazyColumn(Modifier.weight(1f,fill=false),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            LazyColumn(Modifier.weight(1f,fill=false),verticalArrangement=Arrangement.spacedBy(UiPalette.space(8,4))){
                 if(filter=="App-only"){
                     items(audit.appOnly,key={it.id}){tx->FinanceCard(tx.merchant){
                         Text("${StatementDates.localDay(tx.occurredAt)} · "+moneyForCurrency(tx.amountMinor,tx.currency)+" · "+tx.direction,style=MaterialTheme.typography.bodySmall)

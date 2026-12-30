@@ -22,6 +22,8 @@ A private, local-first household spending tracker built with Kotlin, Jetpack Com
 - Read the last five active selected-source notifications with actual completed counts. Historical transaction lists preserve individual amounts and explicitly dated rows; undated or historical rows remain in Review.
 - Conservative account routing by source institution, explicit account type, currency and user rules; repair existing unconfirmed notification rows and choose/remember masked account suffixes in Quick Review.
 - Separate new/merged/replayed/possible duplicate outcomes; capture history links to the retained transaction even after a merge.
+- Full-height screenshot import preview, real portfolio account picker, editable OCR rows, geometry-aware parsing, and tiled recognition for long screenshots.
+- Global compact display option, including smaller linked-transfer cards, ledger rows and account/dashboard cards.
 - No database schema or development signing identity changes.
 
 ## v0.17.0: adaptive dashboards and transaction review

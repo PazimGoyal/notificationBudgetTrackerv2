@@ -80,7 +80,7 @@ internal fun CustomWidgetTile(spec:WidgetSpec,c:HomeCardData,modifier:Modifier=M
     val amount=valueText(result)
     Surface(onClick=onOpen,modifier=modifier.animateContentSize(),shape=RoundedCornerShape(16.dp),color=UiPalette.panel,
         border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.10f))){
-        Column(Modifier.padding(if(spec.size==DashboardWidgets.Size.SMALL)10.dp else 16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        Column(Modifier.padding(if(spec.size==DashboardWidgets.Size.SMALL)UiPalette.space(10,7) else UiPalette.space(16,10)),verticalArrangement=Arrangement.spacedBy(UiPalette.space(6,3))){
             Text(spec.label(c.data.accounts),fontSize=if(spec.size==DashboardWidgets.Size.SMALL)12.sp else 14.sp,
                 color=UiPalette.secondary,fontWeight=FontWeight.Medium)
             BoxWithConstraints(Modifier.fillMaxWidth()){
