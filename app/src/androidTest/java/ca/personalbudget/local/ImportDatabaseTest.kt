@@ -460,7 +460,11 @@ class ImportDatabaseTest {
         val merge=dao.allDuplicateMerges().single()
         assertEquals(original.rawText,merge.original().rawText)
         assertEquals(setOf("wallet","wallet-alert"),merge.receiptKeys().toSet())
+        // A replay may contain a new representation of the same alert.
+        assertEquals(a.id,dao.ingestNotification(original,"wallet-updated","wallet-alert",emptyList(),null,wallet).id)
+        assertTrue("wallet-updated" in dao.duplicateMerge(merge.id)!!.receiptKeys())
         val restored=dao.separateDuplicateMerge(merge.id)
+        assertEquals(restored,dao.receipt("wallet-updated")!!.transactionId)
         assertNull(dao.transactionById(restored)!!.accountId)
         assertEquals("REVIEW",dao.transactionById(restored)!!.status)
         assertEquals(account.id,dao.transactionById(a.id!!)!!.accountId)

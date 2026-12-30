@@ -96,6 +96,9 @@ internal fun MergedSourcesSection(vm:BudgetViewModel,tx:Transaction,data:BudgetD
     if(merges.isNotEmpty()){
         FinanceCard("Merged sources · ${merges.size}"){
             Text("One ledger transaction. Each merged original remains available below.",color=UiPalette.muted,fontSize=11.sp)
+            var retainedSource by remember(tx.id){mutableStateOf(false)}
+            TextButton(onClick={retainedSource=!retainedSource}){Text(if(retainedSource)"Hide retained source" else "View retained source")}
+            if(retainedSource)Text(tx.rawText.ifBlank{"No source text saved."},fontSize=11.sp)
             merges.forEach{merge->key(merge.id){DuplicateMergeCard(vm,merge,tx)}}
         }
     }

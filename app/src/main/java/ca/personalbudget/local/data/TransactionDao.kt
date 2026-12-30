@@ -525,6 +525,7 @@ interface TransactionDao {
         val channel=NotificationDuplicates.channel(source)
         receipt(alertKey)?.let{
             if(channel!=NotificationDuplicates.LEGACY){tagLegacyNotification(alertKey,channel);tagLegacyNotification(key,channel)}
+            addReceiptAlias(alertKey,key,channel,it.transactionId)
             return IngestResult(it.transactionId,IngestOutcome.REPLAY)
         }
         val result=ingest(incoming,key,channel,batchIds,legacyFingerprint,alertKey)
@@ -843,6 +844,7 @@ interface TransactionDao {
                 for(candidate in group.filter{it.id!=keeper.id}){
                     if(AutomaticDuplicates.eligible(keeper)&&AutomaticDuplicates.eligible(candidate)&&
                         ImportReconciler.possible(keeper,candidate)&&!candidate.userConfirmed&&!hasPlanningDetails(candidate.id)&&
+                        (candidate.status!="POSTED"||keeper.status=="POSTED")&&
                         (listOf(keeper)+copies).none{isDuplicateDismissed(minOf(it.id,candidate.id),maxOf(it.id,candidate.id))})copies.add(candidate)
                 }
                 if (copies.isNotEmpty()) {
@@ -940,7 +942,7 @@ interface TransactionDao {
             val keeper=listOf(a,b).sortedWith(compareByDescending<Transaction>{it.id in protectedIds}
                 .thenByDescending{it.status=="POSTED"}.thenByDescending{it.accountId!=null}.thenBy{it.id}).first()
             val copy=if(keeper.id==a.id)b else a
-            if(copy.userConfirmed||hasPlanningDetails(copy.id))continue
+            if(copy.userConfirmed||hasPlanningDetails(copy.id)||copy.status=="POSTED"&&keeper.status!="POSTED")continue
             mergeDuplicateRecords(keeper.id,"",listOf(copy.id),true,"Matching records from different sources")
             used.add(aId);used.add(bId);count++
         }
