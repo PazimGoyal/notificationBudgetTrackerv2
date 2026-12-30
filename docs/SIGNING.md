@@ -2,7 +2,7 @@
 
 Android upgrades require the same application ID (`ca.personalbudget.local`), compatible signing certificate, and a non-decreasing version code. The original CI debug builds used a new temporary certificate on each runner. A new permanent signer cannot update those old builds.
 
-From v0.12.0, CI keeps unit-test/debug artifacts private to the job. Only main-branch builds whose owner signing certificate matches the pinned fingerprint can publish an installable APK. Missing secrets run a synthetic test of release signing, **not** a distributable APK. Partial or mismatched configuration fails closed.
+From v0.12.0, CI keeps unit-test/debug artifacts private to the job. Only main-branch builds whose owner signing certificate matches the pinned fingerprint can publish an installable APK. Pull requests run a synthetic test of release signing; main builds missing secrets publish no distributable APK. Partial or mismatched configuration fails closed.
 
 ## One-time browser setup (recommended; no terminal)
 
