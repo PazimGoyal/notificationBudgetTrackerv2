@@ -189,7 +189,7 @@ object NotificationCapture {
         return lines.mapNotNull{line->
             if(summary.containsMatchIn(line)||failure.containsMatchIn(line)||nonTransaction.containsMatchIn(line))return@mapNotNull null
             val date=rowDate.find(line)?.value
-            val parsedDate=date?.let{ca.personalbudget.local.data.StatementDates.parse(it,numericOrder?:"AUTO")}
+            val parsedDate=date?.let{ca.personalbudget.local.data.StatementDates.parse(it,if(ca.personalbudget.local.data.StatementDates.hasNumericOrder(it))numericOrder?:"AUTO" else "AUTO")}
             val text=line.replace(rowDate,"").replace(Regex("""^\s*(?:[•·]|\d+[.)])\s*"""),"").trim(' ','|','·','-','—')
             val m=money(text,true).singleOrNull()?:return@mapNotNull null
             val descriptor=(text.substring(0,m.range.first)+" "+text.substring(m.range.last+1)).replace(Regex("""\s+""")," ").trim(' ','|','·','-','—',':')
