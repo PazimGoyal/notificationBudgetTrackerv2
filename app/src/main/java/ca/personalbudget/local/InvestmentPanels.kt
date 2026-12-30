@@ -19,10 +19,10 @@ import java.util.Locale
 @Composable
 internal fun InvestmentFundingSummary(account: FinancialAccount, transactions: List<Transaction>) {
     val summary = remember(account, transactions) { InvestmentTracking.summarize(account, transactions) }
-    val muted = Color(0xFF92979D)
-    val accent = Color(0xFF5EEAD4)
+    val muted = UiPalette.muted
+    val accent = UiPalette.accent
     fun amount(value: Long) = moneyForCurrency(value, account.currency)
-    HorizontalDivider(color = Color.White.copy(alpha = .08f))
+    HorizontalDivider(color = UiPalette.outline.copy(alpha = .08f))
     Text("TOTAL VALUE · FUNDING TRACKER", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = accent)
     Text("Last reported: ${amount(account.balanceMinor)} · ${StatementDates.localDay(account.updatedAt)}", color = muted, fontSize = 11.sp)
     listOf("Total deposited" to summary.deposits, "Total withdrawn" to summary.withdrawals, "Net contributed" to summary.netContributions,
@@ -30,12 +30,12 @@ internal fun InvestmentFundingSummary(account: FinancialAccount, transactions: L
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, color = muted, fontSize = 12.sp)
             Text(amount(value), fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-                color = if (label == "Estimated gain / loss") if (value >= 0) accent else Color(0xFFFFA6A6) else Color(0xFFF2F4F3))
+                color = if (label == "Estimated gain / loss") if (value >= 0) accent else UiPalette.danger else UiPalette.text)
         }
     }
     summary.simpleReturn?.let { Text("Simple gain vs net contributions: " + "%.2f%%".format(Locale.CANADA, it), fontSize = 11.sp, color = muted) }
     Text("Estimated value adjusts only for confirmed funding since the saved value. Market changes require a new value update. Return is not annualized.", color = muted, fontSize = 10.sp)
-    if (summary.reviewCount > 0) Text("${summary.reviewCount} funding entries need review before counting.", fontSize = 11.sp, color = Color(0xFFFFD18A))
+    if (summary.reviewCount > 0) Text("${summary.reviewCount} funding entries need review before counting.", fontSize = 11.sp, color = UiPalette.warning)
 }
 
 @Composable
@@ -83,7 +83,7 @@ internal fun InvestmentTrackingDialog(account: FinancialAccount, onDismiss: () -
                     OutlinedTextField(withdrawals, { withdrawals = it }, label = { Text("Withdrawals through date") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Text("Use cash funding only. Exclude trade proceeds, dividends, fees and internal securities transactions. Transfers between your own accounts remain transfers, not income or expenses.", style = MaterialTheme.typography.bodySmall)
                 }
-                if (!ready) Text("Enter non-negative amounts and valid dates. The funding cutoff cannot be later than the value date.", color = Color(0xFFFFD18A), fontSize = 11.sp)
+                if (!ready) Text("Enter non-negative amounts and valid dates. The funding cutoff cannot be later than the value date.", color = UiPalette.warning, fontSize = 11.sp)
             }
         },
         confirmButton = {

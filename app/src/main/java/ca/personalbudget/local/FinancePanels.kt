@@ -27,9 +27,9 @@ import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 
-private val mint = Color(0xFF5EEAD4)
-private val muted = Color(0xFF92979D)
-private val amber = Color(0xFFFFD18A)
+private val mint get() = UiPalette.accent
+private val muted get() = UiPalette.muted
+private val amber get() = UiPalette.warning
 internal fun minorText(value: Long) = BigDecimal.valueOf(value,2).toPlainString()
 internal fun planningCad(value: Long) = moneyForCurrency(value,"CAD")
 internal fun iso(value: String) = runCatching { LocalDate.parse(value) }.getOrNull()
@@ -37,7 +37,7 @@ internal fun newId() = UUID.randomUUID().toString()
 
 @Composable
 internal fun FinanceCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape=RoundedCornerShape(16.dp), color=Color(0xFF14161A)) {
+    Surface(Modifier.fillMaxWidth(), shape=RoundedCornerShape(16.dp), color=UiPalette.panel) {
         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(title,color=mint,fontWeight=FontWeight.SemiBold)
             content()
@@ -49,7 +49,7 @@ internal fun FinanceCard(title: String, content: @Composable ColumnScope.() -> U
 internal fun Detail(label: String, value: String, warning: Boolean = false) {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
         Text(label,Modifier.weight(1f),color=muted,fontSize=12.sp)
-        Text(value,color=if(warning) amber else Color(0xFFF2F4F3),fontFamily=FontFamily.Monospace,fontSize=12.sp)
+        Text(value,color=if(warning) amber else UiPalette.text,fontFamily=FontFamily.Monospace,fontSize=12.sp)
     }
 }
 
@@ -203,7 +203,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
         groups.filter{onlyGroup==null||it.group==onlyGroup}.forEach { group ->
             val isExpanded=expanded==group.group
             val remaining=group.remaining
-            Surface(color=Color(0xFF1B1E23),shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
+            Surface(color=UiPalette.raised,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
                 Column(Modifier.padding(horizontal=12.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         Column(Modifier.weight(1f)){
@@ -230,7 +230,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
                         }
                     }
                     if(isExpanded){
-                        HorizontalDivider(color=Color.White.copy(alpha=.08f))
+                        HorizontalDivider(color=UiPalette.outline.copy(alpha=.08f))
                         TextButton(onClick={managingGroup=group.group}){Text("Add / manage categories")}
                         if(group.children.isEmpty())Text("No categories assigned.",color=muted,fontSize=11.sp)
                         group.children.toList().sortedByDescending{it.second}.forEach{(name,spent)->Detail(name,planningCad(spent))}

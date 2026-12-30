@@ -43,7 +43,7 @@ internal fun TransactionDeletionDialog(request:DeleteRequest,rows:List<Transacti
                         Text("$linkedExtras linked record(s) outside your selection.",style=MaterialTheme.typography.bodySmall)
                     }
                 }
-                if(plan.retainedForReview.isNotEmpty())Text("${plan.retainedForReview.size} linked record(s) will remain and return to Review. Their live balance effects are removed until posted again.",style=MaterialTheme.typography.bodySmall,color=Color(0xFFFFD18A))
+                if(plan.retainedForReview.isNotEmpty())Text("${plan.retainedForReview.size} linked record(s) will remain and return to Review. Their live balance effects are removed until posted again.",style=MaterialTheme.typography.bodySmall,color=UiPalette.warning)
                 if(plan.coveredCount>0) {
                     HorizontalDivider()
                     Text("${plan.coveredCount} posted record(s) are already included in a saved account balance.",style=MaterialTheme.typography.bodySmall)
@@ -54,7 +54,7 @@ internal fun TransactionDeletionDialog(request:DeleteRequest,rows:List<Transacti
                             Text("Adjust the saved balance as well as removing the records.",style=MaterialTheme.typography.bodySmall)
                         }
                     }
-                    Text("Leave this off when removing duplicate/history records that never changed your real bank balance. Live ledger movements are reversed either way.",style=MaterialTheme.typography.bodySmall,color=Color(0xFFB0B5BA))
+                    Text("Leave this off when removing duplicate/history records that never changed your real bank balance. Live ledger movements are reversed either way.",style=MaterialTheme.typography.bodySmall,color=UiPalette.muted)
                 }
                 HorizontalDivider()
                 Text("Balance after deletion",fontWeight=FontWeight.SemiBold)
@@ -63,12 +63,12 @@ internal fun TransactionDeletionDialog(request:DeleteRequest,rows:List<Transacti
                     Column(verticalArrangement=Arrangement.spacedBy(3.dp)){
                         Text(impact.account.name+(if(impact.account.isLiability)" · amount owed" else ""),fontWeight=FontWeight.Medium)
                         Text(moneyForCurrency(impact.before,impact.account.currency)+" → "+moneyForCurrency(impact.after,impact.account.currency),
-                            color=if(impact.before==impact.after)Color(0xFFB0B5BA)else Color(0xFF5EEAD4),style=MaterialTheme.typography.bodyMedium)
+                            color=if(impact.before==impact.after)UiPalette.muted else UiPalette.accent,style=MaterialTheme.typography.bodyMedium)
                         if(impact.snapshotChanged)Text("Saved balance correction: "+moneyForCurrency(impact.snapshotAfter,impact.account.currency),style=MaterialTheme.typography.bodySmall)
                         else if(impact.coveredDeleted>0&&!reverseCovered)Text("Saved bank balance preserved.",style=MaterialTheme.typography.bodySmall)
                     }
                 }
-                if(plan.noBalanceEffectCount>0) Text("${plan.noBalanceEffectCount} unposted, unassigned, or non-ledger record(s) have no balance effect.",style=MaterialTheme.typography.bodySmall,color=Color(0xFFB0B5BA))
+                if(plan.noBalanceEffectCount>0) Text("${plan.noBalanceEffectCount} unposted, unassigned, or non-ledger record(s) have no balance effect.",style=MaterialTheme.typography.bodySmall,color=UiPalette.muted)
                 plan.errors.forEach{Text(it,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)}
                 Text("This cannot be undone.",style=MaterialTheme.typography.bodySmall)
             }

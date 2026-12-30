@@ -13,7 +13,7 @@ import ca.personalbudget.local.data.*
 import java.time.LocalDate
 import java.time.YearMonth
 
-private val amber=Color(0xFFFFD18A)
+private val amber get() = UiPalette.warning
 @Composable internal fun AdvancedCashFlowPanel(vm:BudgetViewModel,data:BudgetData,month:YearMonth,usd:Double?,inr:Double?,balances:Map<String,Long>){
     val today=LocalDate.now()
     val plan=data.planning.plans.firstOrNull{it.month==month.toString()}
@@ -32,7 +32,7 @@ private val amber=Color(0xFFFFD18A)
             listOf("Forecast","Zero-based").forEach{m->FilterChip(selected=mode==m,onClick={mode=m},label={Text(m)})}
         }
         if(mode=="Forecast"){
-            Text(f.safeToSpend?.let{planningCad(it.coerceAtLeast(0))}?:"Not available",style=MaterialTheme.typography.headlineMedium,color=if((f.safeToSpend?:0)<0)amber else Color(0xFF5EEAD4))
+            Text(f.safeToSpend?.let{planningCad(it.coerceAtLeast(0))}?:"Not available",style=MaterialTheme.typography.headlineMedium,color=if((f.safeToSpend?:0)<0)amber else UiPalette.accent)
             if((f.safeToSpend?:0)<0)Text("Forecast shortfall: "+planningCad(-(f.safeToSpend?:0)),color=amber)
             Detail("Income received",planningCad(f.incomeActual))
             Detail("Expected income (incl. future)",f.incomePlanned?.let(::planningCad)?:"Set income schedule")
