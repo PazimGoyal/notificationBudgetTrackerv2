@@ -6,7 +6,24 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val signingKeyPath = providers.environmentVariable("BUDGET_SIGNING_KEYSTORE").orNull
+val signingPassword = providers.environmentVariable("BUDGET_SIGNING_PASSWORD").orNull
+
 android {
+    if (!signingKeyPath.isNullOrBlank() && !signingPassword.isNullOrBlank()) {
+        signingConfigs {
+            create("budgetPermanent") {
+                storeFile = file(signingKeyPath)
+                storeType = "PKCS12"
+                storePassword = signingPassword
+                keyAlias = "personal-budget"
+                keyPassword = signingPassword
+            }
+        }
+        buildTypes.getByName("release") {
+            signingConfig = signingConfigs.getByName("budgetPermanent")
+        }
+    }
     namespace = "ca.personalbudget.local"
     compileSdk = 37
 
@@ -14,8 +31,8 @@ android {
         applicationId = "ca.personalbudget.local"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.11.2"
+        versionCode = 16
+        versionName = "0.12.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

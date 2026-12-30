@@ -66,6 +66,25 @@ object ScreenLayouts {
         screen in native->"screen_layout_"+screen.lowercase(java.util.Locale.ROOT).replace(Regex("[^a-z0-9]+"),"_")
         else->null
     }
+    private val compactMetrics=setOf("income","expenses","savings","savings_rate")
+    fun supportsCompact(screen:String)=screen in setOf(HOME,"Budget","Portfolio",ACTIVITY,ACCOUNT_ACTIVITY,"Insights","Accounts","Bills & Subscriptions","Goals")
+    fun compactKey(screen:String):String?=if(supportsCompact(screen))preferenceKey(screen)?.let{"compact_"+it}else null
+    fun compactMetric(screen:String,id:String):String? {
+        val metric=if(screen==HOME)id else if(id.startsWith(METRIC))id.removePrefix(METRIC) else return null
+        return metric.takeIf{supportsCompact(screen)&&it in compactMetrics}
+    }
+    /** Pair only adjacent simple number cards, preserving the user's order and full-width charts. */
+    fun rows(screen:String,ids:List<String>,compact:Boolean):List<List<String>> {
+        if(!compact||!supportsCompact(screen))return ids.map{listOf(it)}
+        return buildList {
+            var i=0
+            while(i<ids.size){
+                if(i+1<ids.size&&compactMetric(screen,ids[i])!=null&&compactMetric(screen,ids[i+1])!=null){
+                    add(listOf(ids[i],ids[i+1]));i+=2
+                }else{add(listOf(ids[i]));i++}
+            }
+        }
+    }
     fun required(screen:String):Set<String> = when(screen){
         ACTIVITY,ACCOUNT_ACTIVITY->setOf("filters","ledger")
         "Settings"->setOf("backup")

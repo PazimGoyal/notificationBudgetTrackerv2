@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
@@ -192,6 +193,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     var layouts by remember{mutableStateOf(ScreenLayouts.screens.associateWith{screen->
         ScreenLayouts.load(screen,ScreenLayouts.preferenceKey(screen)?.let{settingsPrefs.getString(it,null)})
     })}
+    var compactLayouts by remember{mutableStateOf(ScreenLayouts.screens.filter(ScreenLayouts::supportsCompact).associateWith{screen->
+        settingsPrefs.getBoolean(requireNotNull(ScreenLayouts.compactKey(screen)),true)
+    })}
+    fun compactFor(screen:String)=compactLayouts[screen]?:false
     var editingLayout by rememberSaveable{mutableStateOf<String?>(null)}
     fun layoutFor(screen:String)=ScreenLayouts.normalize(screen,layouts[screen]?:ScreenLayouts.defaults(screen),categories)
     val homeCards=layoutFor("Home")
@@ -199,6 +204,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs,prefKey ->
             ScreenLayouts.screens.firstOrNull{ScreenLayouts.preferenceKey(it)==prefKey}?.let{screen->
                 layouts=layouts+(screen to ScreenLayouts.load(screen,prefs.getString(requireNotNull(prefKey),null)))
+            }
+            if(prefKey!=null)ScreenLayouts.screens.firstOrNull{ScreenLayouts.compactKey(it)==prefKey}?.let{screen->
+                compactLayouts=compactLayouts+(screen to prefs.getBoolean(prefKey,true))
             }
         }
         settingsPrefs.registerOnSharedPreferenceChangeListener(listener)
@@ -789,74 +797,85 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
     val backupImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) { restorePassword = ""; restoreBackupUri = uri } }
 
+    val detailScreen=selectedTab in listOf("Insights","Accounts","Category Detail","Bills & Subscriptions","Goals","Search & Filters")
+    val activeLayout=if(selectedTab=="Transactions"&&portfolioAccountId!=null)ScreenLayouts.ACCOUNT_ACTIVITY else selectedTab
+    val toolbarTitle=when {
+        activeLayout==ScreenLayouts.ACCOUNT_ACTIVITY->accounts.firstOrNull{it.id==portfolioAccountId}?.name?:"Account activity"
+        selectedTab=="Category Detail"->selectedCategory?:"Category detail"
+        else->ScreenLayouts.label(selectedTab)
+    }
+    val reviewCount=transactions.count{it.status=="REVIEW"}
+    val duplicateCount=transactions.count{it.status=="DUPLICATE_REVIEW"}
+    fun openDuplicateScan(){
+        scope.launch{
+            runCatching{dao.recoverNotificationSources(viewModel.advancedDao.allCaptureAudit());dao.reconcileWalletDuplicates()}
+                .onSuccess{count->if(count>0)dialogMessage="Automatically merged $count confirmed bank/Wallet pairs."}
+                .onFailure{dialogMessage=it.message?:"Could not scan duplicates."}
+            showDuplicateDialog=true
+        }
+    }
+    val listState=key(selectedTab,portfolioAccountId,selectedCategory.takeIf{selectedTab=="Category Detail"}){rememberLazyListState()}
+    val quickActions=listOf(
+        ChromeAction("Add transaction"){editingTransaction=null;showTransactionDialog=true},
+        ChromeAction("Import bank CSV"){if(!operationBusy)importLauncher.launch(arrayOf("text/*","application/csv","application/vnd.ms-excel")) else dialogMessage="An import operation is in progress."},
+        ChromeAction("Import bank PDF"){pdfLauncher.launch(arrayOf("application/pdf"))},
+        ChromeAction("Import Gmail label"){showGmailImport=true},
+        ChromeAction("Capture inbox"){showCaptureInbox=true},
+        ChromeAction("Review transactions ($reviewCount)"){
+            portfolioAccountId=null;filterAccount="All accounts";selectedCategory=null;searchText=""
+            minAmountText="";maxAmountText="";dateFromText="";dateToText="";filterKind="All types"
+            filterStatus="REVIEW";sortOrder="Newest first";showAdvancedFilters=true;selectedTab="Transactions"
+        },
+        ChromeAction("Find duplicates ($duplicateCount)"){selectedTab="Transactions";openDuplicateScan()},
+        ChromeAction("Settings & backup"){selectedTab="Settings"}
+    )
     Scaffold(
+        topBar = {
+            val back:(()->Unit)?=when {
+                activeLayout==ScreenLayouts.ACCOUNT_ACTIVITY->{ {portfolioAccountId=null;filterAccount="All accounts";selectedTab="Portfolio"} }
+                detailScreen->{ {selectedTab=parentTab} }
+                else->null
+            }
+            FinanceToolbar(toolbarTitle,if(activeLayout==ScreenLayouts.ACCOUNT_ACTIVITY)"Account activity" else null,
+                monthName.takeIf{selectedTab!="Settings"},monthOffset,selectedTab=="Budget",
+                {monthOffset--},{if(selectedTab=="Budget"||monthOffset<0)monthOffset++},{monthOffset=0},
+                {editingLayout=activeLayout},back,quickActions)
+        },
         bottomBar = {
             Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
-                    .windowInsetsPadding(WindowInsets.navigationBars),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 5.dp).windowInsetsPadding(WindowInsets.navigationBars),
                 color = Color(0xFF14161A),
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(22.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = .08f)),
                 tonalElevation = 0.dp
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                ) {
-                    @Composable
-                    fun DockItem(label: String, selected: Boolean, icon: @Composable () -> Unit, onClick: () -> Unit) {
-                        Column(
-                            modifier = Modifier.weight(1f).clickable(onClick = onClick).padding(vertical = 3.dp),
-                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Box(Modifier.height(23.dp), contentAlignment = androidx.compose.ui.Alignment.Center) { icon() }
-                            Text(label, color = if (selected) Color(0xFF5EEAD4) else Color(0xFF8B9490), fontSize = 9.sp, maxLines = 1)
-                        }
+                Row(Modifier.fillMaxWidth().padding(horizontal=3.dp,vertical=4.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    FinanceDockItem("Home",selectedTab=="Home",Icons.Filled.Home){selectedTab="Home"}
+                    FinanceDockItem("Activity",selectedTab=="Transactions"&&portfolioAccountId==null,Icons.Filled.ReceiptLong,reviewCount+duplicateCount){
+                        if(portfolioAccountId!=null){portfolioAccountId=null;filterAccount="All accounts"};selectedTab="Transactions"
                     }
-                    DockItem("Home", selectedTab == "Home", { Icon(Icons.Filled.Home, contentDescription = "Home", tint = if (selectedTab == "Home") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Home" }
-                    DockItem("Activity", selectedTab == "Transactions", { Icon(Icons.Filled.ReceiptLong, contentDescription = "Activity", tint = if (selectedTab == "Transactions") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Transactions" }
-                    Box(Modifier.weight(1f).clickable { editingTransaction = null; showTransactionDialog = true }.padding(vertical = 1.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                        Surface(color = Color(0xFF5EEAD4), shape = RoundedCornerShape(50), modifier = Modifier.size(42.dp)) {
-                            Box(contentAlignment = androidx.compose.ui.Alignment.Center) {
-                                Text("+", color = Color(0xFF0A0B0D), fontSize = 29.sp, fontWeight = FontWeight.Light)
-                            }
-                        }
-                    }
-                    DockItem("Budget", selectedTab == "Budget", { Icon(Icons.Filled.PieChart, contentDescription = "Budget", tint = if (selectedTab == "Budget") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Budget" }
-                    DockItem("Portfolio", selectedTab == "Portfolio", { Icon(Icons.Filled.AccountBalanceWallet, contentDescription = "Portfolio", tint = if (selectedTab == "Portfolio") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Portfolio" }
-                    DockItem("Settings", selectedTab == "Settings", { Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = if (selectedTab == "Settings") Color(0xFF5EEAD4) else Color(0xFF8B9490), modifier = Modifier.size(20.dp)) }) { selectedTab = "Settings" }
+                    FinanceAddAction{editingTransaction=null;showTransactionDialog=true}
+                    FinanceDockItem("Budget",selectedTab=="Budget"||selectedTab=="Category Detail",Icons.Filled.PieChart){selectedTab="Budget"}
+                    FinanceDockItem("Portfolio",selectedTab=="Portfolio"||activeLayout==ScreenLayouts.ACCOUNT_ACTIVITY,Icons.Filled.AccountBalanceWallet){selectedTab="Portfolio"}
+                    FinanceDockItem("Settings",selectedTab=="Settings",Icons.Filled.Settings){selectedTab="Settings"}
                 }
             }
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().background(Color(0xFF0A0B0D)).padding(padding).padding(horizontal = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(top = 24.dp, bottom = 36.dp)
+            state = listState,
+            modifier = Modifier.fillMaxSize().background(Color(0xFF0A0B0D)).padding(padding).padding(horizontal = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp)
         ) {
 
             if (selectedTab == "Home") {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text("HOUSEHOLD  /  OVERVIEW", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.7.sp)
-                                Text("Your money.", color = Color(0xFFF2F4F3), fontSize = 30.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.7).sp)
-                            }
-                            TextButton(onClick={editingLayout="Home"}) { Text("Edit Home", color=Color(0xFF5EEAD4),fontSize=12.sp) }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Text(monthName.uppercase(Locale.CANADA), color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.5.sp)
-                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                TextButton(onClick = { monthOffset-- }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("PREV", color = Color(0xFF8B9490), fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
-                                TextButton(onClick = { if (monthOffset < 0) monthOffset++ }, enabled = monthOffset < 0, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("NEXT", color = Color(0xFF5EEAD4), fontSize = 10.sp, fontFamily = FontFamily.Monospace) }
-                            }
-                        }
+                ScreenLayouts.rows("Home",homeCards,compactFor("Home")).forEach { row ->
+                    if(row.size==2){
+                        item(key="home-compact-"+row.joinToString("|")){CompactMetricPair("Home",row,homeData)}
+                        return@forEach
                     }
-                }
-                homeCards.forEach { cardId ->
+                    val cardId=row.single()
                     when(cardId) {
                         "net_worth" -> {
                 item(key="home-net-worth") {
@@ -964,16 +983,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
             }
             if (selectedTab == "Insights" || selectedTab == "Accounts" || selectedTab == "Category Detail" || selectedTab == "Bills & Subscriptions" || selectedTab == "Goals" || selectedTab == "Search & Filters") {
-                item {
-                    TextButton(onClick = { selectedTab = parentTab }) { Text("← BACK", color = Color(0xFF5EEAD4)) }
-                    Text(selectedTab.uppercase(Locale.CANADA), color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                    TextButton(onClick={editingLayout=selectedTab}){Text("Edit "+ScreenLayouts.label(selectedTab),color=Color(0xFF5EEAD4))}
-                    Text(when (selectedTab) { "Insights" -> "Your patterns."; "Accounts" -> "Your accounts."; "Category Detail" -> selectedCategory ?: "Choose a category"; "Goals" -> "Savings goals."; "Bills & Subscriptions" -> "Recurring costs."; else -> "Find a transaction." }, color = Color(0xFFF2F4F3), fontSize = 28.sp)
-                }
                 when(selectedTab){
                 "Insights" -> {
                 val cards=layoutFor("Insights")
-                cards.forEach{cardId->when(cardId){
+                ScreenLayouts.rows("Insights",cards,compactFor("Insights")).forEach{row->
+                    if(row.size==2){
+                        item(key="Insights-compact-"+row.joinToString("|")){CompactMetricPair("Insights",row,homeData)}
+                        return@forEach
+                    }
+                    val cardId=row.single()
+                    when(cardId){
                     "spending" -> {
                     item(key="insights-spending-1") {
                         val grouped = summary.categories.filterValues { it > 0 }.toList().sortedByDescending { it.second }
@@ -1010,7 +1029,13 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 "Accounts" -> {
                     item(key="accounts-add-1") { TextButton(onClick = { editingAccount = null; showAccountDialog = true }) { Text("+ ADD ACCOUNT", color = Color(0xFF5EEAD4)) }; Text("Balances are snapshots plus subsequent posted activity. No bank aggregator is connected.", color = Color(0xFF8B9490), fontSize = 11.sp) }
                 val cards=layoutFor("Accounts")
-                cards.forEach{cardId->when(cardId){
+                ScreenLayouts.rows("Accounts",cards,compactFor("Accounts")).forEach{row->
+                    if(row.size==2){
+                        item(key="Accounts-compact-"+row.joinToString("|")){CompactMetricPair("Accounts",row,homeData)}
+                        return@forEach
+                    }
+                    val cardId=row.single()
+                    when(cardId){
                     "accounts" -> {
                     items(accounts, key = { "account-feature-" + it.id }) { account -> Surface(Modifier.fillMaxWidth().clickable { openAccountActivity(account) }, color = Color(0xFF14161A), shape = RoundedCornerShape(16.dp)) { Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) { Column(Modifier.weight(1f)) { Text(account.name, color = Color(0xFFF2F4F3)); Text(account.institution + " · " + account.type + " · " + account.currency, color = Color(0xFF8B9490), fontSize = 10.sp) }; Text(moneyForCurrency(currentBalances[account.id] ?: account.balanceMinor, account.currency), color = Color(0xFFC7CDCA), fontFamily = FontFamily.Monospace) } } }
                     }
@@ -1043,7 +1068,13 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 "Bills & Subscriptions" -> {
                 val cards=layoutFor("Bills & Subscriptions")
-                cards.forEach{cardId->when(cardId){
+                ScreenLayouts.rows("Bills & Subscriptions",cards,compactFor("Bills & Subscriptions")).forEach{row->
+                    if(row.size==2){
+                        item(key="Bills & Subscriptions-compact-"+row.joinToString("|")){CompactMetricPair("Bills & Subscriptions",row,homeData)}
+                        return@forEach
+                    }
+                    val cardId=row.single()
+                    when(cardId){
                     "bills" -> {
                     item(key="bills-plan-1") { BillsPanel(viewModel,data) }
                     }
@@ -1069,7 +1100,13 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 }
                 "Goals" -> {
                 val cards=layoutFor("Goals")
-                cards.forEach{cardId->when(cardId){
+                ScreenLayouts.rows("Goals",cards,compactFor("Goals")).forEach{row->
+                    if(row.size==2){
+                        item(key="Goals-compact-"+row.joinToString("|")){CompactMetricPair("Goals",row,homeData)}
+                        return@forEach
+                    }
+                    val cardId=row.single()
+                    when(cardId){
                     "goals" -> {
                     item(key="goals-targets-1") { GoalsPanel(viewModel,data,currentBalances,usdToCadRate,inrToCadRate) }
                     }
@@ -1097,14 +1134,18 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             }
             if (selectedTab == "Portfolio") {
                 item(key="portfolio-header"){
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-                        Text("Portfolio",fontSize=28.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
-                        TextButton(onClick={editingAccount=null;showAccountDialog=true}){Text("+ Account")}
-                        TextButton(onClick={editingLayout="Portfolio"}){Text("Edit")}
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
+                        OutlinedButton(onClick={editingAccount=null;showAccountDialog=true}){Text("+ Account")}
                     }
                 }
                 val cards=layoutFor("Portfolio")
-                cards.forEach{cardId->when(cardId){
+                ScreenLayouts.rows("Portfolio",cards,compactFor("Portfolio")).forEach{row->
+                    if(row.size==2){
+                        item(key="Portfolio-compact-"+row.joinToString("|")){CompactMetricPair("Portfolio",row,homeData)}
+                        return@forEach
+                    }
+                    val cardId=row.single()
+                    when(cardId){
                     "allocation","accounts" -> {
                 item(key="portfolio-"+cardId) {
                     PortfolioOverviewPanel(portfolioOverview,
@@ -1240,17 +1281,12 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             }
             if (selectedTab == "Settings") {
             item(key="settings-header") {
-                Text("PERSONAL FINANCE  /  PREFERENCES", color=Color(0xFF7D8682), fontSize=10.sp, fontFamily=FontFamily.Monospace, letterSpacing=1.5.sp)
-                Text("Settings", color=Color(0xFFF2F4F3), fontSize=30.sp, fontWeight=FontWeight.SemiBold, letterSpacing=(-.7).sp)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    TextButton(onClick={editingLayout="Settings"}){Text("Edit Settings")}
-                    var screensMenu by remember{mutableStateOf(false)}
-                    Box{
-                        TextButton(onClick={screensMenu=true}){Text("Customize another screen")}
-                        DropdownMenu(expanded=screensMenu,onDismissRequest={screensMenu=false}){
-                            ScreenLayouts.screens.filter{it!="Settings"}.forEach{screen->
-                                DropdownMenuItem(text={Text(ScreenLayouts.label(screen))},onClick={screensMenu=false;editingLayout=screen})
-                            }
+                var screensMenu by remember{mutableStateOf(false)}
+                Box{
+                    OutlinedButton(onClick={screensMenu=true},modifier=Modifier.fillMaxWidth()){Text("Customize another screen")}
+                    DropdownMenu(expanded=screensMenu,onDismissRequest={screensMenu=false}){
+                        ScreenLayouts.screens.filter{it!="Settings"}.forEach{screen->
+                            DropdownMenuItem(text={Text(ScreenLayouts.label(screen))},onClick={screensMenu=false;editingLayout=screen})
                         }
                     }
                 }
@@ -1487,15 +1523,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             }
             if (selectedTab == "Budget") {
             item(key="budget-header") {
-                Text("PLAN  /  SPENDING LIMITS", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
-                Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-                    Text("Your budgets.", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-.5).sp,modifier=Modifier.weight(1f))
-                    TextButton(onClick={editingLayout="Budget"}){Text("Edit Budget")}
+                Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
+                    OutlinedButton(onClick={reportLauncher.launch("Budget-$selectedMonth.csv")}){Text("Export monthly report")}
                 }
-                Text("Set monthly limits and track posted spending by category.", color = Color(0xFF8B9490), fontSize = 13.sp)
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){TextButton(onClick={monthOffset--}){Text("Previous")};Text(monthName,Modifier.padding(top=12.dp));TextButton(onClick={monthOffset++}){Text("Next")}}
-                TextButton(onClick={monthOffset=0}){Text("Current month")}
-                TextButton(onClick={reportLauncher.launch("Budget-$selectedMonth.csv")}){Text("Export monthly report")}
             }
             val p=data.planning.plans.firstOrNull{it.month==selectedMonth.toString()}
             val prior=data.planning.plans.firstOrNull{it.month==selectedMonth.minusMonths(1).toString()}
@@ -1503,7 +1533,13 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             val rollover=if(p?.rollover==true&&prior!=null&&prior.householdLimit>0&&priorSummary.unconverted==0)
                 (prior.householdLimit-priorSummary.expenses.coerceAtLeast(0)).coerceAtLeast(0) else 0L
                 val cards=layoutFor("Budget")
-                cards.forEach{cardId->when(cardId){
+                ScreenLayouts.rows("Budget",cards,compactFor("Budget")).forEach{row->
+                    if(row.size==2){
+                        item(key="Budget-compact-"+row.joinToString("|")){CompactMetricPair("Budget",row,homeData)}
+                        return@forEach
+                    }
+                    val cardId=row.single()
+                    when(cardId){
                     "plan" -> {
             item(key="budget-plan-1") { PlanningBudgetCard(viewModel,data,selectedMonth,summary,cardSummary,monthlyBudgetMinor,priorSummary,usdToCadRate,inrToCadRate) }
                     }
@@ -1563,20 +1599,9 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             }
             if (selectedTab == "Transactions") {
                 val activityScreen=if(portfolioAccountId!=null)ScreenLayouts.ACCOUNT_ACTIVITY else ScreenLayouts.ACTIVITY
-                item(key="activity-header") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("MONEY MOVEMENT  /  LEDGER", color = Color(0xFF7D8682), fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = 1.6.sp)
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-                            Text("Activity", color = Color(0xFFF2F4F3), fontSize = 28.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.5).sp,modifier=Modifier.weight(1f))
-                            TextButton(onClick={editingLayout=activityScreen}){Text("Edit "+ScreenLayouts.label(activityScreen))}
-                        }
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-                            TextButton(onClick={monthOffset--}){Text("Previous")}
-                            Text(monthName)
-                            TextButton(onClick={if(monthOffset<0)monthOffset++},enabled=monthOffset<0){Text("Next")}
-                        }
+                if(portfolioAccountId!=null)item(key="activity-header") {
+                    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
                         if (portfolioAccountId != null) {
-                            TextButton(onClick = { portfolioAccountId = null; filterAccount = "All accounts"; selectedTab = "Portfolio" }) { Text("← PORTFOLIO") }
                             Text("Account: " + (accounts.firstOrNull { it.id == portfolioAccountId }?.name ?: filterAccount), color = Color(0xFF5EEAD4))
                             val active=accounts.firstOrNull{it.id==portfolioAccountId}
                             if(active!=null)TextButton(onClick={viewModel.savePlanning{dao.archiveAccount(active.id,!active.archived)}}){Text(if(active.archived)"Restore archived account" else "Archive closed account")}
@@ -1589,11 +1614,16 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                             }
 
                         }
-                        Text("Every transaction, in one place.", color = Color(0xFF8B9490), fontSize = 12.sp)
                     }
                 }
                 val cards=layoutFor(activityScreen)
-                cards.forEach{cardId->when(cardId){
+                ScreenLayouts.rows(activityScreen,cards,compactFor(activityScreen)).forEach{row->
+                    if(row.size==2){
+                        item(key=activityScreen+"-compact-"+row.joinToString("|")){CompactMetricPair(activityScreen,row,homeData,householdLabel=true)}
+                        return@forEach
+                    }
+                    val cardId=row.single()
+                    when(cardId){
                     "summary" -> {
                 item(key="activity-summary-1") {
                     val activityRows = if (portfolioAccountId != null) monthRows.filter { it.accountId == portfolioAccountId } else monthRows
@@ -1635,12 +1665,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     }
                     "duplicates" -> {
                 item(key="activity-duplicates-1") {
-                    OutlinedButton(onClick = { scope.launch {
-                        runCatching { dao.recoverNotificationSources(viewModel.advancedDao.allCaptureAudit());dao.reconcileWalletDuplicates() }
-                            .onSuccess { count -> if(count>0)dialogMessage="Automatically merged $count confirmed bank/Wallet pairs." }
-                            .onFailure { dialogMessage=it.message?:"Could not scan duplicates." }
-                        showDuplicateDialog=true
-                    } }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                    OutlinedButton(onClick = {openDuplicateScan()}, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
                         Text("FIND DUPLICATES · " + transactions.count { it.status == "DUPLICATE_REVIEW" }, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .5.sp)
                     }
                 }
@@ -2077,10 +2102,13 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         )
     }
     editingLayout?.let{screen->
-        if(screen in ScreenLayouts.screens)ScreenLayoutEditor(screen,layoutFor(screen),categories,{editingLayout=null}){selection->
+        if(screen in ScreenLayouts.screens)ScreenLayoutEditor(screen,layoutFor(screen),categories,compactFor(screen),{editingLayout=null}){selection,compact->
             val normalized=ScreenLayouts.normalize(screen,selection,categories)
             layouts=layouts+(screen to normalized)
-            ScreenLayouts.preferenceKey(screen)?.let{settingsPrefs.edit().putString(it,normalized.joinToString(",")).apply()}
+            val edit=settingsPrefs.edit()
+            ScreenLayouts.preferenceKey(screen)?.let{edit.putString(it,normalized.joinToString(","))}
+            ScreenLayouts.compactKey(screen)?.let{compactLayouts=compactLayouts+(screen to compact);edit.putBoolean(it,compact)}
+            edit.apply()
             editingLayout=null
         }
     }

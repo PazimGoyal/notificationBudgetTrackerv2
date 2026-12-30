@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>Personal Budget — one-time signing setup</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#081117;color:#f2f8fa}main{max-width:720px;margin:40px auto;padding:0 20px}h1{font-size:26px}p{color:#aac1cb}section{background:#10232e;border:1px solid #304750;padding:20px;border-radius:12px;margin:16px 0}button{font:inherit;padding:10px 14px;border:1px solid #49616d;border-radius:8px;background:#18323d;color:#f2f8fa;margin:5px 7px 5px 0;cursor:pointer}button.primary{background:#71f0d6;color:#081117;font-weight:700}button:disabled{opacity:.55;cursor:default}code{font-size:13px;overflow-wrap:anywhere}textarea{width:100%;box-sizing:border-box;background:#081117;color:#f2f8fa;border:1px solid #49616d;margin:8px 0;min-height:64px;font:13px monospace;resize:vertical}.warn{color:#ffc77d}#results[hidden],textarea[hidden]{display:none}</style>
+</head>
+<body><main>
+<h1>Personal Budget permanent signing setup</h1>
+<p>Generate a signing certificate on your own device. This page works offline and never sends data anywhere. Do not use it if Personal Budget already has a permanent signing key.</p>
+<section>
+<h2>1. Generate once</h2>
+<p>The private key is encrypted using a randomly generated password. Keep the encrypted key and password in your secure offline backup or password manager.</p>
+<button id="generate" class="primary">Generate signing identity</button>
+<p id="status" role="status">Nothing has been generated yet.</p>
+</section>
+<div id="results" hidden>
+<section><h2>2. Save your key</h2>
+<button id="download">Download encrypted key and certificate</button>
+<button id="copyPassword">Copy password</button>
+<textarea id="passwordFallback" readonly hidden aria-label="Signing password"></textarea>
+<p class="warn">Save the password separately in a password manager. Losing either the key or password prevents future updates.</p>
+</section>
+<section><h2>3. Add GitHub Actions secrets</h2>
+<p>In your Personal Budget repository settings, open Secrets and variables → Actions. Add both repository secrets:</p>
+<code>BUDGET_SIGNING_KEY_BASE64</code><br>
+<button id="copyKey">Copy encrypted signing bundle</button>
+<textarea id="keyFallback" readonly hidden aria-label="Encrypted signing bundle"></textarea><br>
+<code>BUDGET_SIGNING_PASSWORD</code><br>
+<button id="copyPassword2">Copy password</button>
+<p>Add this repository variable under the Variables tab:</p>
+<code>BUDGET_SIGNING_CERT_SHA256</code><br>
+<code id="fingerprint"></code><br><button id="copyFingerprint">Copy fingerprint</button>
+<p>Then run Build Personal Budget APK from GitHub Actions. Never paste your key or password into a chat, issue, or repository file. Clear your clipboard after saving.</p>
+</section>
+</div>
+</main>
+<script>
+"use strict";
+const enc = new TextEncoder();
+const concat = (...items) => Uint8Array.from(items.flatMap(x => Array.from(x)));
+function der(tag,value) {
+  const bytes=Uint8Array.from(value);
+  let n=bytes.length, length=[];
+  if(n<128) length=[n]; else{while(n){length.unshift(n & 255);n=Math.floor(n/256)}length.unshift(128|length.length)}
+  return concat([tag],length,bytes);
+}
+const seq=(...values)=>der(48,concat(...values));
+const set=(...values)=>der(49,concat(...values));
+const oct=value=>der(4,value);
+const nul=()=>der(5,[]);
+const bit=value=>der(3,concat([0],value));
+function integer(bytes){let b=Uint8Array.from(bytes);while(b.length>1&&b[0]===0)b=b.slice(1);if(b[0]&128)b=concat([0],b);return der(2,b)}
+function number(n){let b=[];do{b.unshift(n&255);n=Math.floor(n/256)}while(n);return integer(b)}
+function oid(value){
+  const parts=value.split(".").map(Number);
+  function base128(n){const out=[n&127];while((n=Math.floor(n/128)))out.unshift((n&127)|128);return out}
+  return der(6,[...base128(parts[0]*40+parts[1]),...parts.slice(2).flatMap(base128)])
+}
+function dateDER(date){
+  const full=date.toISOString().replace(/[-:T]/g,"").replace(/\.\d{3}Z$/,"Z");
+  return date.getUTCFullYear()>=2050?der(24,enc.encode(full)):der(23,enc.encode(full.slice(2)))
+}
+const b64=bytes=>btoa(Array.from(new Uint8Array(bytes),b=>String.fromCharCode(b)).join(""));
+const hex=bytes=>Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+const pem=(label,bytes)=>"-----BEGIN "+label+"-----\n"+b64(bytes).match(/.{1,64}/g).join("\n")+"\n-----END "+label+"-----\n";
+async function generateSigningValues(){
+  if(!crypto.subtle) throw new Error("Web Crypto is unavailable. Open this downloaded file in a modern browser.");
+  const keys=await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5",modulusLength:3072,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"},true,["sign","verify"]);
+  const spki=new Uint8Array(await crypto.subtle.exportKey("spki",keys.publicKey));
+  const privatePkcs8=new Uint8Array(await crypto.subtle.exportKey("pkcs8",keys.privateKey));
+  const sigAlg=seq(oid("1.2.840.113549.1.1.11"),nul());
+  const name=seq(set(seq(oid("2.5.4.3"),der(12,enc.encode("Personal Budget App Signing")))));
+  const start=new Date(Date.now()-86400000), end=new Date();end.setUTCFullYear(end.getUTCFullYear()+28);
+  const serial=crypto.getRandomValues(new Uint8Array(16));serial[0]&=127;serial[0]|=1;
+  const tbs=seq(der(160,number(2)),integer(serial),sigAlg,name,seq(dateDER(start),dateDER(end)),name,spki);
+  const signature=new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5",keys.privateKey,tbs));
+  const certificate=seq(tbs,sigAlg,bit(signature));
+  const password=hex(crypto.getRandomValues(new Uint8Array(32)));
+  const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(16)),iterations=310000;
+  const baseKey=await crypto.subtle.importKey("raw",enc.encode(password),"PBKDF2",false,["deriveKey"]);
+  const encryptKey=await crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations,hash:"SHA-256"},baseKey,{name:"AES-CBC",length:256},false,["encrypt"]);
+  const ciphertext=new Uint8Array(await crypto.subtle.encrypt({name:"AES-CBC",iv},encryptKey,privatePkcs8));
+  privatePkcs8.fill(0);
+  // Standard encrypted PKCS#8: PBES2/PBKDF2-HMAC-SHA256/AES-256-CBC.
+  const kdf=seq(oid("1.2.840.113549.1.5.12"),seq(oct(salt),number(iterations),number(32),seq(oid("1.2.840.113549.2.9"),nul())));
+  const scheme=seq(oid("2.16.840.1.101.3.4.1.42"),oct(iv));
+  const encrypted=seq(seq(oid("1.2.840.113549.1.5.13"),seq(kdf,scheme)),oct(ciphertext));
+  const bundle=pem("ENCRYPTED PRIVATE KEY",encrypted)+pem("CERTIFICATE",certificate);
+  const fingerprint=hex(await crypto.subtle.digest("SHA-256",certificate));
+  return {bundle,password,fingerprint,base64:b64(enc.encode(bundle))};
+}
+if(typeof document!=="undefined"){
+  const $=id=>document.getElementById(id);
+  let values=null;
+  async function copy(text,fallback){
+    try{await navigator.clipboard.writeText(text);$("status").textContent="Value copied. Paste it only into the intended GitHub field."}
+    catch(e){const field=$(fallback);if(field){field.value=text;field.hidden=false;field.focus();field.select();$("status").textContent="Select and copy the field manually."}else{$("status").textContent="Select and copy the displayed fingerprint."}}
+  }
+  $("generate").onclick=async()=>{
+    $("generate").disabled=true;$("status").textContent="Generating a 3072-bit signing key…";
+    try{values=await generateSigningValues();$("fingerprint").textContent=values.fingerprint;$("results").hidden=false;$("status").textContent="Signing identity generated. Back up the key and password before continuing."}
+    catch(e){$("status").textContent="Could not generate a key. Open this downloaded file in a modern browser.";$("generate").disabled=false}
+  };
+  $("download").onclick=()=>{
+    if(!values)return;
+    const url=URL.createObjectURL(new Blob([values.bundle],{type:"application/x-pem-file"}));const link=document.createElement("a");link.href=url;link.download="personal-budget-signing-encrypted.pem";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+  };
+  $("copyKey").onclick=()=>copy(values.base64,"keyFallback");
+  $("copyPassword").onclick=$("copyPassword2").onclick=()=>copy(values.password,"passwordFallback");
+  $("copyFingerprint").onclick=()=>copy(values.fingerprint,"");
+}
+</script>
+</body></html>
