@@ -2,11 +2,9 @@ name: Build Personal Budget APK
 
 on:
   pull_request:
-    branches:
-      - main
+    branches: [main]
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -19,24 +17,108 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
       - name: Set up JDK
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-
       - name: Generate Gradle wrapper
         run: gradle wrapper --gradle-version 9.6.0
-
-      - name: Test and build APK
+      - name: Test and compile app
         run: ./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest --stacktrace
-
-      - name: Print APK signing certificate for OAuth setup
-        run: ./gradlew :app:signingReport
-
-      - name: Upload APK
+      - name: Test offline signing generator
+        run: bash scripts/test-browser-signing.sh
+      - name: Check permanent signing setup
+        id: signing
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          BUDGET_SIGNING_KEY_BASE64: ${{ secrets.BUDGET_SIGNING_KEY_BASE64 }}
+          BUDGET_SIGNING_PASSWORD: ${{ secrets.BUDGET_SIGNING_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.BUDGET_SIGNING_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$BUDGET_SIGNING_KEY_BASE64" && -z "$BUDGET_SIGNING_PASSWORD" && -z "$EXPECTED_CERT" ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Owner signing is not configured. No installable APK will be published. See docs/SIGNING.md."
+          elif [[ -z "$BUDGET_SIGNING_KEY_BASE64" || -z "$BUDGET_SIGNING_PASSWORD" || -z "$EXPECTED_CERT" ]]; then
+            echo "::error::Signing setup is incomplete. Refusing to distribute an APK."
+            exit 1
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify synthetic release signing (not distributed)
+        if: github.event_name == 'pull_request' || steps.signing.outputs.ready == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export BUDGET_SIGNING_KEYSTORE="$RUNNER_TEMP/budget-test-only.p12"
+          trap 'rm -f "$BUDGET_SIGNING_KEYSTORE" app/build/outputs/apk/release/app-release.apk' EXIT
+          export BUDGET_SIGNING_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$BUDGET_SIGNING_PASSWORD"
+          keytool -genkeypair -storetype PKCS12 -keystore "$BUDGET_SIGNING_KEYSTORE" -alias personal-budget \
+            -keyalg RSA -keysize 3072 -validity 2 -dname "CN=Test-only signing verification" \
+            -storepass:env BUDGET_SIGNING_PASSWORD -keypass:env BUDGET_SIGNING_PASSWORD
+          expected="$(keytool -exportcert -storetype PKCS12 -keystore "$BUDGET_SIGNING_KEYSTORE" -alias personal-budget -storepass:env BUDGET_SIGNING_PASSWORD | sha256sum | cut -d' ' -f1)"
+          ./gradlew --no-daemon :app:assembleRelease --stacktrace
+          signer="$(find "${ANDROID_HOME:?}/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          report="$("$signer" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk)"
+          actual="$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          test "$actual" = "$expected"
+          echo "Synthetic release signing verified; test APK will not be uploaded." >> "$GITHUB_STEP_SUMMARY"
+      - name: Prepare and verify owner signing certificate
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.signing.outputs.ready == 'true'
+        env:
+          BUDGET_SIGNING_KEY_BASE64: ${{ secrets.BUDGET_SIGNING_KEY_BASE64 }}
+          BUDGET_SIGNING_PASSWORD: ${{ secrets.BUDGET_SIGNING_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.BUDGET_SIGNING_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          expected="$(printf '%s' "$EXPECTED_CERT" | tr '[:upper:]' '[:lower:]' | tr -d ':[:space:]')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid pinned certificate fingerprint"; exit 1; }
+          key="$RUNNER_TEMP/budget-signing.p12"
+          input="$RUNNER_TEMP/budget-signing-input"
+          printf '%s' "$BUDGET_SIGNING_KEY_BASE64" | base64 --decode > "$input"
+          if grep -aq -- '-----BEGIN ENCRYPTED PRIVATE KEY-----' "$input"; then
+            openssl pkcs12 -export -in "$input" -inkey "$input" -name personal-budget \
+              -passin env:BUDGET_SIGNING_PASSWORD -passout env:BUDGET_SIGNING_PASSWORD -out "$key"
+          else
+            mv "$input" "$key"
+          fi
+          actual="$(keytool -exportcert -storetype PKCS12 -keystore "$key" -alias personal-budget -storepass:env BUDGET_SIGNING_PASSWORD | sha256sum | cut -d' ' -f1)"
+          [[ "$actual" == "$expected" ]] || { echo "::error::Signing certificate differs from the pinned identity. Refusing to publish."; exit 1; }
+          rm -f "$input"
+          echo "BUDGET_SIGNING_KEYSTORE=$key" >> "$GITHUB_ENV"
+      - name: Build owner-signed release APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.signing.outputs.ready == 'true'
+        env:
+          BUDGET_SIGNING_PASSWORD: ${{ secrets.BUDGET_SIGNING_PASSWORD }}
+        run: ./gradlew --no-daemon :app:assembleRelease --stacktrace
+      - name: Verify APK signature and pinned identity
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.signing.outputs.ready == 'true'
+        env:
+          EXPECTED_CERT: ${{ vars.BUDGET_SIGNING_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          signer="$(find "${ANDROID_HOME:?}/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          apk=app/build/outputs/apk/release/app-release.apk
+          report="$("$signer" verify --verbose --print-certs "$apk")"
+          expected="$(printf '%s' "$EXPECTED_CERT" | tr '[:upper:]' '[:lower:]' | tr -d ':[:space:]')"
+          actual="$(printf '%s\n' "$report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          [[ "$actual" == "$expected" ]] || { echo "::error::APK signer does not match pinned identity."; exit 1; }
+          printf '%s\n' "$report" | grep -E 'Signer #1 certificate SHA-(1|256) digest:'
+          echo "Verified permanent signer: $actual" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload verified release APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: PersonalBudget-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: PersonalBudget-v0.12.0-signed
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+      - name: Remove signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/budget-signing.p12" "$RUNNER_TEMP/budget-signing-input" "$RUNNER_TEMP/budget-test-only.p12"

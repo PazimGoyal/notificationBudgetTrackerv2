@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -30,57 +31,68 @@ private fun delta(value:Long)=(if(value>0)"+" else "")+cad(value)
 private fun pct(value:Double)="%.1f%%".format(Locale.CANADA,value)
 
 @Composable
-internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:List<Category>,onDismiss:()->Unit,onSave:(List<String>)->Unit){
+internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:List<Category>,compact:Boolean,onDismiss:()->Unit,onSave:(List<String>,Boolean)->Unit){
     val options=remember(screen,categories){ScreenLayouts.options(screen,categories)}
     val required=ScreenLayouts.required(screen)
     var selected by remember(screen){mutableStateOf(ScreenLayouts.normalize(screen,current,categories))}
     var search by remember(screen){mutableStateOf("")}
+    var adding by remember(screen){mutableStateOf(false)}
+    var compactSelection by remember(screen){mutableStateOf(compact)}
     val byId=options.associateBy{it.id}
     val visible=selected.filter{it in byId}
     AlertDialog(onDismissRequest=onDismiss,title={Text("Customize "+ScreenLayouts.label(screen))},text={
         Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            Text("${visible.size} of ${options.size} cards selected. Choose cards and use the arrows to set their order.",color=muted,fontSize=12.sp)
-            OutlinedTextField(search,{search=it},label={Text("Find a card")},singleLine=true,modifier=Modifier.fillMaxWidth())
-            LazyColumn(Modifier.heightIn(max=400.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
-                item{Text("YOUR CARDS",color=mint,fontSize=10.sp,fontFamily=FontFamily.Monospace)}
-                if(visible.isEmpty())item{Text("Choose cards below to build your screen.",color=muted,fontSize=12.sp)}
-                items(visible,key={"selected-"+it}){id->
-                    val option=byId.getValue(id)
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(checked=true,enabled=id !in required,onCheckedChange={selected=selected.filterNot{it==id}})
-                        Column(Modifier.weight(1f)){
-                            Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
-                            Text(option.subtitle+(if(id in required)" · Always available" else ""),color=muted,fontSize=10.sp)
+            Text("${visible.size} of ${options.size} cards selected",color=muted,fontSize=12.sp)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                FilterChip(selected=!adding,onClick={adding=false},label={Text("My cards (${visible.size})")},modifier=Modifier.weight(1f))
+                FilterChip(selected=adding,onClick={adding=true},label={Text("Add cards")},modifier=Modifier.weight(1f))
+            }
+            if(!adding&&ScreenLayouts.supportsCompact(screen)){
+                FilterChip(selected=compactSelection,onClick={compactSelection=!compactSelection},label={Text("Compact number cards · 2 across")})
+            }
+            if(adding)OutlinedTextField(search,{search=it},label={Text("Search available cards")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            LazyColumn(Modifier.heightIn(max=390.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+                if(!adding){
+                    item{Text("Arrange with ↑ and ↓; uncheck to remove.",color=muted,fontSize=12.sp)}
+                    if(visible.isEmpty())item{Text("No cards selected. Open Add cards to get started.",color=muted,fontSize=12.sp)}
+                    items(visible,key={"selected-"+it}){id->
+                        val option=byId.getValue(id)
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                            Checkbox(checked=true,enabled=id !in required,onCheckedChange={selected=selected.filterNot{it==id}})
+                            Column(Modifier.weight(1f)){
+                                Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
+                                Text(option.subtitle+(if(id in required)" · Always available" else ""),color=muted,fontSize=11.sp)
+                            }
+                            IconButton(onClick={selected=HomeDashboard.move(visible,id,-1)},enabled=visible.indexOf(id)>0,modifier=Modifier.size(40.dp)){
+                                Icon(Icons.Filled.KeyboardArrowUp,"Move ${option.title} up",tint=if(visible.indexOf(id)>0)mint else muted)
+                            }
+                            IconButton(onClick={selected=HomeDashboard.move(visible,id,1)},enabled=visible.indexOf(id)<visible.lastIndex,modifier=Modifier.size(40.dp)){
+                                Icon(Icons.Filled.KeyboardArrowDown,"Move ${option.title} down",tint=if(visible.indexOf(id)<visible.lastIndex)mint else muted)
+                            }
                         }
-                        IconButton(onClick={selected=HomeDashboard.move(visible,id,-1)},enabled=visible.indexOf(id)>0,modifier=Modifier.size(36.dp)){
-                            Icon(Icons.Filled.KeyboardArrowUp,"Move ${option.title} up",tint=if(visible.indexOf(id)>0)mint else muted)
-                        }
-                        IconButton(onClick={selected=HomeDashboard.move(visible,id,1)},enabled=visible.indexOf(id)<visible.lastIndex,modifier=Modifier.size(36.dp)){
-                            Icon(Icons.Filled.KeyboardArrowDown,"Move ${option.title} down",tint=if(visible.indexOf(id)<visible.lastIndex)mint else muted)
-                        }
+                        HorizontalDivider(color=Color.White.copy(alpha=.07f))
                     }
-                    HorizontalDivider(color=Color.White.copy(alpha=.05f))
-                }
-                item{Text("AVAILABLE CARDS",color=mint,fontSize=10.sp,fontFamily=FontFamily.Monospace,modifier=Modifier.padding(top=8.dp))}
-                val available=options.filter{it.id !in selected&&(search.isBlank()||it.title.contains(search,true)||it.subtitle.contains(search,true))}
-                if(available.isEmpty())item{Text("No additional matching cards.",color=muted,fontSize=12.sp)}
-                items(available,key={"available-"+it.id}){option->
-                    Row(Modifier.fillMaxWidth().clickable{selected=(selected+option.id).distinct()},verticalAlignment=Alignment.CenterVertically){
-                        Checkbox(checked=false,onCheckedChange={selected=(selected+option.id).distinct()})
-                        Column(Modifier.weight(1f)){
-                            Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
-                            Text(option.subtitle,color=muted,fontSize=10.sp)
+                } else {
+                    val available=options.filter{it.id !in selected&&(search.isBlank()||it.title.contains(search,true)||it.subtitle.contains(search,true))}
+                    if(available.isEmpty())item{Text("No additional matching cards.",color=muted,fontSize=12.sp)}
+                    items(available,key={"available-"+it.id}){option->
+                        Row(Modifier.fillMaxWidth().clickable{selected=(selected+option.id).distinct()},verticalAlignment=Alignment.CenterVertically){
+                            Checkbox(checked=false,onCheckedChange={selected=(selected+option.id).distinct()})
+                            Column(Modifier.weight(1f)){
+                                Text(option.title,fontWeight=FontWeight.Medium,fontSize=13.sp)
+                                Text(option.subtitle,color=muted,fontSize=11.sp)
+                            }
                         }
+                        HorizontalDivider(color=Color.White.copy(alpha=.07f))
                     }
-                    HorizontalDivider(color=Color.White.copy(alpha=.05f))
                 }
             }
             Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                TextButton(onClick={selected=ScreenLayouts.defaults(screen)}){Text("Restore defaults")}
-                TextButton(onClick={selected=visible.filter{it in required}}){Text("Clear optional")}
+                TextButton(onClick={selected=ScreenLayouts.defaults(screen);compactSelection=true;adding=false}){Text("Restore defaults")}
+                TextButton(onClick={selected=visible.filter{it in required};adding=true}){Text("Clear optional")}
             }
         }
-    },confirmButton={TextButton(onClick={onSave(ScreenLayouts.normalize(screen,selected,categories))}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+    },confirmButton={TextButton(onClick={onSave(ScreenLayouts.normalize(screen,selected,categories),compactSelection)}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
 }
 
 /** Per-dashboard immutable metrics; account and month selection are resolved once by the parent. */
@@ -115,6 +127,43 @@ private fun BarRows(values:List<Pair<String,Long>>,empty:String="No posted data 
 }
 @Composable
 private fun RateNotice(missing:Int){if(missing>0)Text("$missing foreign-currency entries excluded from CAD totals.",color=Color(0xFFFFD18A),fontSize=11.sp)}
+
+@Composable
+internal fun CompactMetricPair(screen:String,ids:List<String>,c:HomeCardData,householdLabel:Boolean=false){
+    val metrics=ids.mapNotNull{ScreenLayouts.compactMetric(screen,it)}
+    @Composable fun Tile(id:String,modifier:Modifier){
+        val amount=when(id){
+            "income"->cad(c.summary.income)
+            "expenses"->cad(c.summary.expenses)
+            "savings"->cad(c.summary.savings)
+            else->if(c.summary.income>0)pct(c.summary.savings.toDouble()/c.summary.income*100)else "—"
+        }
+        val color=when(id){
+            "income"->mint
+            "savings","savings_rate"->if(c.summary.savings>=0)mint else rose
+            else->Color(0xFFF2F4F3)
+        }
+        val title=HomeDashboard.options.first{it.id==id}.title
+        Surface(modifier=modifier,shape=RoundedCornerShape(16.dp),color=Color(0xFF14161A),border=androidx.compose.foundation.BorderStroke(1.dp,Color.White.copy(alpha=.07f))){
+            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Text(title,color=Color(0xFFADB5B1),fontSize=12.sp,fontWeight=FontWeight.Medium)
+                Text(amount,color=color,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.SemiBold,fontSize=20.sp)
+                Text((if(householdLabel)"Household · " else "")+c.month.toString(),color=muted,fontSize=11.sp)
+                if(id=="savings_rate"&&c.summary.income<=0L)Text("No posted income",color=muted,fontSize=10.sp)
+                RateNotice(c.summary.unconverted)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()){
+        if(maxWidth>=300.dp&&androidx.compose.ui.platform.LocalDensity.current.fontScale<=1.3f){
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                metrics.forEach{metric->Tile(metric,Modifier.weight(1f).fillMaxHeight())}
+            }
+        }else Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            metrics.forEach{metric->Tile(metric,Modifier.fillMaxWidth())}
+        }
+    }
+}
 
 @Composable
 internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)->Unit,onAccount:(FinancialAccount)->Unit,onBudget:()->Unit,onPortfolio:()->Unit,householdLabel:Boolean=false,showBudgetLink:Boolean=true,showPortfolioLink:Boolean=true){

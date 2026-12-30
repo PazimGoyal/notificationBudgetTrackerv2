@@ -44,6 +44,9 @@ object BackupStore {
                 prefs.getString(key,null)?.let{put(screen,ScreenLayouts.load(screen,it,cats).joinToString(","))}
             }
         })
+        root.put("compactScreens",JSONObject().apply{
+            ScreenLayouts.screens.forEach{screen->ScreenLayouts.compactKey(screen)?.let{key->if(prefs.contains(key))put(screen,prefs.getBoolean(key,true))}}
+        })
         root.put("csvProfiles",JSONObject().apply { prefs.all.filter { (k,v) -> k.startsWith("csv_profile_") || k.startsWith("csv_date_") || k.startsWith("csv_direction_") }.forEach { (k,v) -> if(v is String) put(k,v) } })
         val capture=context.getSharedPreferences("capture",Context.MODE_PRIVATE)
         root.put("capture",item("allowed_packages" to JSONArray(capture.getStringSet("allowed_packages",emptySet<String>())?.toList() ?: emptyList<String>()),
@@ -141,6 +144,11 @@ object BackupStore {
             if(saved==null)edit.remove(key)
             else edit.putString(key,ScreenLayouts.load(screen,saved,cats).joinToString(","))
         }
+        val compactScreens=root.optJSONObject("compactScreens")
+        ScreenLayouts.screens.forEach{screen->ScreenLayouts.compactKey(screen)?.let{key->
+            val value=compactScreens?.opt(screen) as? Boolean
+            if(value==null)edit.remove(key) else edit.putBoolean(key,value)
+        }}
         profiles.all.keys.filter{it.startsWith("csv_profile_")||it.startsWith("csv_date_")||it.startsWith("csv_direction_")}.forEach{edit.remove(it)}
         root.optJSONObject("csvProfiles")?.let{json->json.keys().forEach{k->if(k.startsWith("csv_profile_")||k.startsWith("csv_date_")||k.startsWith("csv_direction_"))edit.putString(k,json.getString(k))}}
         edit.apply()

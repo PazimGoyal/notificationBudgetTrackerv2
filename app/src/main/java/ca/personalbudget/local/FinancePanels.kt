@@ -11,6 +11,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -198,27 +199,44 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
         Text("Group limits and detailed category limits are separate views of the same spending, not additional expenses.",color=muted,fontSize=11.sp)
         TextButton(onClick={assigning=true}) { Text("Manage category groups") }
         groups.filter{onlyGroup==null||it.group==onlyGroup}.forEach { group ->
-            HorizontalDivider()
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Text(group.group.label,Modifier.weight(1f).padding(top=12.dp),fontWeight=FontWeight.SemiBold)
-                TextButton(onClick={editing=group.group}) { Text(if(group.limit==null) "Set limit" else "Edit limit") }
-            }
-            Detail("Spent",planningCad(group.spent))
-            if (group.limit != null) {
-                Detail("Limit",planningCad(group.limit))
-                val remaining = group.limit - group.spent
-                Detail(if (remaining < 0) "Over budget" else "Remaining",planningCad(if (remaining < 0) -remaining else remaining),remaining<0)
-                if (group.limit > 0L) LinearProgressIndicator(progress={(group.spent.toDouble()/group.limit).coerceIn(0.0,1.0).toFloat()},modifier=Modifier.fillMaxWidth())
-            }
-            TextButton(onClick={expanded=if(expanded==group.group)null else group.group}) {
-                Text(if(expanded==group.group) "Hide categories" else "View categories ("+group.children.size+")")
-            }
-            TextButton(onClick={managingGroup=group.group}) { Text("Add / manage categories") }
-            if (expanded==group.group) {
-                if (group.children.isEmpty()) Text("No categories assigned.",color=muted,fontSize=11.sp)
-                group.children.toList().sortedByDescending { it.second }.forEach { (name,spent) -> Detail(name,planningCad(spent)) }
+            val isExpanded=expanded==group.group
+            val remaining=group.remaining
+            Surface(color=Color(0xFF1B1E23),shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
+                Column(Modifier.padding(horizontal=12.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        Column(Modifier.weight(1f)){
+                            Text(group.group.label,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+                            Text("${group.children.size} categories",color=muted,fontSize=11.sp)
+                        }
+                        Column(horizontalAlignment=Alignment.End){
+                            Text(planningCad(group.spent),fontFamily=FontFamily.Monospace,fontWeight=FontWeight.SemiBold,fontSize=14.sp)
+                            Text(if(group.limit==null)"No limit" else "of "+planningCad(group.limit),color=muted,fontSize=11.sp)
+                        }
+                    }
+                    if(group.limit!=null&&group.limit>0L)LinearProgressIndicator(
+                        progress={(group.spent.toDouble()/group.limit).coerceIn(0.0,1.0).toFloat()},
+                        modifier=Modifier.fillMaxWidth().height(5.dp),
+                        color=if(remaining!=null&&remaining<0)amber else MaterialTheme.colorScheme.primary)
+                    if(remaining!=null)Text(if(remaining<0)planningCad(-remaining)+" over budget" else planningCad(remaining)+" remaining",
+                        color=if(remaining<0)amber else muted,fontSize=11.sp)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                        TextButton(onClick={expanded=if(isExpanded)null else group.group},contentPadding=PaddingValues(horizontal=5.dp,vertical=2.dp)){
+                            Text(if(isExpanded)"Hide details" else "View details")
+                        }
+                        TextButton(onClick={editing=group.group},contentPadding=PaddingValues(horizontal=5.dp,vertical=2.dp)){
+                            Text(if(group.limit==null)"Set limit" else "Edit limit")
+                        }
+                    }
+                    if(isExpanded){
+                        HorizontalDivider(color=Color.White.copy(alpha=.08f))
+                        TextButton(onClick={managingGroup=group.group}){Text("Add / manage categories")}
+                        if(group.children.isEmpty())Text("No categories assigned.",color=muted,fontSize=11.sp)
+                        group.children.toList().sortedByDescending{it.second}.forEach{(name,spent)->Detail(name,planningCad(spent))}
+                    }
+                }
             }
         }
+
     }
     editing?.let { group ->
         val current = groups.first { it.group==group }.limit
