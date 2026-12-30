@@ -24,7 +24,8 @@ data class BudgetData(
     val planning: PlanningData = PlanningData(),
     val advanced: AdvancedData = AdvancedData(),
     val duplicateDismissals:List<DuplicateDismissal> = emptyList(),
-    val notificationChannels:Map<Long,List<String>> = emptyMap()
+    val notificationChannels:Map<Long,List<String>> = emptyMap(),
+    val duplicateMerges:List<DuplicateMerge> = emptyList()
 )
 
 /** Owns the database and long-running operations independently of the activity lifecycle. */
@@ -39,6 +40,7 @@ class BudgetRepository(private val database: BudgetDatabase) {
     }) { a,b -> a.copy(checks=b.checks,splits=b.splits,notes=b.notes,refunds=b.refunds) }
         .combine(combine(planningDao.observeEvents(),planningDao.observeMaturities(),planningDao.observeSearches()) { events,maturities,searches -> PlanningData(events=events,maturities=maturities,searches=searches) }) { a,b -> a.copy(events=b.events,maturities=b.maturities,searches=b.searches) }
         .combine(planningDao.observeGroupLimits()) { p, limits -> p.copy(groupLimits=limits) }
+        .combine(planningDao.observeGroupDefinitions()){p,defs->p.copy(groupDefinitions=defs)}
     private val advanced = combine(advancedDao.observeCaptureRule(),advancedDao.observeIncomeSchedule(),advancedDao.observePayAllocation(),advancedDao.observeMonthlyReserve()) { rules,income,pay,reserves ->
         AdvancedData(captureRule=rules,incomeSchedule=income,payAllocation=pay,monthlyReserve=reserves)
     }.combine(combine(advancedDao.observeMortgageConfig(),advancedDao.observeRegisteredPlan(),advancedDao.observePerformanceBaseline(),advancedDao.observeAllocationTarget(),advancedDao.observeWealthScenario()) { mortgage,registered,baseline,allocation,scenario ->
@@ -51,12 +53,15 @@ class BudgetRepository(private val database: BudgetDatabase) {
         .combine(dao.observeDuplicateDismissals()){current,pairs->current.copy(duplicateDismissals=pairs)}
         .combine(dao.observeNotificationReceipts()){current,receipts->current.copy(notificationChannels=receipts.filter{it.transactionId!=null}.groupBy{it.transactionId!!}.mapValues{(_,v)->v.map{it.channel}.distinct()})}
 
+        .combine(dao.observeDuplicateMerges()){current,merges->current.copy(duplicateMerges=merges)}
+
     suspend fun maintain(legacyDecisions:List<List<Long>> = emptyList()) = database.withTransaction {
         dao.importLegacyDuplicateDecisions(legacyDecisions)
         dao.recoverNotificationSources(advancedDao.allCaptureAudit())
         dao.seedCategories()
         dao.cleanExistingMerchants()
         dao.reconcileExistingExact()
+        dao.reconcileAutomaticDuplicates()
         dao.validateExistingTransferGroups()
         TransactionMatcher.linkUnambiguous(dao)
     }
@@ -144,6 +149,11 @@ class BudgetViewModel(application: Application) : AndroidViewModel(application) 
                 "\n\nNew unlinked rows are in Review. Recent imports are available in Settings → Import history." +
                 if (result.skipped > 0) "\n\nSkipped rows were not saved. Correct those rows in the original file and import again; the account balance snapshot was left unchanged." else ""
         }
+    }
+
+    fun separateDuplicate(id:String) = runOperation("Could not separate transaction"){
+        dao.separateDuplicateMerge(id)
+        "Transaction separated. The original source was restored and this pair will not be merged again."
     }
 
     fun undoImport(id: Long) {

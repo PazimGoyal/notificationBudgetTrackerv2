@@ -39,10 +39,10 @@ private fun pct(value:Double)="%.1f%%".format(Locale.CANADA,value)
 
 @Composable
 internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:List<Category>,accounts:List<FinancialAccount>,
-    prefs:SharedPreferences,compact:Boolean,onDismiss:()->Unit,onSave:(List<String>,Boolean)->Unit){
-    val options=remember(screen,categories){ScreenLayouts.options(screen,categories)}
+    prefs:SharedPreferences,compact:Boolean,definitions:List<BudgetGroupDefinition>,onDismiss:()->Unit,onSave:(List<String>,Boolean)->Unit){
+    val options=remember(screen,categories,definitions){ScreenLayouts.options(screen,categories,definitions)}
     val required=ScreenLayouts.required(screen)
-    var selected by remember(screen){mutableStateOf(ScreenLayouts.normalize(screen,current,categories))}
+    var selected by remember(screen){mutableStateOf(ScreenLayouts.normalize(screen,current,categories,definitions))}
     var search by remember(screen){mutableStateOf("")}
     var adding by remember(screen){mutableStateOf(false)}
     var compactSelection by remember(screen){mutableStateOf(compact)}
@@ -130,7 +130,7 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
                 TextButton(onClick={selected=visible.filter{it in required};adding=true}){Text("Clear optional")}
             }
         }
-    },confirmButton={TextButton(onClick={onSave(ScreenLayouts.normalize(screen,selected,categories),compactSelection)}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+    },confirmButton={TextButton(onClick={onSave(ScreenLayouts.normalize(screen,selected,categories,definitions),compactSelection)}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
     if(widgetGallery)AlertDialog(onDismissRequest={widgetGallery=false},title={Text("Widget & chart gallery")},text={
         val templates=remember{DashboardWidgets.templates()}
         LazyColumn(Modifier.heightIn(max=440.dp),verticalArrangement=Arrangement.spacedBy(UiPalette.space(6,3))){
@@ -165,7 +165,7 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
             presets.forEach{p->
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text(p.name,Modifier.weight(1f))
-                    TextButton(onClick={selected=ScreenLayouts.normalize(screen,p.ids,categories);compactSelection=p.compact;presetDialog=false;adding=false}){Text("Load")}
+                    TextButton(onClick={selected=ScreenLayouts.normalize(screen,p.ids,categories,definitions);compactSelection=p.compact;presetDialog=false;adding=false}){Text("Load")}
                     TextButton(onClick={presets=presets.filterNot{it.name==p.name};presetKey?.let{prefs.edit().putString(it,DashboardWidgets.encodePresets(presets)).apply()}}){Text("Delete")}
                 }
             }
@@ -478,7 +478,7 @@ internal fun ExtraHomeCard(id:String,c:HomeCardData,onTransaction:(Transaction)-
                     BudgetScope.entries.forEach{option->FilterChip(selected=groupScope==option,onClick={groupScope=option},label={Text(option.label)})}
                 }
                 val groupSummary=if(groupScope==BudgetScope.HOUSEHOLD)c.summary else c.cardSummary
-                val groups=BudgetGroups.calculate(groupSummary,c.data.categories,c.data.planning.groupLimits,c.month.toString(),groupScope)
+                val groups=BudgetGroups.calculate(groupSummary,c.data.categories,c.data.planning.groupLimits,c.month.toString(),groupScope,c.data.planning.groupDefinitions)
                 groups.forEach{group->
                     val limit=group.limit
                     AmountRow(group.group.label,if(limit==null)cad(group.spent) else cad(group.spent)+" / "+cad(limit),

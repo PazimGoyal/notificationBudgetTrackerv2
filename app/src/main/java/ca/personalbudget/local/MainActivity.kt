@@ -207,7 +207,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     fun compactFor(screen:String)=compactLayouts[screen]?:false
     var editingLayout by rememberSaveable{mutableStateOf<String?>(null)}
     var compactDetail by remember{mutableStateOf<Pair<String,String>?>(null)}
-    fun layoutFor(screen:String)=ScreenLayouts.normalize(screen,layouts[screen]?:ScreenLayouts.defaults(screen),categories)
+    fun layoutFor(screen:String)=ScreenLayouts.normalize(screen,layouts[screen]?:ScreenLayouts.defaults(screen),categories,data.planning.groupDefinitions)
     val homeCards=layoutFor("Home")
     DisposableEffect(settingsPrefs){
         val listener=android.content.SharedPreferences.OnSharedPreferenceChangeListener { prefs,prefKey ->
@@ -431,7 +431,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             (dateToText.isBlank() || (toMillis != null && tx.occurredAt <= toMillis)) &&
             (minAmountMinor == null || maxAmountMinor == null || minAmountMinor <= maxAmountMinor) &&
             (filterKind == "All types" || tx.kind == filterKind) &&
-            (if (filterStatus == "All statuses") tx.status != "DUPLICATE_REVIEW" else tx.status == filterStatus) &&
+            (filterStatus == "All statuses" || tx.status == filterStatus) &&
             (if (portfolioAccountId != null) tx.accountId == portfolioAccountId else filterAccount == "All accounts" || tx.sourceAccount.equals(filterAccount, ignoreCase = true))
     }.let { rows ->
         when (sortOrder) {
@@ -441,8 +441,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             else -> rows.sortedByDescending { it.occurredAt }
         }
     }
-    val displayedTransactions = (if (hasSearchFilters) matchingTransactions else monthRows)
-        .filter { it.status != "DUPLICATE_REVIEW" || filterStatus == "DUPLICATE_REVIEW" }
+    val displayedTransactions = if (hasSearchFilters) matchingTransactions else monthRows
     val displayedActivity = remember(displayedTransactions, transactions) { ActivityEntries.group(displayedTransactions, transactions) }
     val selectableActivityIds=displayedActivity.filter{it.counterpart==null&&it.primary.transferGroupId==null&&it.primary.matchedTransactionId==null}.map{it.primary.id}.toSet()
     val selectedVisibleIds=selectedActivityIds.intersect(selectableActivityIds)
@@ -835,10 +834,11 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
     val reviewCount=transactions.count{it.status=="REVIEW"}
     val duplicateCount=transactions.count{it.status=="DUPLICATE_REVIEW"}
+    val mergeCounts=remember(data.duplicateMerges){data.duplicateMerges.groupingBy{it.keeperId}.eachCount()}
+    val autoMergeCount=data.duplicateMerges.count{it.automatic}
     fun openDuplicateScan(){
         scope.launch{
-            runCatching{dao.recoverNotificationSources(viewModel.advancedDao.allCaptureAudit());dao.reconcileWalletDuplicates()}
-                .onSuccess{count->if(count>0)dialogMessage="Automatically merged $count confirmed bank/Wallet pairs."}
+            runCatching{dao.recoverNotificationSources(viewModel.advancedDao.allCaptureAudit());dao.reconcileExistingExact()+dao.reconcileAutomaticDuplicates()}
                 .onFailure{dialogMessage=it.message?:"Could not scan duplicates."}
             showDuplicateDialog=true
         }
@@ -862,7 +862,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             minAmountText="";maxAmountText="";dateFromText="";dateToText="";filterKind="All types"
             filterStatus="REVIEW";sortOrder="Newest first";showAdvancedFilters=true;selectedTab="Transactions"
         },
-        ChromeAction("Find duplicates ($duplicateCount)"){selectedTab="Transactions";openDuplicateScan()},
+        ChromeAction("Duplicates ($duplicateCount review · $autoMergeCount merged)"){selectedTab="Transactions";openDuplicateScan()},
         ChromeAction("Settings & backup"){selectedTab="Settings"}
     )
     Scaffold(
@@ -1688,7 +1688,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 item(key="budget-goal-manager"){GoalsPanel(viewModel,data,currentBalances,usdToCadRate,inrToCadRate)}
                     }
                     else -> when {
-                        cardId.startsWith(ScreenLayouts.GROUP)->ScreenLayouts.group(cardId)?.let{group->
+                        cardId.startsWith(ScreenLayouts.GROUP)->ScreenLayouts.group(cardId,data.planning.groupDefinitions)?.let{group->
                             item(key="budget-"+cardId){BudgetGroupPanel(viewModel,data,selectedMonth,summary,cardSummary,base+rollover,chosenCardLimit,onlyGroup=group)}
                         }
                         cardId.startsWith(ScreenLayouts.CATEGORY)->budgetCategories.firstOrNull{it.name==ScreenLayouts.categoryName(cardId)}?.let{category->
@@ -1809,7 +1809,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     "duplicates" -> {
                 item(key="activity-duplicates-1") {
                     OutlinedButton(onClick = {openDuplicateScan()}, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                        Text("FIND DUPLICATES · " + transactions.count { it.status == "DUPLICATE_REVIEW" }, fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .5.sp)
+                        Text("DUPLICATES · $duplicateCount REVIEW · $autoMergeCount AUTO MERGED", fontSize = 10.sp, fontFamily = FontFamily.Monospace, letterSpacing = .5.sp)
                     }
                 }
                     }
@@ -1950,6 +1950,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                     Text(tx.merchant, color = UiPalette.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     Text((if(FinancePlanning.validSplits(tx,splitsById[tx.id].orEmpty())) "Split categories" else tx.category) + "  ·  " + tx.sourceAccount, color = UiPalette.muted, fontSize = 10.sp, maxLines = 1)
                                     Text(sourceLabel(tx,data.notificationChannels[tx.id].orEmpty()),fontSize=10.sp,color=UiPalette.muted,maxLines=1)
+                                    mergeCounts[tx.id]?.let{count->
+                                        Text("$count merged "+(if(count==1)"source" else "sources"),color=UiPalette.accent,fontSize=10.sp,
+                                            modifier=Modifier.clickable{if(!selectActivity)detailsId=tx.id else toggleActivity(tx.id)})
+                                    }
                                     notesById[tx.id]?.tags?.takeIf{it.isNotBlank()}?.let{Text(it,color=UiPalette.accent,fontSize=10.sp,maxLines=1)}
                                     val purchase=data.planning.refunds.firstOrNull{it.refundId==tx.id}?.let{transactionById[it.purchaseId]}
                                     if(purchase!=null)Text("Refund of "+purchase.merchant,color=if(FinancePlanning.refundEligible(tx,purchase))UiPalette.accent else UiPalette.warning,fontSize=10.sp,maxLines=1)
@@ -2135,21 +2139,43 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     }
 
     if (showDuplicateDialog) {
+        var mergeTab by remember { mutableStateOf(true) }
+        var mergeLimit by remember { mutableStateOf(50) }
         val groups = remember(transactions,data.duplicateDismissals,data.notificationChannels) {
             DuplicateDetector.findCandidates(transactions,data.duplicateDismissals.toSet(),data.notificationChannels)
         }
         AlertDialog(
             onDismissRequest = { showDuplicateDialog = false },
-            title = { Text("Possible duplicates") },
+            title = { Text("Duplicate center") },
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())
                 ) {
-                    Text(
-                        "Exact source replays are skipped automatically. Possible duplicates are excluded from posted totals until reviewed. Keep distinct permanently remembers that pair. Linked transfers are not duplicates. Bank and Google Wallet receipt copies are merged only when uniquely matched.",
-                        color = UiPalette.muted, fontSize = 11.sp
-                    )
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                        if(mergeTab)FilledTonalButton(onClick={mergeTab=true},modifier=Modifier.weight(1f)){Text("Merged ${data.duplicateMerges.size}",fontSize=11.sp)}
+                        else OutlinedButton(onClick={mergeTab=true},modifier=Modifier.weight(1f)){Text("Merged ${data.duplicateMerges.size}",fontSize=11.sp)}
+                        if(!mergeTab)FilledTonalButton(onClick={mergeTab=false},modifier=Modifier.weight(1f)){Text("Review ${groups.size}",fontSize=11.sp)}
+                        else OutlinedButton(onClick={mergeTab=false},modifier=Modifier.weight(1f)){Text("Review ${groups.size}",fontSize=11.sp)}
+                    }
+                    if(mergeTab){
+                        Text("Recently auto merged",fontWeight=FontWeight.SemiBold,fontSize=14.sp)
+                        Text("Open the originals or separate an incorrect match. A separated pair stays distinct. Exact source replays do not create extra records.",color=UiPalette.muted,fontSize=11.sp)
+                        val automatic=data.duplicateMerges.filter{it.automatic}
+                        val manual=data.duplicateMerges.filterNot{it.automatic}
+                        if(automatic.isEmpty())Text("No automatic merges yet.",color=UiPalette.muted,fontSize=12.sp)
+                        automatic.take(mergeLimit).forEach{merge->key(merge.id){
+                            DuplicateMergeCard(viewModel,merge,transactionById[merge.keeperId]){showDuplicateDialog=false;detailsId=merge.keeperId}
+                        }}
+                        if(manual.isNotEmpty()){
+                            Text("Manual merges",fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+                            manual.take(mergeLimit).forEach{merge->key(merge.id){
+                                DuplicateMergeCard(viewModel,merge,transactionById[merge.keeperId]){showDuplicateDialog=false;detailsId=merge.keeperId}
+                            }}
+                        }
+                        if(maxOf(automatic.size,manual.size)>mergeLimit)TextButton(onClick={mergeLimit+=50}){Text("Show more")}
+                    }else{
+                    Text("Uncertain matches remain visible in Activity and do not count toward posted totals until resolved. Linked transfers are not duplicates.",color=UiPalette.muted,fontSize=11.sp)
                     if (groups.isEmpty()) {
                         Text("No likely duplicates found.", color = UiPalette.accent, fontSize = 13.sp)
                     }
@@ -2206,6 +2232,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                 }
                             }
                         }
+                    }
                     }
                 }
             },
@@ -2314,8 +2341,8 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
         }
     }
     editingLayout?.let{screen->
-        if(screen in ScreenLayouts.screens)ScreenLayoutEditor(screen,layoutFor(screen),categories,accounts,settingsPrefs,compactFor(screen),{editingLayout=null}){selection,compact->
-            val normalized=ScreenLayouts.normalize(screen,selection,categories)
+        if(screen in ScreenLayouts.screens)ScreenLayoutEditor(screen,layoutFor(screen),categories,accounts,settingsPrefs,compactFor(screen),data.planning.groupDefinitions,{editingLayout=null}){selection,compact->
+            val normalized=ScreenLayouts.normalize(screen,selection,categories,data.planning.groupDefinitions)
             layouts=layouts+(screen to normalized)
             val edit=settingsPrefs.edit()
             ScreenLayouts.preferenceKey(screen)?.let{edit.putString(it,normalized.joinToString(","))}
@@ -2503,7 +2530,10 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                         } else {
                             require(sourceAccount == null || sourceAccount.currency.equals(current.currency,true)) { "Choose an account matching the transaction currency." }
                             dao.updateTransactionDetails(current.id, CategoryEngine.cleanMerchant(normalizedMerchant), amountMinor, kind, status, category, direction, occurredAt, sourceAccount?.id, sourceAccount?.name ?: "Unassigned", targetAccountId)
-                            if(dao.transactionById(current.id)?.status=="DUPLICATE_REVIEW"&&current.status!="DUPLICATE_REVIEW")dialogMessage="A possible duplicate was found after assigning this transaction. Resolve it before posting."
+                            if(targetAccountId==null&&dao.transactionById(current.id)?.status=="DUPLICATE_REVIEW"){
+                                dao.reconcileAutomaticDuplicates()
+                                if(dao.transactionById(current.id)?.status=="DUPLICATE_REVIEW")dialogMessage="An uncertain duplicate remains visible in Activity. Review it in Duplicate center."
+                            }
                             if (targetAccountId != null) transferDetailId = current.id
                         }
                     }.onSuccess { if (remember) dao.saveMerchantRule(MerchantRule(CategoryEngine.normalize(normalizedMerchant), category)) }.onFailure { dialogMessage = it.message ?: "Could not save transaction" }
@@ -3115,7 +3145,7 @@ private fun TransactionEditor(
         text = {
             Column(modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(UiPalette.space(8,4))) {
                 if(onForeignLink!=null)OutlinedButton(onClick=onForeignLink,modifier=Modifier.fillMaxWidth()){Text("Link different-currency transfer")}
-                if (onDetails != null) OutlinedButton(onClick=onDetails,modifier=Modifier.fillMaxWidth()){Text("Splits, tags, notes & refunds")}
+                if (onDetails != null) OutlinedButton(onClick=onDetails,modifier=Modifier.fillMaxWidth()){Text("Details · merged sources, splits & notes")}
                 if (onViewLink != null) {
                     Text("This transaction is linked. Unlink before changing its financial fields.", color = UiPalette.warning, style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = onViewLink, modifier = Modifier.fillMaxWidth()) { Text("View linked transaction & balance") }

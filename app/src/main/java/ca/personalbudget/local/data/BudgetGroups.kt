@@ -1,18 +1,26 @@
 package ca.personalbudget.local.data
 
 import androidx.room.Entity
+import androidx.room.PrimaryKey
 import java.util.Locale
 
 /** Stable IDs: user-facing names can change without invalidating saved monthly limits. */
-enum class BudgetGroup(val label: String) {
-    FOOD("Food & Dining"),
-    LIFESTYLE("Shopping & Lifestyle"),
-    BILLS("Bills & Subscriptions"),
-    TRANSPORT("Transportation"),
-    UNEXPECTED("Unexpected & One-Time Expenses"),
-    IRREGULAR("Planned Irregular Expenses"),
-    MISC("Miscellaneous")
+data class BudgetGroup(val name:String,val label:String) {
+    companion object {
+        val FOOD=BudgetGroup("FOOD","Food & Dining")
+        val LIFESTYLE=BudgetGroup("LIFESTYLE","Shopping & Lifestyle")
+        val BILLS=BudgetGroup("BILLS","Bills & Subscriptions")
+        val TRANSPORT=BudgetGroup("TRANSPORT","Transportation")
+        val UNEXPECTED=BudgetGroup("UNEXPECTED","Unexpected & One-Time Expenses")
+        val IRREGULAR=BudgetGroup("IRREGULAR","Planned Irregular Expenses")
+        val MISC=BudgetGroup("MISC","Miscellaneous")
+        val entries=listOf(FOOD,LIFESTYLE,BILLS,TRANSPORT,UNEXPECTED,IRREGULAR,MISC)
+    }
 }
+
+/** Built-in group IDs remain stable; custom groups use independent UUID IDs. */
+@Entity(tableName="budget_group_definitions")
+data class BudgetGroupDefinition(@PrimaryKey val id:String,val label:String)
 
 enum class BudgetScope(val label: String) { HOUSEHOLD("All accounts"), CARD("Credit cards") }
 
@@ -40,11 +48,29 @@ object BudgetGroups {
         // Exact matches win; a known parent supplies the fallback for custom subcategories.
         return defaults[name] ?: defaults[normalize(name.substringBefore(" / "))] ?: BudgetGroup.MISC
     }
-    fun groupOf(name: String, categories: List<Category>): BudgetGroup {
-        val assigned = categories.firstOrNull { it.name.equals(name, ignoreCase = true) }?.budgetGroup
-        return BudgetGroup.entries.firstOrNull { it.name == assigned } ?: automatic(name)
+    fun isCustomId(id:String)=id.matches(Regex("CUSTOM_[0-9a-f]{32}"))
+    fun catalog(definitions:List<BudgetGroupDefinition> = emptyList()):List<BudgetGroup> {
+        val names=definitions.associateBy{it.id}
+        return BudgetGroup.entries.map{g->g.copy(label=names[g.name]?.label?:g.label)}+
+            definitions.filter{isCustomId(it.id)}.map{BudgetGroup(it.id,it.label)}.sortedBy{normalize(it.label)}
     }
-    fun validAssignment(id: String): Boolean = id.isEmpty() || BudgetGroup.entries.any { it.name == id }
+    fun groupOf(name:String,categories:List<Category>,definitions:List<BudgetGroupDefinition> = emptyList()):BudgetGroup {
+        val assigned=categories.firstOrNull{it.name.equals(name,true)}?.budgetGroup
+        val groups=catalog(definitions)
+        return groups.firstOrNull{it.name==assigned}?:groups.first{it.name==automatic(name).name}
+    }
+    fun validAssignment(id:String,definitions:List<BudgetGroupDefinition> = emptyList())=
+        id.isEmpty()||catalog(definitions).any{it.name==id}
+    fun labelError(label:String,definitions:List<BudgetGroupDefinition>,exceptId:String?=null):String?=when{
+        label.trim().isEmpty()->"Enter a group name."
+        label.trim().length>80->"Use 80 characters or fewer."
+        catalog(definitions).any{it.name!=exceptId&&normalize(it.label)==normalize(label)}->"A group already has this name."
+        else->null
+    }
+    fun validDefinitions(definitions:List<BudgetGroupDefinition>):Boolean =
+        definitions.map{it.id}.distinct().size==definitions.size&&definitions.all{d->
+            (isCustomId(d.id)||BudgetGroup.entries.any{it.name==d.id})&&labelError(d.label,definitions,d.id)==null
+        }
     fun expenseCategory(name: String) = normalize(name) !in setOf("income", "transfers")
 
     /** Validate new names before inserting; aliases are checked against the database at save time. */
@@ -58,10 +84,10 @@ object BudgetGroups {
 
     /** Aggregate the already-reconciled net expense allocations, never the raw account movements. */
     fun calculate(summary: MonthlySummary, categories: List<Category>, limits: List<MonthlyGroupLimit>,
-                  month: String, scope: BudgetScope): List<GroupBudget> {
+                  month: String, scope: BudgetScope, definitions:List<BudgetGroupDefinition> = emptyList()): List<GroupBudget> {
         val allNames = (categories.filter { expenseCategory(it.name) }.map { it.name } + summary.categories.keys).distinct()
-        val buckets = allNames.groupBy { groupOf(it,categories) }
-        return BudgetGroup.entries.map { group ->
+        val buckets = allNames.groupBy { groupOf(it,categories,definitions) }
+        return catalog(definitions).map { group ->
             val children = buckets[group].orEmpty().associateWith { summary.categories[it] ?: 0L }
             val limit = limits.firstOrNull { it.month == month && it.scope == scope.name && it.groupId == group.name }?.amount
             GroupBudget(group, children.values.sum(), limit, children)

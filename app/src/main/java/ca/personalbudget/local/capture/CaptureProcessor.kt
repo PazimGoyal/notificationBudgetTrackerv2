@@ -126,6 +126,7 @@ object CaptureProcessor {
             if(dao.repairNotificationReview(tx.id,tx.copy(accountId=account.id,sourceAccount=account.name,merchant=merchant,kind=kind,category=category)))repaired++
             else if(tx.accountId==null)remaining++
         }
+        dao.reconcileAutomaticDuplicates()
         repaired to remaining
     }
 

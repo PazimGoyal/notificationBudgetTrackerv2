@@ -8,6 +8,7 @@ import java.time.YearMonth
 object PlanningBackup {
     private fun row(vararg fields: Pair<String,Any?>) = JSONObject().apply { fields.forEach { (k,v) -> put(k,v ?: JSONObject.NULL) } }
     suspend fun encode(dao: PlanningDao): JSONObject = JSONObject().apply {
+        put("GroupDefinitions",JSONArray().apply{dao.allGroupDefinitions().forEach{put(row("id" to it.id,"label" to it.label))}})
         put("GroupLimits",JSONArray().apply { dao.allGroupLimits().forEach { put(row("month" to it.month,"groupId" to it.groupId,"scope" to it.scope,"amount" to it.amount)) } })
         put("Plans",JSONArray().apply { dao.allPlans().forEach { put(row("month" to it.month,"householdLimit" to it.householdLimit,"incomeTarget" to it.incomeTarget,"cardLimit" to it.cardLimit,"nextPayday" to it.nextPayday,"rollover" to it.rollover)) } })
         put("Limits",JSONArray().apply { dao.allLimits().forEach { put(row("month" to it.month,"category" to it.category,"amount" to it.amount,"fixed" to it.fixed)) } })
@@ -29,6 +30,7 @@ object PlanningBackup {
             val array = root.getJSONArray(key); return (0 until array.length()).map { parse(array.getJSONObject(it)) }
         }
         return PlanningData(
+            groupDefinitions = if(version>=9)read("GroupDefinitions"){x->BudgetGroupDefinition(x.getString("id"),x.getString("label"))}else emptyList(),
             groupLimits = if (version >= 6) read("GroupLimits") { x -> MonthlyGroupLimit(x.getString("month"),x.getString("groupId"),x.getString("scope"),x.getLong("amount")) } else emptyList(),
             plans = read("Plans") { x -> MonthlyPlan(x.getString("month"),x.getLong("householdLimit"),x.getLong("incomeTarget"),x.getLong("cardLimit"),x.getString("nextPayday"),x.getBoolean("rollover")) },
             limits = read("Limits") { x -> MonthlyCategoryLimit(x.getString("month"),x.getString("category"),x.getLong("amount"),x.optBoolean("fixed",false)) },
@@ -49,7 +51,8 @@ object PlanningBackup {
         fun day(value: String) = runCatching { LocalDate.parse(value) }.isSuccess
         fun month(value: String) = runCatching { YearMonth.parse(value) }.isSuccess
         require(p.plans.all { month(it.month) && it.householdLimit >= 0 && it.incomeTarget >= 0 && it.cardLimit >= 0 && (it.nextPayday.isBlank() || day(it.nextPayday)) }) { "Invalid monthly plan." }
-        require(p.groupLimits.all { month(it.month) && BudgetGroup.entries.any { g -> g.name == it.groupId } && BudgetScope.entries.any { s -> s.name == it.scope } && it.amount >= 0 } &&
+        require(BudgetGroups.validDefinitions(p.groupDefinitions)){"Invalid budget group definitions."}
+        require(p.groupLimits.all { month(it.month) && it.groupId.isNotBlank()&&BudgetGroups.validAssignment(it.groupId,p.groupDefinitions) && BudgetScope.entries.any { s -> s.name == it.scope } && it.amount >= 0 } &&
             p.groupLimits.map { Triple(it.month,it.groupId,it.scope) }.distinct().size == p.groupLimits.size) { "Invalid budget group limits." }
         require(p.limits.all { month(it.month) && it.category.isNotBlank() && it.amount >= 0 }) { "Invalid category budget." }
         require(p.bills.all { it.name.isNotBlank() && it.amount > 0 && Money.validCurrency(it.currency) && day(it.firstDue) && (it.lastPaidDue.isBlank() || day(it.lastPaidDue)) && it.cadence in setOf("WEEKLY","BIWEEKLY","MONTHLY","QUARTERLY","ANNUAL","ONCE") }) { "Invalid bill." }
@@ -64,6 +67,7 @@ object PlanningBackup {
     }
     suspend fun replace(dao: PlanningDao, p: PlanningData) {
         dao.clearGroupLimits(); dao.restoreGroupLimits(p.groupLimits)
+        dao.clearGroupDefinitions();dao.restoreGroupDefinitions(p.groupDefinitions)
         dao.clearPlans(); dao.restorePlans(p.plans)
         dao.clearLimits(); dao.restoreLimits(p.limits)
         dao.clearBills(); dao.restoreBills(p.bills)

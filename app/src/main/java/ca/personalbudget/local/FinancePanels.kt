@@ -182,11 +182,15 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
     var editing by remember { mutableStateOf<BudgetGroup?>(null) }
     var assigning by remember { mutableStateOf(false) }
     var managingGroup by remember { mutableStateOf<BudgetGroup?>(null) }
+    var editingGroups by remember { mutableStateOf(false) }
+    val definitions=data.planning.groupDefinitions
+    val catalog=BudgetGroups.catalog(definitions)
     val active = if (scope == BudgetScope.HOUSEHOLD) household else card
     val master = if (scope == BudgetScope.HOUSEHOLD) householdLimit else cardLimit
-    val groups = BudgetGroups.calculate(active,data.categories,data.planning.groupLimits,month.toString(),scope)
+    val groups = BudgetGroups.calculate(active,data.categories,data.planning.groupLimits,month.toString(),scope,definitions)
     val allocated = groups.mapNotNull { it.limit }.sum()
     FinanceCard((onlyGroup?.label?:"Budget groups")+" · $month") {
+        if(onlyGroup==null)OutlinedButton(onClick={editingGroups=true},modifier=Modifier.fillMaxWidth()){Text("Edit category groups · add or rename")}
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             BudgetScope.entries.forEach { option ->
                 FilterChip(selected=scope==option,onClick={scope=option;expanded=null},label={Text(option.label)})
@@ -200,7 +204,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
         if (active.unconverted>0) Text("Some foreign-currency transactions are excluded until rates are set.",color=amber,fontSize=11.sp)
         Text("Group limits and detailed category limits are separate views of the same spending, not additional expenses.",color=muted,fontSize=11.sp)
         TextButton(onClick={assigning=true}) { Text("Manage category groups") }
-        groups.filter{onlyGroup==null||it.group==onlyGroup}.forEach { group ->
+        groups.filter{onlyGroup==null||it.group.name==onlyGroup.name}.forEach { group ->
             val isExpanded=expanded==group.group
             val remaining=group.remaining
             Surface(color=UiPalette.raised,shape=RoundedCornerShape(12.dp),modifier=Modifier.fillMaxWidth()){
@@ -241,7 +245,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
 
     }
     editing?.let { group ->
-        val current = groups.first { it.group==group }.limit
+        val current = groups.firstOrNull { it.group.name==group.name }?.limit
         var amount by remember(group,scope,month) { mutableStateOf(current?.let(::minorText).orEmpty()) }
         val parsed=Money.parse(amount)
         FinanceDialog(group.label+" · "+scope.label,{editing=null},{
@@ -255,7 +259,8 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
             }){Text("Clear limit")}
         }
     }
-    managingGroup?.let { group -> GroupCategoryEditor(vm,data.categories,group) { managingGroup=null } }
+    managingGroup?.let { group -> GroupCategoryEditor(vm,data.categories,group,definitions) { managingGroup=null } }
+    if(editingGroups)EditBudgetGroupsDialog(vm,data){editingGroups=false}
     if (assigning) {
         val editable = data.categories.filter { BudgetGroups.expenseCategory(it.name) }
         val assignments = remember(editable) { mutableStateMapOf<String,String>().apply { editable.forEach { put(it.name,it.budgetGroup) } } }
@@ -263,7 +268,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
             vm.savePlanning {
                 editable.forEach { category ->
                     val id=assignments[category.name].orEmpty()
-                    require(BudgetGroups.validAssignment(id)) { "Unknown budget group." }
+                    require(BudgetGroups.validAssignment(id,vm.planningDao.allGroupDefinitions())) { "Unknown budget group." }
                     if (id!=category.budgetGroup) vm.dao.updateCategoryGroup(category.name,id)
                 }
             };assigning=false
@@ -271,7 +276,7 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
             Text("Reassign categories without changing transactions or their detailed labels. Assignments apply to all months.",color=muted,fontSize=12.sp)
             editable.forEach { category ->
                 Choice(category.name,assignments[category.name].orEmpty(),
-                    listOf("" to ("Automatic: "+BudgetGroups.automatic(category.name).label))+BudgetGroup.entries.map { it.name to it.label }) { assignments[category.name]=it }
+                    listOf("" to ("Automatic: "+catalog.first{it.name==BudgetGroups.automatic(category.name).name}.label))+catalog.map { it.name to it.label }) { assignments[category.name]=it }
             }
         }
     }
@@ -279,9 +284,10 @@ internal fun BudgetGroupPanel(vm: BudgetViewModel, data: BudgetData, month: Year
 
 /** One category has one effective group. Reassignment never edits transaction amounts or labels. */
 @Composable
-private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>, group: BudgetGroup, close: ()->Unit) {
+private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>, group: BudgetGroup, definitions:List<BudgetGroupDefinition>, close: ()->Unit) {
+    val catalog=BudgetGroups.catalog(definitions)
     val eligible=categories.filter { BudgetGroups.expenseCategory(it.name) }.sortedBy { it.name.lowercase(java.util.Locale.ROOT) }
-    val members=eligible.filter { BudgetGroups.groupOf(it.name,categories)==group }
+    val members=eligible.filter { BudgetGroups.groupOf(it.name,categories,definitions).name==group.name }
     val others=eligible.filterNot { it in members }
     var search by remember(group) { mutableStateOf("") }
     var newName by remember(group) { mutableStateOf("") }
@@ -299,7 +305,7 @@ private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>,
             }
             moves.forEach { (name,id) ->
                 val actual=requireNotNull(vm.dao.findCategory(name)) { "Category changed. Reopen the editor." }
-                require(BudgetGroups.expenseCategory(actual.name)&&BudgetGroups.validAssignment(id))
+                require(BudgetGroups.expenseCategory(actual.name)&&BudgetGroups.validAssignment(id,vm.planningDao.allGroupDefinitions()))
                 vm.dao.updateCategoryGroup(actual.name,id)
             }
             if(cleaned.isNotEmpty()) {
@@ -322,7 +328,7 @@ private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>,
                 Checkbox(checked=selected[cat.name]==true,onCheckedChange={selected[cat.name]=it})
                 Column(Modifier.weight(1f)) {
                     Text(cat.name,fontSize=13.sp)
-                    Text("Currently in "+BudgetGroups.groupOf(cat.name,categories).label,color=muted,fontSize=11.sp)
+                    Text("Currently in "+BudgetGroups.groupOf(cat.name,categories,definitions).label,color=muted,fontSize=11.sp)
                 }
             }
         }
@@ -331,7 +337,7 @@ private fun GroupCategoryEditor(vm: BudgetViewModel, categories: List<Category>,
         if(members.isEmpty())Text("No categories assigned yet.",color=muted,fontSize=11.sp)
         members.filter { it.name.contains(search.trim(),true) }.forEach { cat ->
             Choice(cat.name,moves[cat.name]?:cat.budgetGroup,
-                listOf("" to ("Automatic: "+BudgetGroups.automatic(cat.name).label))+BudgetGroup.entries.map { it.name to it.label }) {
+                listOf("" to ("Automatic: "+catalog.first{it.name==BudgetGroups.automatic(cat.name).name}.label))+catalog.map { it.name to it.label }) {
                 if(it==cat.budgetGroup)moves.remove(cat.name) else moves[cat.name]=it
             }
         }
@@ -557,6 +563,8 @@ internal fun TransactionDetailsDialog(vm:BudgetViewModel,tx:Transaction,data:Bud
         };close()
     },splitOk&&(tx.kind!="REFUND"||refund.isBlank()||refundCandidates.any{it.id.toString()==refund})) {
         Text(tx.merchant,fontWeight=FontWeight.SemiBold);Detail("Original amount",moneyForCurrency(tx.amountMinor,tx.currency))
+        Detail("Account",tx.sourceAccount)
+        MergedSourcesSection(vm,tx,data)
         if (eligible) {
             Text("Expense classification",fontWeight=FontWeight.SemiBold)
             listOf("Essential","Discretionary","Unexpected","Recurring").forEach { classification ->

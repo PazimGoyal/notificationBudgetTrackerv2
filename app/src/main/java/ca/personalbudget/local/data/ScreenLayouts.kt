@@ -126,12 +126,12 @@ object ScreenLayouts {
         return runCatching{String(Base64.getUrlDecoder().decode(id.removePrefix(CATEGORY)),Charsets.UTF_8)}
             .getOrNull()?.takeIf{it.isNotBlank()&&it.length<=160&&BudgetGroups.expenseCategory(it)&&categoryId(it)==id}
     }
-    fun group(id:String):BudgetGroup?=if(id.startsWith(GROUP))BudgetGroup.entries.firstOrNull{it.name==id.removePrefix(GROUP)}else null
-    fun options(screen:String,categories:List<Category> = emptyList()):List<HomeDashboard.Option> {
+    fun group(id:String,definitions:List<BudgetGroupDefinition> = emptyList()):BudgetGroup?=if(id.startsWith(GROUP))BudgetGroups.catalog(definitions).firstOrNull{it.name==id.removePrefix(GROUP)}else null
+    fun options(screen:String,categories:List<Category> = emptyList(),definitions:List<BudgetGroupDefinition> = emptyList()):List<HomeDashboard.Option> {
         if(screen==HOME)return HomeDashboard.options
         val base=native[screen]?:return emptyList()
         val specific=if(screen=="Budget"){
-            BudgetGroup.entries.map{section(GROUP+it.name,it.label,"Individual budget group · editable limits and categories")}+
+            BudgetGroups.catalog(definitions).map{section(GROUP+it.name,it.label,"Individual budget group · editable limits and categories")}+
                 categories.filter{BudgetGroups.expenseCategory(it.name)}.distinctBy{it.name}.sortedBy{it.name.lowercase(java.util.Locale.ROOT)}
                     .map{section(categoryId(it.name),it.name,"Individual category · spending, limit and activity")}
         }else emptyList()
@@ -142,8 +142,8 @@ object ScreenLayouts {
     }
     /** Without a category list, retain valid category IDs for backup and app start.
      * With a list, only display/edit categories that currently exist. */
-    fun normalize(screen:String,ids:List<String>,categories:List<Category>?=null):List<String>{
-        val allowed=options(screen,categories.orEmpty()).mapTo(hashSetOf()){it.id}
+    fun normalize(screen:String,ids:List<String>,categories:List<Category>?=null,definitions:List<BudgetGroupDefinition>?=null):List<String>{
+        val allowed=options(screen,categories.orEmpty(),definitions.orEmpty()).mapTo(hashSetOf()){it.id}
         val instances=mutableSetOf<String>()
         val picked=ids.filter{id->
             val widget=DashboardWidgets.decode(id)
@@ -151,11 +151,12 @@ object ScreenLayouts {
                 widget!=null&&supportsCompact(screen)->instances.add(widget.instance)
                 id in allowed->true
                 screen=="Budget"&&categories==null&&categoryName(id)!=null->true
+                screen=="Budget"&&definitions==null&&id.startsWith(GROUP)&&BudgetGroups.isCustomId(id.removePrefix(GROUP))->true
                 else->false
             }
         }.distinct()
         return picked+required(screen).filterNot{it in picked}
     }
-    fun load(screen:String,raw:String?,categories:List<Category>?=null):List<String> =
-        normalize(screen,if(raw==null)defaults(screen) else raw.split(","),categories)
+    fun load(screen:String,raw:String?,categories:List<Category>?=null,definitions:List<BudgetGroupDefinition>?=null):List<String> =
+        normalize(screen,if(raw==null)defaults(screen) else raw.split(","),categories,definitions)
 }
