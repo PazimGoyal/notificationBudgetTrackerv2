@@ -136,7 +136,7 @@ private fun BarRows(values:List<Pair<String,Long>>,empty:String="No posted data 
 @Composable
 private fun RateNotice(missing:Int){if(missing>0)Text("$missing foreign-currency entries excluded from CAD totals.",color=Color(0xFFFFD18A),fontSize=11.sp)}
 
-private data class CompactValue(val amount:String,val detail:String,val tone:Color=Color(0xFFF2F4F3"),val warning:String?=null)
+private data class CompactValue(val amount:String,val detail:String,val tone:Color=Color(0xFFF2F4F3),val warning:String?=null)
 
 private fun compactValue(id:String,c:HomeCardData):CompactValue{
     val month=c.month.toString()
