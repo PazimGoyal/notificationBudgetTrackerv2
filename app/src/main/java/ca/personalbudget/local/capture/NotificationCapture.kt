@@ -28,7 +28,7 @@ object CaptureSources {
 data class NotificationRow(
     val description:String, val signedMinor:Long, val kindHint:String?=null,
     val evidence:String="", val requiresReview:Boolean=false,
-    val currency:String?=null, val rawAlert:String=""
+    val currency:String?=null, val rawAlert:String="", val historical:Boolean=false, val transactionAt:Long?=null
 ) {
     val amountMinor get()=abs(signedMinor)
     val direction get()=if(signedMinor<0)"INFLOW" else "OUTFLOW"
@@ -110,14 +110,13 @@ object NotificationCapture {
         val representations=(fields+additionalFields+title).filter{it.isNotBlank()}.distinct()
         val context=(listOf(title)+fields+additionalFields).filter{it.isNotBlank()}.distinct().joinToString("\n")
         if(summary.containsMatchIn(title)||nonTransaction.containsMatchIn(title)||failure.containsMatchIn(title))return emptyList()
-        // Legacy Last Five Transactions notifications are a true list, not a summary
-        // or separate representations of the same alert.
-        val batch=fields.map{legacyRows(it)}.maxByOrNull{it.size}.orEmpty()
-        val batchField=fields.firstOrNull{legacyRows(it)==batch}.orEmpty()
-        if(packageName!=CaptureSources.TD_MYSPEND&&packageName!=CaptureSources.WALLET&&(batch.size>1||batch.size==1&&Regex("(?i)\\b(?:last|recent)\\s+(?:five\\s+|5\\s+)?transactions?\\b").containsMatchIn(title))&&
-            batchField.lineSequence().filter{it.isNotBlank()}.count()==batch.size&&
-            !summary.containsMatchIn(batchField)&&!failure.containsMatchIn(batchField)&&
-            batchField.lineSequence().all{line->money(line,false).singleOrNull()?.let{it.currency in listOf(null,"CAD")}==true})return batch
+        // A last-five/recent transaction list can be repeated in body, big text and textLines.
+        // Always choose one complete representation, retain repeated equal-value rows, and
+        // never book a historical list at notification-arrival time without review.
+        val listTitle=Regex("""(?i)\b(?:last|recent|latest)\s+(?:five\s+|5\s+)?transactions?\b""").containsMatchIn(title)
+        val batch=fields.map{field->historicalRows(field,listTitle)}.maxByOrNull{it.size}.orEmpty()
+        if((listTitle&&batch.isNotEmpty())||(!listTitle&&packageName!=CaptureSources.TD_MYSPEND&&packageName!=CaptureSources.WALLET&&batch.size>1&&
+            fields.any{field->field.lineSequence().filter{it.isNotBlank()}.count()==batch.size&&legacyRows(field).size==batch.size}))return batch
         // Skip clearly non-financial/security or aggregate alerts, not unfamiliar descriptions.
         val primary=fields.firstOrNull().orEmpty()
         if(nonTransaction.containsMatchIn(primary)||failure.containsMatchIn(primary)||
@@ -157,7 +156,15 @@ object NotificationCapture {
             val description=redact(listOf(title,primary).filter{it.isNotBlank()}.distinct().joinToString(" · "))
                 .replace(Regex("\\s+")," ").take(100).ifBlank{"Monetary alert"}
             val inflow=m.signed<0||inflowWord.containsMatchIn(context)||creditOf.containsMatchIn(context)
-            NotificationRow(description,if(inflow)-abs(m.signed)else abs(m.signed),null,reason,true,m.currency,raw)
+            val hint=if(amounts.size!=1)null else when{
+                transferWord.containsMatchIn(context)->"TRANSFER"
+                refundWord.containsMatchIn(context)->"REFUND"
+                incomeWord.containsMatchIn(context)->"INCOME"
+                holdWord.containsMatchIn(context)->"HOLD"
+                purchaseWord.containsMatchIn(context)->"PURCHASE"
+                else->null
+            }
+            NotificationRow(description,if(inflow)-abs(m.signed)else abs(m.signed),hint,reason,true,m.currency,raw)
         }
     }
 
@@ -173,6 +180,27 @@ object NotificationCapture {
     fun receiptKey(packageName:String,notificationKey:String,postTime:Long,accountIdentity:String,description:String,signedMinor:Long,ordinal:Int):String =
         "notification:"+ImportReconciler.hash(listOf(packageName,notificationKey,postTime.toString(),
             if(packageName==CaptureSources.TD_MYSPEND)"myspend" else accountIdentity,description,signedMinor.toString(),ordinal.toString()).joinToString("|"))
+
+    private val rowDate=Regex("""(?i)(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/\-]\d{1,2}[/\-]\d{4}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},?\s+\d{4})(?!\d)""")
+    private fun historicalRows(value:String,explicit:Boolean):List<NotificationRow> {
+        val lines=value.lineSequence().filter{it.isNotBlank()}.toList()
+        if(!explicit&&legacyRows(value).size!=lines.size)return emptyList()
+        val numericOrder=ca.personalbudget.local.data.StatementDates.infer(lines.mapNotNull{rowDate.find(it)?.value})
+        return lines.mapNotNull{line->
+            if(summary.containsMatchIn(line)||failure.containsMatchIn(line)||nonTransaction.containsMatchIn(line))return@mapNotNull null
+            val date=rowDate.find(line)?.value
+            val parsedDate=date?.let{ca.personalbudget.local.data.StatementDates.parse(it,numericOrder?:"AUTO")}
+            val text=line.replace(rowDate,"").replace(Regex("""^\s*(?:[•·]|\d+[.)])\s*"""),"").trim(' ','|','·','-','—')
+            val m=money(text,true).singleOrNull()?:return@mapNotNull null
+            val descriptor=(text.substring(0,m.range.first)+" "+text.substring(m.range.last+1)).replace(Regex("""\s+""")," ").trim(' ','|','·','-','—',':')
+            if(descriptor.isBlank()||descriptor.none(Char::isLetter))return@mapNotNull null
+            val typed=tdRow("",text)
+            val signed=typed?.signedMinor?:m.signed
+            NotificationRow(typed?.description?:descriptor,signed,typed?.kindHint,
+                "Historical list · "+if(parsedDate==null)"date unavailable/ambiguous; verify date" else "explicit date",
+                true,m.currency,redact(line),true,parsedDate)
+        }
+    }
 
     private fun legacyRows(value:String)=value.lineSequence().mapNotNull{line->
         val match=legacyRow.matchEntire(line.trim())?:return@mapNotNull null
@@ -240,6 +268,7 @@ object NotificationCapture {
             refundWord.containsMatchIn(eventContext)->"REFUND"
             incomeWord.containsMatchIn(eventContext)->"INCOME"
             purchaseWord.containsMatchIn(eventContext)->"PURCHASE"
+            debitOf.containsMatchIn(eventContext)&&!credited->"PURCHASE"
             else->null
         }
         val signed=when {
@@ -250,14 +279,17 @@ object NotificationCapture {
             else->number
         }
         // For an amount-only or untyped native alert, preserve it for review instead of guessing.
-        val review=hint==null||hint in setOf("TRANSFER","HOLD","INCOME")
+        val review=hint==null||hint in setOf("TRANSFER","HOLD","INCOME")||(debitOf.containsMatchIn(eventContext)&&!purchaseWord.containsMatchIn(eventContext))
         return NotificationRow(cleaned,signed,hint,eventContext.take(500),review)
     }
 
     fun classification(row:NotificationRow):Classification {
         val base=TransactionClassifier.classify(row.description+" "+row.evidence,row.amountMinor/100.0)
-        if(row.kindHint==null)return if(row.requiresReview) Classification("REVIEW","UNKNOWN","Needs review",true) else base
-        return when(row.kindHint) {
+        if(row.kindHint==null)return if(row.requiresReview) {
+            if(row.historical&&base.kind!="UNKNOWN")base.copy(status="REVIEW",needsReview=true)
+            else Classification("REVIEW","UNKNOWN","Needs review",true)
+        } else base
+        val result=when(row.kindHint) {
             "PURCHASE"->when {
                 base.kind=="PURCHASE"->base
                 else->Classification("POSTED","PURCHASE","Other",false)
@@ -272,6 +304,7 @@ object NotificationCapture {
             }
             else->base
         }
+        return if(row.historical||row.requiresReview&&result.status=="POSTED")result.copy(status="REVIEW",needsReview=true) else result
     }
 
     private fun walletRow(text:String):NotificationRow? {

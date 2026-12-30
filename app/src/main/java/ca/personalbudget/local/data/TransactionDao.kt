@@ -395,11 +395,17 @@ interface TransactionDao {
             val channels=receiptChannels(row.id)
             val sources=NotificationDuplicates.sources(row,channels)
             val walletPair=NotificationDuplicates.possible(row,incoming,sources,incomingSources)
-            if(!walletPair&&!ImportReconciler.possible(row,incoming))continue
+            val unresolvedSameSource=NotificationDuplicates.isNotification(channel)&&
+                (row.accountId==null||incoming.accountId==null)&&sources.intersect(incomingSources).isNotEmpty()&&
+                row.kind!="HOLD"&&incoming.kind!="HOLD"&&row.status!="PENDING"&&
+                row.transferGroupId==null&&row.matchedTransactionId==null&&
+                StatementDates.daysApart(row.occurredAt,incoming.occurredAt)<=2&&
+                ImportReconciler.similarity(row.merchant,incoming.merchant)>=0.9
+            if(!walletPair&&!unresolvedSameSource&&!ImportReconciler.possible(row,incoming))continue
             candidates.add(row)
             val cross=NotificationDuplicates.strong(row,incoming,sources,incomingSources)&&
                 !(NotificationDuplicates.isWallet(sources)&&row.accountId==null&&(row.userConfirmed||hasPlanningDetails(row.id)))
-            val eligible=row.status!="DUPLICATE_REVIEW"&&row.kind!="HOLD"&&
+            val eligible=row.status!="DUPLICATE_REVIEW"&&row.kind!="HOLD"&&!incoming.rawText.contains("[Historical list]")&&!row.rawText.contains("[Historical list]")&&
                 !NotificationDuplicates.sameChannel(channel,channels,sources)&&!(row.userConfirmed&&incoming.userConfirmed)
             // Never fall back to the generic rule for Wallet/bank pairs when their
             // tighter time/account/merchant check is inconclusive.
@@ -454,6 +460,33 @@ interface TransactionDao {
         if(channel!=NotificationDuplicates.LEGACY)tagLegacyNotification(key,channel)
         addReceipt(ImportReceipt(alertKey,channel,result.id))
         return result
+    }
+
+    @Query("UPDATE transactions SET accountId=:accountId,sourceAccount=:accountName,merchant=:merchant,kind=:kind,category=:category,status=:status WHERE id=:id AND userConfirmed=0 AND status='REVIEW' AND transferGroupId IS NULL AND matchedTransactionId IS NULL")
+    suspend fun updateNotificationRepair(id:Long,accountId:String,accountName:String,merchant:String,kind:String,category:String,status:String):Int
+
+    /** Repair only an unconfirmed notification review row, never book money or change its amount/date. */
+    @androidx.room.Transaction
+    suspend fun repairNotificationReview(id:Long,suggestion:Transaction):Boolean {
+        val current=transactionById(id)?:return false
+        val target=suggestion.accountId?.let{accountById(it)}?:return false
+        if(current.status!="REVIEW"||current.userConfirmed||current.transferGroupId!=null||current.matchedTransactionId!=null||
+            hasPlanningDetails(id)||target.archived||current.amountMinor!=suggestion.amountMinor||
+            !current.currency.equals(target.currency,true)||!current.currency.equals(suggestion.currency,true)||
+            current.direction!=suggestion.direction||current.accountId!=null&&current.accountId!=target.id||
+            NotificationDuplicates.sources(current,receiptChannels(id)).isEmpty())return false
+        val kind=if(current.kind=="UNKNOWN"&&suggestion.kind!="UNKNOWN")suggestion.kind else current.kind
+        val category=resolveCategory(if(current.category in setOf("Other","Needs review")&&suggestion.category!="Needs review")suggestion.category else current.category)
+        val merchant=if(current.kind=="UNKNOWN"&&suggestion.kind!="UNKNOWN")suggestion.merchant else current.merchant
+        if(current.accountId==target.id&&kind==current.kind&&category==current.category&&merchant==current.merchant)return false
+        val candidate=current.copy(accountId=target.id,sourceAccount=target.name,kind=kind,category=category,merchant=merchant)
+        val sources=NotificationDuplicates.sources(current,receiptChannels(id))
+        val duplicates=allTransactions().any{other->other.id!=id&&other.status!="PENDING"&&
+            !isDuplicateDismissed(minOf(id,other.id),maxOf(id,other.id))&&
+            (ImportReconciler.possible(other,candidate)||NotificationDuplicates.possible(other,candidate,
+                NotificationDuplicates.sources(other,receiptChannels(other.id)),sources))}
+        insertCategory(Category(category))
+        return updateNotificationRepair(id,target.id,target.name,merchant,kind,category,if(duplicates)"DUPLICATE_REVIEW" else "REVIEW")>0
     }
 
     @Query("SELECT * FROM category_aliases")
@@ -741,6 +774,11 @@ interface TransactionDao {
         return merged
     }
 
+    @Insert(onConflict=OnConflictStrategy.ABORT)
+    suspend fun insertCaptureMergeAudit(row:CaptureAudit)
+    @Query("DELETE FROM capture_audit WHERE id IN (SELECT id FROM capture_audit ORDER BY lastAt DESC LIMIT -1 OFFSET 1500)")
+    suspend fun pruneCaptureMergeAudit()
+
     /** Repair existing high-confidence Wallet/bank duplicates. Each side must have
      * precisely one opposite-source candidate, with no rejected pair, user details
      * or competing same-source receipt. Ambiguous cases stay visible to the user. */
@@ -772,6 +810,14 @@ interface TransactionDao {
                 if(copy.userConfirmed||hasPlanningDetails(copy.id))continue
                 if(wallet.status=="POSTED"&&!keepWallet&&bank.status!="POSTED")continue
                 mergeDuplicateRecords(keeper.id,(keeper.rawText+"\n[Merged notification receipt] "+copy.rawText).take(16000),listOf(copy.id))
+                val receiptKey=(receipts[copy.id].orEmpty()+receipts[keeper.id].orEmpty()).firstOrNull()?.sourceKey
+                val label="Merged "+copy.merchant+" into "+keeper.merchant+" · "+keeper.sourceAccount
+                val trail=ca.personalbudget.local.capture.CaptureAuditTrail
+                val detail=trail.detail(label,listOfNotNull(receiptKey?.let{ca.personalbudget.local.capture.CaptureAuditTrail.Link(it,"Open retained transaction")}))
+                val now=System.currentTimeMillis()
+                insertCaptureMergeAudit(CaptureAudit("merge:"+java.util.UUID.randomUUID(),source.getValue(copy.id).firstOrNull()?:ca.personalbudget.local.capture.CaptureSources.WALLET,
+                    copy.occurredAt,now,"MATCHED",detail,copy.merchant.take(100),1))
+                pruneCaptureMergeAudit()
                 removed.add(wallet.id);count++
             }
         }

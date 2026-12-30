@@ -17,6 +17,13 @@ A private, local-first household spending tracker built with Kotlin, Jetpack Com
 - Android home-screen widget for monthly net card spending and remaining $2,500 budget.
 - Notification-listener starter for opted-in banking app notifications.
 
+## v0.18.0: expanded analytics and reliable capture
+- 15 additional custom widget metrics, nine additional visualizations, and a widget/chart gallery.
+- Read the last five active selected-source notifications with actual completed counts. Historical transaction lists preserve individual amounts and explicitly dated rows; undated or historical rows remain in Review.
+- Conservative account routing by source institution, explicit account type, currency and user rules; repair existing unconfirmed notification rows and choose/remember masked account suffixes in Quick Review.
+- Separate new/merged/replayed/possible duplicate outcomes; capture history links to the retained transaction even after a merge.
+- No database schema or development signing identity changes.
+
 ## v0.17.0: adaptive dashboards and transaction review
 - Custom independent account/category/household widgets, compact and wide cards, chart styles, reordering, and saved screen presets.
 - Quick review from transaction rows, long press, swipe, and a unified inbox; selection-based bulk editing and deletion. Existing duplicate, pending, and linked-transfer protections are retained.

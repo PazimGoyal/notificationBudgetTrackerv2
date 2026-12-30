@@ -87,7 +87,7 @@ object GmailLabelImport {
                     ignored++;CaptureProcessor.ignored(db,"GMAIL",key,date,"No transaction amount found or non-transaction email.")
                 }else{
                     val result=CaptureProcessor.process(db,"GMAIL",key,date,rows,defaultAccountId,null,"$from\n$subject\n$body",email=true)
-                    inserted+=result.inserted;review+=result.reviewed;matched+=result.replayed;duplicate+=result.duplicates
+                    inserted+=result.inserted;review+=result.reviewed;matched+=result.replayed+result.merged;duplicate+=result.duplicates
                 }
                 processed++
             }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){

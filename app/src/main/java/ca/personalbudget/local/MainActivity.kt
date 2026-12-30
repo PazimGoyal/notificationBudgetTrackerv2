@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ca.personalbudget.local.capture.BankNotificationListener
+import ca.personalbudget.local.capture.CaptureSources
 import ca.personalbudget.local.data.BackupStore
 import ca.personalbudget.local.data.Category
 import ca.personalbudget.local.data.CategoryEngine
@@ -161,6 +162,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
     val dao = viewModel.dao
     val data by viewModel.data.collectAsStateWithLifecycle()
     val operationBusy by viewModel.busy.collectAsStateWithLifecycle()
+    var captureActionBusy by remember { mutableStateOf(false) }
     val operationMessage by viewModel.message.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1491,7 +1493,27 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     "capture" -> {
             item(key="settings-capture-1") {
                 SettingsGroupLabel("BANK CONNECTIONS & CAPTURE")
-                SettingsActionRow("Capture inbox","Inspect processed, ignored, duplicate and failed alerts",{showCaptureInbox=true})
+                SettingsActionRow("Capture inbox","See new, merged, duplicate, replayed and failed alerts; open the retained transaction",{showCaptureInbox=true})
+                SettingsActionRow("Read last 5 active alerts","Recheck up to five newest alerts across enabled banks and Wallet",{
+                    if(!operationBusy&&!captureActionBusy){captureActionBusy=true;scope.launch{
+                        try{
+                            val result=BankNotificationListener.replayActive(limit=5)
+                            dialogMessage=result?.description?:"Notification listener is not connected. Check notification access."
+                            captureDiagnosticsVersion++
+                        }catch(e:Exception){dialogMessage=e.message?:"Unable to recheck alerts."}
+                        finally{captureActionBusy=false}
+                    }}
+                })
+                SettingsActionRow("Repair existing unassigned notifications","Match existing Review entries using account rules; never auto-post old entries",{
+                    if(!operationBusy&&!captureActionBusy){captureActionBusy=true;scope.launch{
+                        try{
+                            val defaults=CaptureSources.options.mapNotNull{(_,pkg)->capturePrefs.getString("account_id_"+pkg,null)?.let{pkg to it}}.toMap()
+                            val result=ca.personalbudget.local.capture.CaptureProcessor.repairExisting(BudgetDatabase.get(context),defaults)
+                            dialogMessage="Repaired ${result.first} notification entries; ${result.second} still need an account. Repaired entries remain in Review (or Duplicate Review)."
+                        }catch(e:Exception){dialogMessage=e.message?:"Repair failed."}
+                        finally{captureActionBusy=false}
+                    }}
+                })
                 SettingsActionRow("Capture automation rules","Route masked card/account numbers, categorize and rename alerts",{showCaptureRules=true})
                 SettingsActionRow("Gmail label import","Direct Google read-only import to Review",{showGmailImport=true})
                 Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp),colors=CardDefaults.cardColors(containerColor=UiPalette.panel),border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.07f))) {
@@ -1535,13 +1557,15 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                                     }
                                 }
                                 run {
-                                    Text("Select an account only if these alerts are for that account. If the source tracks several accounts, leave it unassigned and review.",color=UiPalette.muted,fontSize=10.sp)
-                                    TextButton(onClick={
-                                        val count=BankNotificationListener.replayActive(packageName)
-                                        dialogMessage=when(count){
-                                            null->"Notification listener not connected. Check Android notification access."
-                                            0->"No active $appName notifications. New alerts will be captured as they arrive."
-                                            else->"Rechecking $count active $appName notifications. See Diagnostics for the result."
+                                    Text("Automatic matching uses bank and account type. Add masked-number rules for multiple accounts; choose a fallback only if every alert belongs to it.",color=UiPalette.muted,fontSize=10.sp)
+                                    TextButton(enabled=!operationBusy&&!captureActionBusy,onClick={
+                                        captureActionBusy=true;scope.launch{
+                                            try{
+                                                val result=BankNotificationListener.replayActive(packageName)
+                                                dialogMessage=result?.description?:"Notification listener not connected. Check Android notification access."
+                                                captureDiagnosticsVersion++
+                                            }catch(e:Exception){dialogMessage=e.message?:"Could not read alerts."}
+                                            finally{captureActionBusy=false}
                                         }
                                     }){Text("Recheck active $appName alerts")}
                                 }
@@ -1696,6 +1720,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                     FilledTonalButton(onClick={showReviewInbox=true},modifier=Modifier.weight(1f)){Text("Review inbox · ${reviewCount+duplicateCount}")}
                     OutlinedButton(onClick={showCalendar=true}){Text("Calendar")}
                 }}
+                item(key="activity-capture-log"){TextButton(onClick={showCaptureInbox=true}){Text("Capture history & duplicate results")}}
                 item(key="activity-selection"){
                     Column(verticalArrangement=Arrangement.spacedBy(4.dp)){
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
@@ -2237,7 +2262,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
             {quickReviewId=null;reviewFromInbox=false;openDuplicateScan()},
             {quickReviewId=null;reviewFromInbox=false;if(tx.transferGroupId!=null)transferDetailId=tx.id else showTransferMatchDialog=true},
             tx.takeIf{it.transferGroupId==null&&it.matchedTransactionId==null&&!it.linkIgnored&&it.status !in setOf("DUPLICATE_REVIEW","PENDING")&&it.kind!="HOLD"}?.let{row->{quickReviewId=null;reviewFromInbox=false;standaloneId=row.id}},
-            ::closeReview)
+            ::closeReview,{rule->viewModel.advancedDao.saveCaptureRule(rule)})
     }}
     if(showGlobalSearch)GlobalSearchDialog(data,quickActions+
         listOf(ChromeAction("Budget"){selectedTab="Budget"},ChromeAction("Portfolio"){selectedTab="Portfolio"},ChromeAction("Accounts"){parentTab=selectedTab;selectedTab="Accounts"},
@@ -2852,7 +2877,7 @@ private fun BudgetScreen(viewModel: BudgetViewModel, onNotificationAccess: () ->
                 viewModel.savePlanning{viewModel.planningDao.saveSavedSearch(value)};showSaveSearch=false
             }){Text("Save / replace")}},dismissButton={TextButton(onClick={showSaveSearch=false}){Text("Cancel")}})
     }
-    if(showCaptureInbox)CaptureInboxDialog(viewModel,{showCaptureInbox=false},{showCaptureInbox=false;selectedTab="Transactions"})
+    if(showCaptureInbox)CaptureInboxDialog(viewModel,{showCaptureInbox=false},{showCaptureInbox=false;selectedTab="Transactions"},{id->transactionById[id]?.let{openReview(it)}})
     if(showCaptureRules)CaptureRulesDialog(viewModel,data){showCaptureRules=false}
     if(showGmailImport)GmailLabelDialog(viewModel,data){showGmailImport=false}
     if(showIntegrity){

@@ -48,7 +48,7 @@ internal fun sourceLabel(tx:Transaction,channels:List<String>):String{
 
 @Composable
 internal fun QuickReviewDialog(tx:Transaction,data:BudgetData,dao:TransactionDao,close:()->Unit,edit:()->Unit,
-    duplicate:()->Unit,transfer:()->Unit,noLink:(()->Unit)?,onApproved:()->Unit){
+    duplicate:()->Unit,transfer:()->Unit,noLink:(()->Unit)?,onApproved:()->Unit,saveRoute:suspend (CaptureRule)->Unit){
     val account=data.accounts.firstOrNull{it.id==tx.accountId}
     var category by remember(tx.id){mutableStateOf(tx.category)}
     var search by remember(tx.id){mutableStateOf("")}
@@ -57,6 +57,13 @@ internal fun QuickReviewDialog(tx:Transaction,data:BudgetData,dao:TransactionDao
     var error by remember(tx.id){mutableStateOf<String?>(null)}
     val scope=rememberCoroutineScope()
     val eligible=QuickReview.canApprove(tx,account)
+    val source=ca.personalbudget.local.reconcile.NotificationDuplicates.sources(tx,data.notificationChannels[tx.id].orEmpty()).singleOrNull()
+    val canAssign=tx.accountId==null&&tx.status=="REVIEW"&&!tx.userConfirmed&&source!=null
+    var chosenAccount by remember(tx.id){mutableStateOf("")}
+    var rememberRoute by remember(tx.id){mutableStateOf(false)}
+    val last4=Regex("""(?<!\d)\d{4}(?!\d)""").findAll(tx.rawText).map{it.value}.distinct()
+        .filter{ca.personalbudget.local.capture.CaptureRouting.maskedMatch(tx.rawText,it)}.toList().singleOrNull()
+
     val categories=data.categories.sortedBy{it.name.lowercase(java.util.Locale.ROOT)}
     AlertDialog(onDismissRequest={if(!busy)close()},title={Text("Review transaction")},text={
         Column(Modifier.heightIn(max=520.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(9.dp)){
@@ -67,6 +74,23 @@ internal fun QuickReviewDialog(tx:Transaction,data:BudgetData,dao:TransactionDao
             Detail("Type",tx.kind.replace('_',' '))
             Detail("Source",sourceLabel(tx,data.notificationChannels[tx.id].orEmpty()))
             Detail("Status",if(tx.status=="POSTED"&&tx.userConfirmed)"Reviewed" else tx.status.replace('_',' '))
+            if(canAssign){
+                Choice("Assign account",chosenAccount,listOf("" to "Choose account")+data.accounts.filter{!it.archived&&it.currency.equals(tx.currency,true)}.map{it.id to it.name}){chosenAccount=it}
+                if(last4!=null)Row(verticalAlignment=Alignment.CenterVertically){
+                    Checkbox(rememberRoute,{rememberRoute=it});Text("Remember masked account ending $last4 for this source",fontSize=12.sp)
+                }
+                OutlinedButton(enabled=chosenAccount.isNotBlank()&&!busy,onClick={
+                    val selected=data.accounts.firstOrNull{it.id==chosenAccount}?:return@OutlinedButton
+                    busy=true;error=null;scope.launch{
+                        try{
+                            require(dao.repairNotificationReview(tx.id,tx.copy(accountId=selected.id,sourceAccount=selected.name))){"Record changed; open full Edit to assign it."}
+                            if(rememberRoute&&last4!=null&&source!=null)saveRoute(CaptureRule(java.util.UUID.randomUUID().toString(),source,"MASKED_LAST4",last4,selected.id,"","",""))
+                            onApproved()
+                        }catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Could not assign account."}
+                        finally{busy=false}
+                    }
+                }){Text("Assign & keep in Review")}
+            }
             if(eligible){
                 OutlinedButton(onClick={showPicker=!showPicker},modifier=Modifier.fillMaxWidth(),enabled=!busy){Text("Category: $category")}
                 if(showPicker){

@@ -51,6 +51,7 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
     var presetName by remember(screen){mutableStateOf("")}
     var presetDialog by remember(screen){mutableStateOf(false)}
     var widgetEditor by remember(screen){mutableStateOf(false)}
+    var widgetGallery by remember(screen){mutableStateOf(false)}
     var editWidgetId by remember(screen){mutableStateOf<String?>(null)}
     val customOptions=selected.mapNotNull{id->DashboardWidgets.decode(id)?.let{w->HomeDashboard.Option(id,w.label(accounts),w.size.label+" · "+w.style.label)}}
     val byId=(options+customOptions).associateBy{it.id}
@@ -76,6 +77,7 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
                 if(ScreenLayouts.supportsCompact(screen))OutlinedButton(onClick={editWidgetId=null;widgetEditor=true},modifier=Modifier.weight(1f)){Text("+ Custom widget")}
                 OutlinedButton(onClick={presetDialog=true},modifier=Modifier.weight(1f)){Text("Presets")}
             }
+            if(ScreenLayouts.supportsCompact(screen)&&adding)TextButton(onClick={widgetGallery=true}){Text("Browse widget & chart gallery")}
             if(adding)OutlinedTextField(search,{search=it},label={Text("Search available cards")},singleLine=true,modifier=Modifier.fillMaxWidth())
             LazyColumn(Modifier.heightIn(max=270.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
                 if(!adding){
@@ -129,6 +131,24 @@ internal fun ScreenLayoutEditor(screen:String,current:List<String>,categories:Li
             }
         }
     },confirmButton={TextButton(onClick={onSave(ScreenLayouts.normalize(screen,selected,categories),compactSelection)}){Text("Save layout")}},dismissButton={TextButton(onClick=onDismiss){Text("Cancel")}})
+    if(widgetGallery)AlertDialog(onDismissRequest={widgetGallery=false},title={Text("Widget & chart gallery")},text={
+        val templates=remember{DashboardWidgets.templates()}
+        LazyColumn(Modifier.heightIn(max=440.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            items(templates,key={it.instance}){spec->
+                Row(Modifier.fillMaxWidth().clickable{
+                    selected=selected+DashboardWidgets.encode(spec.copy(instance=java.util.UUID.randomUUID().toString()))
+                    widgetGallery=false;adding=false
+                }.padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){
+                        Text(spec.label(accounts),fontWeight=FontWeight.Medium)
+                        Text(spec.style.label+" · "+spec.size.label,fontSize=11.sp,color=muted)
+                    }
+                    Text("+ Add",color=mint,fontSize=12.sp)
+                }
+                HorizontalDivider()
+            }
+        }
+    },confirmButton={TextButton(onClick={widgetGallery=false}){Text("Close")}})
     if(widgetEditor)CustomWidgetEditor(editWidgetId?.let(DashboardWidgets::decode),accounts,categories,{widgetEditor=false}){spec->
         val encoded=DashboardWidgets.encode(spec)
         selected=if(editWidgetId==null)selected+encoded else selected.map{if(it==editWidgetId)encoded else it}

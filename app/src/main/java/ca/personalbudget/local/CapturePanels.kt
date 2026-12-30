@@ -33,23 +33,37 @@ private val warning get() = UiPalette.warning
 private fun sourceLabel(id:String)=if(id=="GMAIL")"Gmail" else CaptureSources.options.firstOrNull{it.second==id}?.first?:id
 private fun eventTime(at:Long)=if(at<=0)"Unknown time" else Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d · h:mm a"))
 
-@Composable internal fun CaptureInboxDialog(vm:BudgetViewModel,close:()->Unit,openActivity:()->Unit) {
+@Composable internal fun CaptureInboxDialog(vm:BudgetViewModel,close:()->Unit,openActivity:()->Unit,openRetained:(Long)->Unit) {
     val records by vm.advancedDao.observeCaptureAudit().collectAsState(initial=emptyList())
     var filter by remember{mutableStateOf("All")}
     var source by remember{mutableStateOf("ALL")}
     var confirmClear by remember{mutableStateOf(false)}
-    val filtered=records.filter{(filter=="All"||it.status==filter)&&(source=="ALL"||it.source==source)}
+    val scope=rememberCoroutineScope()
+    var message by remember{mutableStateOf<String?>(null)}
+    val filtered=records.filter{(filter=="All"||it.status==filter||filter=="Duplicate activity"&&
+        (it.status in setOf("MATCHED","REPLAYED","DUPLICATE_REVIEW","MATCHED_OR_REPLAYED","MIXED")||
+            CaptureAuditTrail.links(it.detail).any{link->link.label.startsWith("MATCHED")||link.label.startsWith("REPLAY")||link.label.startsWith("DUPLICATE")}))
+        &&(source=="ALL"||it.source==source)}
     AlertDialog(onDismissRequest=close,title={Text("Capture inbox")},text={
         Column(Modifier.heightIn(max=520.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
             Text("Recent 1,500 selected-source events. Ignored security/summary alerts retain no content. Capture history is device-only.",style=MaterialTheme.typography.bodySmall)
-            Choice("Status",filter,listOf("All","PROCESSED","REVIEW","DUPLICATE_REVIEW","MATCHED_OR_REPLAYED","IGNORED","FAILED").map{it to it.replace("_"," ")}){filter=it}
+            Choice("Status",filter,listOf("All","Duplicate activity","PROCESSED","REVIEW","DUPLICATE_REVIEW","MATCHED","REPLAYED","MIXED","MATCHED_OR_REPLAYED","IGNORED","FAILED").map{it to it.replace("_"," ")}){filter=it}
             Choice("Source",source,listOf("ALL" to "All")+(CaptureSources.options.map{(name,id)->id to name})+("GMAIL" to "Gmail")){source=it}
             Text("${filtered.size} events · ${records.count{it.status=="FAILED"}} failures",style=MaterialTheme.typography.bodySmall)
+            message?.let{Text(it,color=warning,fontSize=12.sp)}
             LazyColumn(Modifier.weight(1f,fill=false),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 items(filtered,key={it.id}){r->
                     FinanceCard(sourceLabel(r.source)+" · "+r.status.replace("_"," ")){
                         Text(eventTime(r.occurredAt)+" · attempts ${r.attempts}",style=MaterialTheme.typography.bodySmall)
-                        Text(r.detail,style=MaterialTheme.typography.bodySmall,color=if(r.status=="FAILED")warning else MaterialTheme.colorScheme.onSurface)
+                        Text(CaptureAuditTrail.summary(r.detail),style=MaterialTheme.typography.bodySmall,color=if(r.status=="FAILED"||r.status=="DUPLICATE_REVIEW")warning else MaterialTheme.colorScheme.onSurface)
+                        CaptureAuditTrail.links(r.detail).forEach{link->
+                            Text(link.label,style=MaterialTheme.typography.bodySmall,color=UiPalette.secondary)
+                            TextButton(onClick={scope.launch{
+                                val id=vm.dao.receipt(link.key)?.transactionId
+                                if(id!=null&&vm.dao.transactionById(id)!=null){close();openRetained(id)}
+                                else message="This record was deleted or the receipt no longer exists."
+                            }}){Text("Open transaction")}
+                        }
                         if(r.preview.isNotBlank())Text(r.preview.take(600),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
