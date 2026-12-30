@@ -63,7 +63,7 @@ class ScreenshotImportActivity : ComponentActivity() {
   val scope=rememberCoroutineScope()
   var accountId by remember{mutableStateOf("")}
   val account=accounts.firstOrNull{it.id==accountId&&!it.archived}
-  val accountType=if(account?.type=="CREDIT_CARD")"CREDIT_CARD"else "CHEQUING"
+  val accountType=if(account?.type=="CREDIT_CARD")"CREDIT_CARD" else "CHEQUING"
   var showAccounts by remember{mutableStateOf(false)}
   var showOptions by remember{mutableStateOf(false)}
   var showRaw by remember{mutableStateOf(false)}
@@ -95,7 +95,7 @@ class ScreenshotImportActivity : ComponentActivity() {
    if(pages.isEmpty())return@LaunchedEffect
    val year=yearText.toIntOrNull()?.takeIf{it in 1900..2100}
    if(year==null){parsed=emptyList();selectedRows=emptySet();status="Enter a valid statement year.";return@LaunchedEffect}
-   val order=if(dateOrder=="AUTO")ScreenshotRows.inferredOrder(pages.map{it.lines},year)?:"AUTO"else dateOrder
+   val order=if(dateOrder=="AUTO")ScreenshotRows.inferredOrder(pages.map{it.lines},year)?:"AUTO" else dateOrder
    parsed=withContext(Dispatchers.Default){pages.flatMapIndexed{index,page->
     ScreenshotRows.parse(page.lines,accountType,order,year,pdf).map{row->
      val mismatch=row.currency!=null&&account!=null&&!row.currency.equals(account.currency,true)
@@ -104,7 +104,7 @@ class ScreenshotImportActivity : ComponentActivity() {
     }
    }}
    selectedRows=if(pdf)emptySet()else parsed.indices.filter{parsed[it].ready}.toSet()
-   status=if(parsed.isEmpty())"No matching rows. Open extracted text to correct it and parse again."else "${parsed.size} found · ${parsed.count{!it.ready}} need attention"
+   status=if(parsed.isEmpty())"No matching rows. Open extracted text to correct it and parse again." else "${parsed.size} found · ${parsed.count{!it.ready}} need attention"
    completed=false
   }
   val busy=reading||importing
@@ -112,7 +112,7 @@ class ScreenshotImportActivity : ComponentActivity() {
    Surface(color=UiPalette.background){Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).padding(horizontal=10.dp,vertical=4.dp),
     verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
     TextButton(onClick={finish()},enabled=!importing){Text("Close")}
-    Column(Modifier.weight(1f)){Text(if(pdf)"Import statement"else "Import screenshot",fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold)
+    Column(Modifier.weight(1f)){Text(if(pdf)"Import statement" else "Import screenshot",fontWeight=androidx.compose.ui.text.font.FontWeight.SemiBold)
      Text(status,fontSize=11.sp,color=UiPalette.muted,maxLines=2)}
     TextButton(onClick={showOptions=true},enabled=!busy){Text("Options")}
    }}
@@ -135,7 +135,7 @@ class ScreenshotImportActivity : ComponentActivity() {
          val merchant=CategoryEngine.cleanMerchant(row.description)
          val kind=when(row.kind){
           "Transfer"->"TRANSFER";"Card payment"->"CARD_PAYMENT";"Refund"->"REFUND";"Fee"->"FEE"
-          else->if(row.direction=="INFLOW")"INCOME"else "PURCHASE"
+          else->if(row.direction=="INFLOW")"INCOME" else "PURCHASE"
          }
          val category=when(kind){"TRANSFER","CARD_PAYMENT"->"Transfers";"INCOME"->"Income";else->CategoryEngine.categorize(merchant,rules)}
          val tx=Transaction(sourceAccount=actual.name,accountId=actual.id,merchant=merchant,amountMinor=row.amountMinor,currency=actual.currency,
@@ -143,9 +143,9 @@ class ScreenshotImportActivity : ComponentActivity() {
          val identity=ImportReconciler.rowIdentity(tx);val ordinal=(occurrences[identity]?:0)+1;occurrences[identity]=ordinal
          if(index !in approved||!row.ready)return@forEachIndexed
          require(row.currency==null||row.currency.equals(actual.currency,true)){"Review currency before importing."}
-         val key=(if(pdf)"pdf:"else "screenshot:")+ImportReconciler.hash(identity+"|"+ordinal)
+         val key=(if(pdf)"pdf:" else "screenshot:")+ImportReconciler.hash(identity+"|"+ordinal)
          val legacy=ImportReconciler.hash(actual.name.lowercase(Locale.ROOT)+"|"+date+"|"+row.description.lowercase(Locale.ROOT)+"|"+row.amountMinor)
-         val outcome=dao.ingest(if(ordinal>1)tx.copy(status="DUPLICATE_REVIEW")else tx,key,if(pdf)"PDF"else "SCREENSHOT",batchIds,if(!pdf&&ordinal==1)legacy else null)
+         val outcome=dao.ingest(if(ordinal>1)tx.copy(status="DUPLICATE_REVIEW")else tx,key,if(pdf)"PDF" else "SCREENSHOT",batchIds,if(!pdf&&ordinal==1)legacy else null)
          outcome.id?.let{batchIds.add(it)}
          when(outcome.outcome){IngestOutcome.INSERTED->added++;IngestOutcome.MATCHED->matched++;IngestOutcome.REPLAY->replayed++;IngestOutcome.DUPLICATE_REVIEW->duplicates++}
         }
@@ -157,7 +157,7 @@ class ScreenshotImportActivity : ComponentActivity() {
       catch(e:Exception){status="Import rolled back: "+(e.message?:"Unknown error")}
       finally{importing=false}
      }
-    }){Text(if(importing)"Importing…"else if(completed)"Import completed"else "Import ${selectedRows.size} selected")}
+    }){Text(if(importing)"Importing…" else if(completed)"Import completed" else "Import ${selectedRows.size} selected")}
     if(completed)TextButton(onClick={setResult(Activity.RESULT_OK);finish()},modifier=Modifier.fillMaxWidth()){Text("Done")}
    }}
   }){padding->
@@ -186,8 +186,8 @@ class ScreenshotImportActivity : ComponentActivity() {
          if(row.issues.isNotEmpty())Text(row.issues.joinToString(" · "),color=UiPalette.warning,fontSize=10.sp)
         }
         Column(horizontalAlignment=androidx.compose.ui.Alignment.End){
-         Text((if(row.direction=="INFLOW")"+"else "−")+moneyForCurrency(row.amountMinor,row.currency?:account?.currency?:"CAD"),fontSize=14.sp,color=if(row.direction=="INFLOW")UiPalette.accent else UiPalette.text,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
-         TextButton(enabled=!busy&&!completed,onClick={editedIndex=index},contentPadding=PaddingValues(horizontal=7.dp,vertical=0.dp),modifier=Modifier.heightIn(min=32.dp)){Text(if(row.ready)"Edit"else "Review",fontSize=12.sp)}
+         Text((if(row.direction=="INFLOW")"+" else "−")+moneyForCurrency(row.amountMinor,row.currency?:account?.currency?:"CAD"),fontSize=14.sp,color=if(row.direction=="INFLOW")UiPalette.accent else UiPalette.text,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
+         TextButton(enabled=!busy&&!completed,onClick={editedIndex=index},contentPadding=PaddingValues(horizontal=7.dp,vertical=0.dp),modifier=Modifier.heightIn(min=32.dp)){Text(if(row.ready)"Edit" else "Review",fontSize=12.sp)}
         }
        }
       }

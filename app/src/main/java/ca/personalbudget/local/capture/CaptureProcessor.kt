@@ -156,7 +156,7 @@ object CaptureProcessor {
                     val likelyPurchase=classification.kind=="UNKNOWN"&&row.direction=="OUTFLOW"&&!row.evidence.startsWith("Multiple amounts")&&
                         learned !in setOf("Other","Income","Transfers","Needs review")
                     // Known spending merchant can receive a proposed purchase classification, never auto-posted.
-                    val kind=route.kind?:if(likelyPurchase)"PURCHASE"else classification.kind
+                    val kind=route.kind?:if(likelyPurchase)"PURCHASE" else classification.kind
                     val direction=when(kind){"INCOME","REFUND"->"INFLOW";"PURCHASE","FEE","HOLD"->"OUTFLOW";else->row.direction}
                     val category=when(kind){
                         "INCOME"->"Income"

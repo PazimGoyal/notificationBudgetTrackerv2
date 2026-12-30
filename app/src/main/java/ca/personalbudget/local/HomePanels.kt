@@ -555,14 +555,14 @@ internal fun BudgetCategoryTile(category:Category,spent:Long,plan:MonthlyCategor
         Surface(modifier=modifier.then(if(onOpen!=null)Modifier.clickable(onClick=onOpen)else Modifier),color=UiPalette.panel,
             shape=RoundedCornerShape(13.dp),border=androidx.compose.foundation.BorderStroke(1.dp,UiPalette.outline.copy(alpha=.08f))){
             Column(Modifier.padding(UiPalette.space(11,8)),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                Text(category.name+(if(plan?.fixed==true)" · Fixed"else "")+(if(selected)" ✓"else ""),fontSize=12.sp,fontWeight=FontWeight.SemiBold,color=mint,maxLines=2)
+                Text(category.name+(if(plan?.fixed==true)" · Fixed" else "")+(if(selected)" ✓" else ""),fontSize=12.sp,fontWeight=FontWeight.SemiBold,color=mint,maxLines=2)
                 Text(cad(spent),fontSize=18.sp,fontFamily=FontFamily.Monospace,fontWeight=FontWeight.SemiBold)
                 Text(if(limit>0)"of "+cad(limit) else "No limit",fontSize=10.sp,color=muted)
                 if(limit>0){
                     LinearProgressIndicator(progress={(spent.toDouble()/limit).toFloat().coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth().height(4.dp),color=if(spent>limit)rose else mint)
-                    Text(if(limit>=spent)cad(limit-spent)+" left"else cad(spent-limit)+" over",fontSize=10.sp,color=if(limit>=spent)muted else rose)
+                    Text(if(limit>=spent)cad(limit-spent)+" left" else cad(spent-limit)+" over",fontSize=10.sp,color=if(limit>=spent)muted else rose)
                 }
-                TextButton(onClick=onEdit,contentPadding=PaddingValues(horizontal=3.dp,vertical=0.dp),modifier=Modifier.heightIn(min=32.dp)){Text(if(limit>0)"Edit limit"else "Set budget",fontSize=11.sp)}
+                TextButton(onClick=onEdit,contentPadding=PaddingValues(horizontal=3.dp,vertical=0.dp),modifier=Modifier.heightIn(min=32.dp)){Text(if(limit>0)"Edit limit" else "Set budget",fontSize=11.sp)}
             }
         }
         return

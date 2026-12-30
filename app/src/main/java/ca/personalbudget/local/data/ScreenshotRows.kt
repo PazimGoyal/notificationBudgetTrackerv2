@@ -37,7 +37,7 @@ object ScreenshotRows {
         beforeMonth.matchEntire(t)?.let{m->return m.groupValues[2]+" "+m.groupValues[1]+", "+m.groupValues[3].ifBlank{year.toString()}}
         return when{
             t.matches(Regex("(?i)$months\\s+\\d{1,2}"))->"$t, $year"
-            t.matches(Regex("""\d{1,2}[/\-]\d{1,2}"""))->t+(if('/' in t)"/"else "-")+year
+            t.matches(Regex("""\d{1,2}[/\-]\d{1,2}"""))->t+(if('/' in t)"/" else "-")+year
             t.matches(Regex("""\d{1,2}[/\-]\d{1,2}[/\-]\d{2}"""))->t.dropLast(2)+"20"+t.takeLast(2)
             else->t
         }
