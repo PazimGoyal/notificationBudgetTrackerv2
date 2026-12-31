@@ -549,7 +549,7 @@ internal fun AccountReconciliationDialog(vm:BudgetViewModel,account:FinancialAcc
 }
 
 @Composable
-internal fun TransactionDetailsDialog(vm:BudgetViewModel,tx:Transaction,data:BudgetData,close:()->Unit) {
+internal fun TransactionDetailsDialog(vm:BudgetViewModel,tx:Transaction,data:BudgetData,manualDuplicate:()->Unit,close:()->Unit) {
     val prior = data.planning.splits.filter{it.transactionId==tx.id}
     val note=data.planning.notes.firstOrNull{it.transactionId==tx.id}
     val link=data.planning.refunds.firstOrNull{it.refundId==tx.id}
@@ -600,6 +600,8 @@ internal fun TransactionDetailsDialog(vm:BudgetViewModel,tx:Transaction,data:Bud
     },splitOk&&(tx.kind!="REFUND"||refund.isBlank()||refundCandidates.any{it.id.toString()==refund})) {
         Text(tx.merchant,fontWeight=FontWeight.SemiBold);Detail("Original amount",moneyForCurrency(tx.amountMinor,tx.currency))
         Detail("Account",tx.sourceAccount)
+        if(ca.personalbudget.local.reconcile.AutomaticDuplicates.manualEligible(tx))
+            OutlinedButton(onClick=manualDuplicate,modifier=Modifier.fillMaxWidth()){Text("Mark as duplicate of…")}
         MergedSourcesSection(vm,tx,data)
         if (eligible) {
             Text("Expense classification",fontWeight=FontWeight.SemiBold)

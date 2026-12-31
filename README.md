@@ -137,3 +137,9 @@ The Budget tab includes seven expense groups: Food & Dining, Shopping & Lifestyl
 ### v0.11.1 duplicate reconciliation
 - Notification import receipts now retain the originating app. A uniquely matched bank and Google Wallet payment/refund can reconcile even if the Wallet account is not configured; amount/currency/direction, merchant and a short event time window must agree. Conflicting account assignments or weaker matches require review. Use Activity → Find duplicates to repair uniquely matched historical Wallet/bank pairs. Older source metadata is recovered where the original capture inbox or explicit notification header identifies it.
 - Keep distinct stores exact transaction-pair decisions in the database and backup v8. Old saved group decisions are migrated where their transaction IDs still exist. Future scans respect these pairs; unrelated new records remain eligible for review. Migration 13→14 preserves the existing ledger.
+
+### v0.20 — adaptive duplicate matching
+- Mark any compatible pair manually from Activity selection, editor, quick review, transaction details, or Duplicate center. Choose the retained record; the archived original remains reversible.
+- Match using ranked evidence, normalized merchants, source-specific time windows, account/currency/direction compatibility, and competition between similar purchases.
+- Manual confirmations teach scoped merchant/source rules when the amount and timing agree. Review and forget rules in Duplicate center → Rules; separation disables a rule if it caused a mistaken merge. Learning is included in backups.
+- Automatically rescan CSV/OCR batches and existing candidates; all successful merges appear in the archive. Do not auto-collapse conflicting accounts, linked transfers, holds, or indistinguishable same-source purchase occurrences.

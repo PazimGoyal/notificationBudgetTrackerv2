@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 import androidx.room.withTransaction
 
 object BackupStore {
-    private const val VERSION = 9
+    private const val VERSION = 10
     private fun item(vararg fields: Pair<String, Any?>) = JSONObject().apply { fields.forEach { (k,v) -> put(k,v ?: JSONObject.NULL) } }
     private fun JSONObject.s(k:String,d:String="") = optString(k,d).let { if(it=="null") d else it }
     private fun JSONObject.n(k:String,d:Long=0L) = optLong(k,d)
@@ -30,7 +30,7 @@ object BackupStore {
         root.put("duplicateDismissals", JSONArray().apply { dao.allDuplicateDismissals().forEach { put(item("leftId" to it.leftId,"rightId" to it.rightId)) } })
         root.put("duplicateMerges",JSONArray().apply{dao.allDuplicateMerges().forEach{m->
             put(item("id" to m.id,"keeperId" to m.keeperId,"mergedAt" to m.mergedAt,"automatic" to m.automatic,
-                "reason" to m.reason,"originalJson" to m.originalJson,"receiptKeysJson" to m.receiptKeysJson,"channelsJson" to m.channelsJson))
+                "reason" to m.reason,"originalJson" to m.originalJson,"receiptKeysJson" to m.receiptKeysJson,"channelsJson" to m.channelsJson,"learningJson" to m.learningJson))
         }})
         root.put("categoryAliases",JSONArray().apply { dao.allCategoryAliases().forEach { put(item("sourceName" to it.sourceName,"targetName" to it.targetName)) } })
         root.put("planning",PlanningBackup.encode(BudgetDatabase.get(context).planning()))
@@ -129,7 +129,7 @@ object BackupStore {
         if(root.optInt("version")>=9)require(root.optJSONArray("duplicateMerges")!=null){"Backup is missing reversible merge history."}
         val merges=(0 until arr("duplicateMerges").length()).map{i->arr("duplicateMerges").getJSONObject(i).let{m->
             DuplicateMerge(m.s("id"),m.n("keeperId"),m.n("mergedAt"),m.b("automatic"),m.s("reason"),
-                m.s("originalJson"),m.s("receiptKeysJson"),m.s("channelsJson"))
+                m.s("originalJson"),m.s("receiptKeysJson"),m.s("channelsJson"),m.s("learningJson"))
         }}
         val receiptOwners=receipts.associate{it.sourceKey to it.transactionId}
         val archivedKeys=merges.flatMap{it.receiptKeys()}
@@ -139,7 +139,7 @@ object BackupStore {
                 original.matchedTransactionId==null&&original.transferGroupId==null&&
                 original.balanceTreatment in setOf("AUTO","APPLY","INCLUDED")&&
                 original.direction in setOf("OUTFLOW","INFLOW")&&m.receiptKeys().all{receiptOwners[it]==m.keeperId}&&
-                m.channels().all{it.isNotBlank()}
+                m.channels().all{it.isNotBlank()}&&(m.learningJson.isBlank()||m.learningJson=="DISABLED"||m.learnedRule()!=null)
             }){"Invalid reversible merge history."}
         val planning = PlanningBackup.decode(root.optJSONObject("planning"),root.optInt("version"))
         PlanningBackup.validate(planning,tx)

@@ -473,4 +473,47 @@ class ImportDatabaseTest {
         assertEquals(0,dao.reconcileAutomaticDuplicates())
     }
 
+    @Test fun manualSelectionTeachesFutureImportsAndUndoDisablesLearning() = runBlocking {
+        val base=Transaction(sourceAccount=account.name,accountId=account.id,merchant="ODD STATEMENT DESCRIPTOR",amountMinor=500,
+            occurredAt=1798482000000L,rawText="csv",status="POSTED",kind="PURCHASE",category="Other",externalFingerprint="teach-csv")
+        val alias=base.copy(merchant="FAMILIAR SHOP DISPLAY",rawText="email",externalFingerprint="teach-email")
+        val a=dao.insert(base);val b=dao.insert(alias)
+        dao.addReceipt(ImportReceipt("teach-csv","CSV",a));dao.addReceipt(ImportReceipt("teach-email","GMAIL",b))
+        assertEquals(0,dao.reconcileAutomaticDuplicates())
+        dao.manuallyMergeDuplicate(dao.transactionById(a)!!,dao.transactionById(b)!!,true)
+        assertEquals(1,dao.allTransactions().size)
+        assertEquals(1,dao.learnedDuplicateRules().size)
+        assertEquals(1,dao.allDuplicateMerges().size)
+        val later=base.copy(amountMinor=1234,occurredAt=base.occurredAt+14L*86400000L,externalFingerprint="later-csv")
+        val laterCopy=alias.copy(amountMinor=1234,occurredAt=later.occurredAt,externalFingerprint="later-email")
+        val bank=dao.ingest(later,"later-csv","CSV",emptyList())
+        val email=dao.ingest(laterCopy,"later-email","GMAIL",emptyList())
+        assertEquals(bank.id,email.id)
+        val learned=dao.allDuplicateMerges().single{it.automatic}
+        assertNotNull(learned.learnedRule())
+        val restored=dao.separateDuplicateMerge(learned.id)
+        assertTrue(dao.learnedDuplicateRules().isEmpty())
+        assertEquals(restored,dao.ingest(laterCopy,"later-email","GMAIL",emptyList()).id)
+        assertEquals(0,dao.reconcileAutomaticDuplicates())
+        assertTrue(dao.isDuplicateDismissed(minOf(bank.id!!,restored),maxOf(bank.id!!,restored)))
+        assertEquals(3,dao.allTransactions().size)
+        assertEquals(0,dao.reconcileAutomaticDuplicates())
+        assertTrue(dao.learnedDuplicateRules().isEmpty())
+    }
+
+    @Test fun manualSelectionCanMergeMissedDateButCannotCombineAccountLedgers() = runBlocking {
+        val t=Transaction(sourceAccount=account.name,accountId=account.id,merchant="ORIGINAL",amountMinor=500,
+            occurredAt=1798482000000L,rawText="first",status="POSTED",kind="PURCHASE",category="Other",externalFingerprint="original")
+        val a=dao.insert(t);val b=dao.insert(t.copy(merchant="DIFFERENT NAME",occurredAt=t.occurredAt+30L*86400000L,externalFingerprint="second"))
+        dao.addReceipt(ImportReceipt("original","CSV",a));dao.addReceipt(ImportReceipt("second","GMAIL",b))
+        dao.manuallyMergeDuplicate(dao.transactionById(a)!!,dao.transactionById(b)!!,true)
+        assertEquals(1,dao.allTransactions().size)
+        assertTrue(dao.learnedDuplicateRules().isEmpty())
+        val other=account.copy(id="other",name="Other account")
+        dao.saveAccount(other)
+        val c=dao.insert(t.copy(accountId=other.id,sourceAccount=other.name,externalFingerprint="third"))
+        assertTrue(runCatching{dao.manuallyMergeDuplicate(dao.transactionById(a)!!,dao.transactionById(c)!!,true)}.isFailure)
+        assertEquals(2,dao.allTransactions().size)
+    }
+
 }

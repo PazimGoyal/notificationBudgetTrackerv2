@@ -143,6 +143,7 @@ object CaptureProcessor {
                 val merchantRules=dao.getMerchantRules()
                 var inserted=0;var duplicateReview=0;var replayed=0;var merged=0;var review=0;var unassigned=0;var repaired=0
                 val auditLinks=mutableListOf<CaptureAuditTrail.Link>()
+                val createdIds=mutableListOf<Long>()
                 val batchIds=mutableListOf<Long>()
                 val counts=mutableMapOf<String,Int>()
                 val amountCounts=mutableMapOf<String,Int>()
@@ -184,8 +185,8 @@ object CaptureProcessor {
                     val result=if(email)dao.ingest(tx,alertKey,"GMAIL",batchIds) else dao.ingestNotification(tx,legacyKey,alertKey,batchIds,if(ordinal==1)oldFingerprint else null,source)
                     result.id?.let{batchIds.add(it)}
                     when(result.outcome){
-                        IngestOutcome.INSERTED->{inserted++;if(status=="REVIEW")review++;if(account==null)unassigned++}
-                        IngestOutcome.DUPLICATE_REVIEW->duplicateReview++
+                        IngestOutcome.INSERTED->{inserted++;if(status=="REVIEW")review++;if(account==null)unassigned++;result.id?.let{createdIds.add(it)}}
+                        IngestOutcome.DUPLICATE_REVIEW->{duplicateReview++;result.id?.let{createdIds.add(it)}}
                         IngestOutcome.MATCHED->merged++
                         IngestOutcome.REPLAY->{
                             replayed++
@@ -195,6 +196,15 @@ object CaptureProcessor {
                     auditLinks.add(CaptureAuditTrail.Link(alertKey,
                         result.outcome.name.replace('_',' ')+" · "+merchant.take(65)+" · "+currency+" "+java.math.BigDecimal.valueOf(row.amountMinor,2).toPlainString()+" · "+accountName.take(60)))
 
+                }
+                if(duplicateReview>0||repaired>0){
+                    dao.reconcileAutomaticDuplicates()
+                    val live=createdIds.mapNotNull{dao.transactionById(it)}
+                    merged+=createdIds.size-live.size
+                    duplicateReview=live.count{it.status=="DUPLICATE_REVIEW"}
+                    inserted=live.size-duplicateReview
+                    review=live.count{it.status=="REVIEW"}
+                    unassigned=live.count{it.accountId==null}
                 }
                 if(!email)TransactionMatcher.linkUnambiguous(dao)
                 val result=CaptureResult(inserted,review,duplicateReview,replayed,unassigned,merged,repaired)
