@@ -48,7 +48,7 @@ internal fun sourceLabel(tx:Transaction,channels:List<String>):String{
 
 @Composable
 internal fun QuickReviewDialog(tx:Transaction,data:BudgetData,dao:TransactionDao,close:()->Unit,edit:()->Unit,
-    duplicate:()->Unit,transfer:()->Unit,noLink:(()->Unit)?,onApproved:()->Unit,saveRoute:suspend (CaptureRule)->Unit){
+    duplicate:()->Unit,transfer:()->Unit,noLink:(()->Unit)?,manualDuplicate:()->Unit,onApproved:()->Unit,saveRoute:suspend (CaptureRule)->Unit){
     val account=data.accounts.firstOrNull{it.id==tx.accountId}
     var category by remember(tx.id){mutableStateOf(tx.category)}
     var search by remember(tx.id){mutableStateOf("")}
@@ -109,6 +109,8 @@ internal fun QuickReviewDialog(tx:Transaction,data:BudgetData,dao:TransactionDao
                 noLink?.let{TextButton(onClick=it){Text("No link needed")}}
             }
             error?.let{Text(it,color=MaterialTheme.colorScheme.error,fontSize=12.sp);TextButton(onClick=duplicate){Text("Find duplicates")}}
+            if(ca.personalbudget.local.reconcile.AutomaticDuplicates.manualEligible(tx))
+                OutlinedButton(onClick=manualDuplicate,enabled=!busy,modifier=Modifier.fillMaxWidth()){Text("Mark as duplicate of…")}
             TextButton(onClick=edit,enabled=!busy){Text("Edit all transaction fields")}
         }
     },confirmButton={

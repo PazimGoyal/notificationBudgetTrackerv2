@@ -129,6 +129,7 @@ class ScreenshotImportActivity : ComponentActivity() {
         require(!actual.archived&&actual.currency==target.currency&&actual.type==target.type){"Account changed. Select it again."}
         val rules=dao.getMerchantRules();val batchIds=mutableListOf<Long>();val occurrences=mutableMapOf<String,Int>()
         var added=0;var matched=0;var replayed=0;var duplicates=0
+        val createdIds=mutableListOf<Long>()
         rows.forEachIndexed{index,row->
          val date=row.date?:return@forEachIndexed
          if(row.amountMinor<=0)return@forEachIndexed
@@ -147,8 +148,13 @@ class ScreenshotImportActivity : ComponentActivity() {
          val legacy=ImportReconciler.hash(actual.name.lowercase(Locale.ROOT)+"|"+date+"|"+row.description.lowercase(Locale.ROOT)+"|"+row.amountMinor)
          val outcome=dao.ingest(if(ordinal>1)tx.copy(status="DUPLICATE_REVIEW")else tx,key,if(pdf)"PDF" else "SCREENSHOT",batchIds,if(!pdf&&ordinal==1)legacy else null)
          outcome.id?.let{batchIds.add(it)}
-         when(outcome.outcome){IngestOutcome.INSERTED->added++;IngestOutcome.MATCHED->matched++;IngestOutcome.REPLAY->replayed++;IngestOutcome.DUPLICATE_REVIEW->duplicates++}
+         when(outcome.outcome){IngestOutcome.INSERTED->{added++;outcome.id?.let{createdIds.add(it)}};IngestOutcome.MATCHED->matched++;IngestOutcome.REPLAY->replayed++;IngestOutcome.DUPLICATE_REVIEW->{duplicates++;outcome.id?.let{createdIds.add(it)}}}
         }
+        dao.reconcileAutomaticDuplicates()
+        val surviving=createdIds.mapNotNull{dao.transactionById(it)}
+        matched+=createdIds.size-surviving.size
+        duplicates=surviving.count{it.status=="DUPLICATE_REVIEW"}
+        added=surviving.size-duplicates
         val linked=ca.personalbudget.local.reconcile.TransactionMatcher.linkUnambiguous(dao)
         "Added $added · merged $matched · already captured $replayed · possible duplicates $duplicates · linked $linked"
        }}

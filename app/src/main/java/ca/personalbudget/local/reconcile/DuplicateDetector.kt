@@ -23,7 +23,7 @@ object DuplicateDetector {
     private const val MAX_DATE_DISTANCE_MS = 36L * 60L * 60L * 1000L
     private const val MIN_DESCRIPTION_SIMILARITY = 0.42
 
-    fun findCandidates(transactions: List<Transaction>, dismissed:Set<DuplicateDismissal> = emptySet(), channels:Map<Long,List<String>> = emptyMap()): List<DuplicateCandidateGroup> {
+    fun findCandidates(transactions: List<Transaction>, dismissed:Set<DuplicateDismissal> = emptySet(), channels:Map<Long,List<String>> = emptyMap(),rules:List<LearnedDuplicateRule> = emptyList()): List<DuplicateCandidateGroup> {
         val rows = transactions.sortedBy { it.occurredAt }
 
         if (rows.isEmpty()) return emptyList()
@@ -36,7 +36,8 @@ object DuplicateDetector {
             .thenByDescending { it.userConfirmed }
             .thenByDescending { it.status == "POSTED" }.thenBy { it.occurredAt })
         fun score(a: Transaction, b: Transaction): Double {
-            if(DuplicateDismissal.of(a.id,b.id) in dismissed)return 0.0
+            if(DuplicateDismissal.of(a.id,b.id) in dismissed||!AutomaticDuplicates.manualCompatible(a,b)||a.amountMinor!=b.amountMinor)return 0.0
+            AutomaticDuplicates.evidence(a,b,channels[a.id].orEmpty(),channels[b.id].orEmpty(),rules)?.let{return it.score/100.0}
             val asrc=sourceMap.getValue(a.id);val bsrc=sourceMap.getValue(b.id)
             if(NotificationDuplicates.possible(a,b,asrc,bsrc)){
                 return if(NotificationDuplicates.strong(a,b,asrc,bsrc))0.96 else maxOf(0.42,NotificationDuplicates.merchantSimilarity(a.merchant,b.merchant)*0.8)

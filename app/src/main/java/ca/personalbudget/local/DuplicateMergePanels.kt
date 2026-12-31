@@ -19,7 +19,7 @@ import java.util.Date
 import java.util.Locale
 
 private fun mergeDate(at:Long)=SimpleDateFormat("MMM d, yyyy HH:mm",Locale.CANADA).format(Date(at))
-private fun mergeSource(channel:String):String=when {
+internal fun mergeSource(channel:String):String=when {
     channel.startsWith(NotificationDuplicates.PREFIX)->CaptureSources.options.firstOrNull{it.second==channel.removePrefix(NotificationDuplicates.PREFIX)}?.first?:"Bank notification"
     channel=="GMAIL"->"Gmail"
     channel=="CSV"->"CSV statement"
@@ -61,6 +61,7 @@ internal fun DuplicateMergeCard(vm:BudgetViewModel,merge:DuplicateMerge,keeper:T
                 Text(moneyForCurrency(original.amountMinor,original.currency),fontWeight=FontWeight.SemiBold,fontSize=13.sp)
             }
             Text(merge.reason,color=UiPalette.muted,fontSize=10.sp)
+            if(merge.learnedRule()!=null)Text(if(merge.automatic)"Applied your learned matching rule" else "Taught a reusable matching rule",color=UiPalette.accent,fontSize=10.sp)
             if(expanded){
                 Detail("Category",original.category)
                 Detail("Type / direction",original.kind+" / "+original.direction)
@@ -78,7 +79,8 @@ internal fun DuplicateMergeCard(vm:BudgetViewModel,merge:DuplicateMerge,keeper:T
     }
     if(confirming)AlertDialog(onDismissRequest={confirming=false},title={Text("Separate this transaction?")},
         text={Text("Restore "+original.merchant+" · "+moneyForCurrency(original.amountMinor,original.currency)+
-            " as its own transaction and remember that it is not the same as the retained record. Posted amounts will be counted separately; unresolved entries return to Review.")},
+            " as its own transaction and remember that it is not the same as the retained record. Posted amounts will be counted separately; unresolved entries return to Review."+
+            if(merge.learnedRule()!=null)" This also disables the learned matching pattern." else "")},
         confirmButton={TextButton(onClick={
             confirming=false;working=true;error=null
             scope.launch{

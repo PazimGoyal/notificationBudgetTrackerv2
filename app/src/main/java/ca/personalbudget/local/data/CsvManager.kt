@@ -243,6 +243,14 @@ object CsvManager {
                 }
             }
             require(imported + duplicates > 0) { "CSV has no valid transaction rows." }
+            // Reconcile after all rows exist so several nearby purchases can
+            // compete fairly. Update batch totals and undo references accordingly.
+            dao.reconcileAutomaticDuplicates()
+            val liveCreated=createdIds.filter{dao.transactionById(it)!=null}
+            duplicates+=createdIds.size-liveCreated.size
+            createdIds.clear();createdIds.addAll(liveCreated)
+            imported=createdIds.size
+            duplicateReview=createdIds.count{dao.transactionById(it)?.status=="DUPLICATE_REVIEW"}
             // Only advance a snapshot which is newer than the stored one; equal dates are not overwritten.
             val before = account?.takeIf { !it.valueTracked && skipped == 0 && snapshot != null && snapshot.asOf > it.updatedAt }
             val applied = if (before != null && snapshot != null) {

@@ -11,6 +11,8 @@ import ca.personalbudget.local.reconcile.IngestResult
 import ca.personalbudget.local.reconcile.TransactionMatcher
 import ca.personalbudget.local.reconcile.NotificationDuplicates
 import ca.personalbudget.local.reconcile.AutomaticDuplicates
+import ca.personalbudget.local.reconcile.DuplicateEvidence
+import ca.personalbudget.local.reconcile.LearnedDuplicateRule
 
 data class CategorySpend(val category: String, val amountMinor: Long)
 
@@ -68,6 +70,8 @@ interface TransactionDao {
     suspend fun isDuplicateDismissed(left:Long,right:Long):Boolean
     @Insert(onConflict=OnConflictStrategy.IGNORE)
     suspend fun saveDuplicateDismissals(rows:List<DuplicateDismissal>)
+    @Query("DELETE FROM duplicate_dismissals WHERE leftId=:left AND rightId=:right")
+    suspend fun removeDuplicateDismissal(left:Long,right:Long)
     @Query("DELETE FROM duplicate_dismissals")
     suspend fun clearDuplicateDismissals()
 
@@ -82,6 +86,27 @@ interface TransactionDao {
     fun observeDuplicateMerges():Flow<List<DuplicateMerge>>
     @Query("SELECT * FROM duplicate_merges ORDER BY mergedAt DESC,id")
     suspend fun allDuplicateMerges():List<DuplicateMerge>
+    @Query("SELECT DISTINCT learningJson FROM duplicate_merges WHERE automatic=0 AND learningJson NOT IN ('','DISABLED')")
+    suspend fun learnedDuplicatePatterns():List<String>
+    @Query("UPDATE duplicate_merges SET learningJson='DISABLED' WHERE automatic=0 AND learningJson=:pattern")
+    suspend fun forgetDuplicatePattern(pattern:String)
+    suspend fun learnedDuplicateRules():List<LearnedDuplicateRule> =
+        learnedDuplicatePatterns().mapNotNull(DuplicateLearning::decode).distinct()
+    suspend fun ownDuplicateChannels(id:Long):List<String> {
+        val archived=duplicateMergesFor(id).flatMap{it.receiptKeys()}.toSet()
+        return receiptsFor(id).filter{it.sourceKey !in archived}.map{it.channel}.distinct()
+    }
+
+    /** Upgrade explicit user confirmations already archived by v0.19.
+     * Disabled patterns must never be reconstructed by a rescan. */
+    @androidx.room.Transaction
+    suspend fun initializeDuplicateLearning(){
+        for(m in allDuplicateMerges().filter{!it.automatic&&it.learningJson.isEmpty()}){
+            val keeper=transactionById(m.keeperId)?:continue
+            val rule=AutomaticDuplicates.learn(keeper,m.original(),ownDuplicateChannels(keeper.id),m.channels())
+            updateDuplicateMerge(m.copy(learningJson=rule?.let(DuplicateLearning::encode)?:"DISABLED"))
+        }
+    }
     @Query("SELECT * FROM duplicate_merges WHERE keeperId=:keeperId")
     suspend fun duplicateMergesFor(keeperId:Long):List<DuplicateMerge>
     @Query("SELECT * FROM duplicate_merges WHERE id=:id")
@@ -136,6 +161,7 @@ interface TransactionDao {
             DuplicateDismissal.of(newId,if(it.leftId==keeper.id)it.rightId else it.leftId)
         }
         saveDuplicateDismissals((prior+DuplicateDismissal.of(newId,keeper.id)).distinct())
+        if(merge.learnedRule()!=null)forgetDuplicatePattern(merge.learningJson)
         deleteDuplicateMerge(id)
         return newId
     }
@@ -396,7 +422,7 @@ interface TransactionDao {
     suspend fun receipt(key: String): ImportReceipt?
     @Query("SELECT channel FROM import_receipts WHERE transactionId=:id")
     suspend fun receiptChannels(id: Long): List<String>
-    @Query("SELECT * FROM import_receipts WHERE channel='NOTIFICATION' OR channel LIKE 'NOTIFICATION:%'")
+    @Query("SELECT * FROM import_receipts")
     fun observeNotificationReceipts():Flow<List<ImportReceipt>>
     @Query("UPDATE import_receipts SET channel=:channel WHERE sourceKey=:key AND channel='NOTIFICATION'")
     suspend fun tagLegacyNotification(key:String,channel:String)
@@ -444,7 +470,7 @@ interface TransactionDao {
                 return IngestResult(old.transactionId, IngestOutcome.REPLAY)
             }
         }
-        val window = 3L * 86400000L
+        val window = AutomaticDuplicates.SEARCH_WINDOW
         val day = StatementDates.localDay(incoming.occurredAt)
         val swapped = if (day.dayOfMonth <= 12 && day.dayOfMonth != day.monthValue)
             java.time.LocalDate.of(day.year,day.dayOfMonth,day.monthValue).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() else null
@@ -452,10 +478,12 @@ interface TransactionDao {
         val alternate = if (swapped != null) importCandidates(incoming.amountMinor,incoming.currency,incoming.direction,swapped-window,swapped+window) else emptyList()
         val incomingSources=NotificationDuplicates.sources(incoming,listOf(channel))
         val candidates=mutableListOf<Transaction>()
-        val strong=mutableListOf<Transaction>()
-        val walletMatches=mutableSetOf<Long>()
+        val scores=mutableListOf<Pair<Transaction,DuplicateEvidence>>()
+        val channelMap=mutableMapOf<Long,List<String>>()
+        val rules=learnedDuplicateRules()
         for(row in (near+alternate).distinctBy{it.id}.filter{it.id !in batchIds}){
             val channels=receiptChannels(row.id)
+            channelMap[row.id]=channels
             val sources=NotificationDuplicates.sources(row,channels)
             val walletPair=NotificationDuplicates.possible(row,incoming,sources,incomingSources)
             val unresolvedSameSource=NotificationDuplicates.isNotification(channel)&&
@@ -464,46 +492,47 @@ interface TransactionDao {
                 row.transferGroupId==null&&row.matchedTransactionId==null&&
                 StatementDates.daysApart(row.occurredAt,incoming.occurredAt)<=2&&
                 ImportReconciler.similarity(row.merchant,incoming.merchant)>=0.9
-            if(!walletPair&&!unresolvedSameSource&&!ImportReconciler.possible(row,incoming))continue
+            val evidence=AutomaticDuplicates.evidence(row,incoming,channels,listOf(channel),rules)
+            if(evidence==null&&!walletPair&&!unresolvedSameSource&&!ImportReconciler.possible(row,incoming))continue
             candidates.add(row)
-            val cross=NotificationDuplicates.strong(row,incoming,sources,incomingSources)&&
-                !(NotificationDuplicates.isWallet(sources)&&row.accountId==null&&(row.userConfirmed||hasPlanningDetails(row.id)))
-            val eligible=AutomaticDuplicates.eligible(row)&&AutomaticDuplicates.eligible(incoming)&&
-                !NotificationDuplicates.sameChannel(channel,channels,sources)&&!(row.userConfirmed&&incoming.userConfirmed)
-            if(eligible&&(if(NotificationDuplicates.opposite(sources,incomingSources))cross
-                else AutomaticDuplicates.strong(row,incoming,channels,listOf(channel)))){
-                strong.add(row)
-                if(cross)walletMatches.add(row.id)
+            if(evidence!=null) {
+                // A confirmed unmapped keeper must not silently lose the assigned source.
+                val protectedUnassigned=row.accountId==null&&incoming.accountId!=null&&(row.userConfirmed||hasPlanningDetails(row.id))
+                if(!protectedUnassigned)scores.add(row to evidence)
             }
         }
-        // A timestamped Wallet/issuer pair need not compete with unrelated
-        // purchases for the same amount hours earlier. Still reject any nearby
-        // competing candidate or a second strong (e.g. CSV) match.
-        val uniqueWallet=strong.singleOrNull()?.takeIf{it.id in walletMatches&&
-            candidates.count{row->kotlin.math.abs(row.occurredAt-incoming.occurredAt)<=10L*60L*1000L}==1}
-        if(strong.size==1&&(candidates.size==1||uniqueWallet!=null)){
-            val keeper=strong.single()
+        val compatible=mutableSetOf<DuplicateDismissal>()
+        for(i in scores.indices)for(j in i+1 until scores.size){
+            val a=scores[i].first;val b=scores[j].first
+            val pair=DuplicateDismissal.of(a.id,b.id)
+            if(!isDuplicateDismissed(pair.leftId,pair.rightId)&&
+                (AutomaticDuplicates.evidence(a,b,channelMap.getValue(a.id),channelMap.getValue(b.id),rules)?.score?:0)>=AutomaticDuplicates.AUTO_SCORE)
+                compatible.add(pair)
+        }
+        val match=AutomaticDuplicates.best(scores){a,b->DuplicateDismissal.of(a.id,b.id) !in compatible}
+        if(match!=null){
+            val (keeper,evidence)=match
             val keys=listOfNotNull(key,aliasKey).distinct()
             val newReceipts=keys.map{ImportReceipt(it,channel,keeper.id)}
             val category=resolveCategory(incoming.category)
             insertCategory(Category(category))
             val originalIncoming=incoming.copy(externalFingerprint=key,category=category)
-            val bankPreferred=keeper.id in walletMatches&&NotificationDuplicates.isBank(incomingSources)&&
-                incoming.accountId!=null&&keeper.status!="POSTED"
+            val bankPreferred=incoming.accountId!=null&&keeper.accountId==null
+            val incomingConfirmed=incoming.userConfirmed&&!keeper.userConfirmed&&incoming.accountId!=null
             val postedPreferred=keeper.status!="POSTED"&&incoming.status=="POSTED"&&incoming.accountId!=null
-            val promote=(bankPreferred||postedPreferred)&&!keeper.userConfirmed&&!hasPlanningDetails(keeper.id)
-            val reason=if(keeper.id in walletMatches)"Bank and Wallet receipts" else "Matching records from different sources"
+            val promote=(bankPreferred||postedPreferred||incomingConfirmed)&&!keeper.userConfirmed&&!hasPlanningDetails(keeper.id)
+            val reason=evidence.reason
             if(promote){
                 // Retain the stable ledger ID, but use the authoritative incoming
                 // record as the canonical row. Archive the previous original,
                 // including its own receipts, before changing any fields.
                 val childKeys=duplicateMergesFor(keeper.id).flatMap{it.receiptKeys()}.toSet()
                 val oldReceipts=receiptsFor(keeper.id).filter{it.sourceKey !in childKeys}
-                saveDuplicateMerge(DuplicateMerge.from(keeper.id,keeper,oldReceipts,true,reason))
+                saveDuplicateMerge(DuplicateMerge.from(keeper.id,keeper,oldReceipts,true,reason,evidence.rule))
                 updateMergedKeeper(originalIncoming.copy(id=keeper.id,
                     status=if(originalIncoming.status=="DUPLICATE_REVIEW")"REVIEW" else originalIncoming.status))
             }else{
-                saveDuplicateMerge(DuplicateMerge.from(keeper.id,originalIncoming,newReceipts,true,reason))
+                saveDuplicateMerge(DuplicateMerge.from(keeper.id,originalIncoming,newReceipts,true,reason,evidence.rule))
                 if(keeper.status=="DUPLICATE_REVIEW")updateClassification(keeper.id,"REVIEW",keeper.kind,keeper.category)
             }
             for(r in newReceipts)addReceipt(r)
@@ -779,25 +808,56 @@ interface TransactionDao {
     @Query("SELECT EXISTS(SELECT 1 FROM transaction_splits WHERE transactionId=:id UNION ALL SELECT 1 FROM transaction_notes WHERE transactionId=:id UNION ALL SELECT 1 FROM refund_links WHERE refundId=:id OR purchaseId=:id UNION ALL SELECT 1 FROM manual_edit_history WHERE transactionId=:id)")
     suspend fun hasPlanningDetails(id: Long): Boolean
 
+    /** Manually choose the actual duplicate even when it never appeared in suggestions.
+     * The chosen retained row determines the posted amount and the account. */
     @androidx.room.Transaction
-    suspend fun mergeDuplicateRecords(keepId: Long, mergedRawText: String, duplicateIds: List<Long>, automatic:Boolean=false, reason:String="Manual duplicate merge") {
-        val keeper = transactionById(keepId) ?: return
-        val copies = duplicateIds.distinct().filter { it != keepId }.mapNotNull { transactionById(it) }
-        require(copies.none { hasPlanningDetails(it.id) }) { "A possible duplicate has splits, notes, or a refund link. Keep that record or remove its details before merging." }
-        val keeperSources=NotificationDuplicates.sources(keeper,receiptChannels(keeper.id))
+    suspend fun manuallyMergeDuplicate(keeper:Transaction,copy:Transaction,rememberPattern:Boolean):Int {
+        require(transactionById(keeper.id)==keeper&&transactionById(copy.id)==copy){"A transaction changed. Reopen the selector."}
+        require(AutomaticDuplicates.manualCompatible(keeper,copy)){"These records cannot share a ledger entry."}
+        require(keeper.accountId!=null||copy.accountId==null){"Keep the transaction that has the assigned account."}
+        mergeDuplicateRecords(keeper.id,"",listOf(copy.id),false,"Manually selected duplicate",true,rememberPattern)
+        // Immediately apply the learned evidence to existing as well as future imports.
+        return reconcileAutomaticDuplicates()
+    }
+
+    @androidx.room.Transaction
+    suspend fun mergeDuplicateRecords(keepId: Long, mergedRawText: String, duplicateIds: List<Long>, automatic:Boolean=false,
+                                      reason:String="Manual duplicate merge",manualOverride:Boolean=false,rememberPattern:Boolean=true,
+                                      matchedRule:LearnedDuplicateRule?=null) {
+        val keeper = requireNotNull(transactionById(keepId)){"Retained transaction no longer exists."}
+        val idsRequested=duplicateIds.distinct().filter{it!=keepId}
+        val copies=idsRequested.map{requireNotNull(transactionById(it)){"A duplicate was already removed or merged."}}
+        require(copies.isNotEmpty()){"Choose a duplicate to merge."}
+        require(copies.none { hasPlanningDetails(it.id) }) { "A duplicate has saved edits, splits, notes, or a refund link. Choose it as the retained record to preserve its details." }
+        val keeperChannels=receiptChannels(keeper.id)
+        val keeperSources=NotificationDuplicates.sources(keeper,keeperChannels)
+        val rules=if(automatic)learnedDuplicateRules() else emptyList()
+        require(!manualOverride||!automatic&&copies.size==1){"Manual selection must be a single confirmed pair."}
         require(copies.all { copy ->
             val p=DuplicateDismissal.of(keeper.id,copy.id)
-            copy.transferGroupId==null&&copy.matchedTransactionId==null&&!isDuplicateDismissed(p.leftId,p.rightId)&&
-                (ImportReconciler.possible(keeper,copy)||NotificationDuplicates.possible(keeper,copy,keeperSources,NotificationDuplicates.sources(copy,receiptChannels(copy.id))))
+            val channels=receiptChannels(copy.id)
+            AutomaticDuplicates.manualCompatible(keeper,copy)&&
+                (keeper.accountId!=null||copy.accountId==null)&&
+                (manualOverride||!isDuplicateDismissed(p.leftId,p.rightId)&&
+                    (ImportReconciler.possible(keeper,copy)||NotificationDuplicates.possible(keeper,copy,keeperSources,NotificationDuplicates.sources(copy,channels))||
+                        (AutomaticDuplicates.evidence(keeper,copy,keeperChannels,channels,rules)?.score?:0)>=AutomaticDuplicates.AUTO_SCORE))
         } && copies.indices.all{i->copies.drop(i+1).none{copy->val p=DuplicateDismissal.of(copies[i].id,copy.id);isDuplicateDismissed(p.leftId,p.rightId)}}) {
-            "These records are no longer compatible duplicates."
+            "These records are no longer compatible duplicates. Keep the assigned account and check the currency, direction and saved distinct decisions."
         }
+        if(manualOverride){
+            val pair=DuplicateDismissal.of(keeper.id,copies.single().id)
+            removeDuplicateDismissal(pair.leftId,pair.rightId)
+        }
+        val ownKeeperChannels=ownDuplicateChannels(keeper.id)
         // Source snapshots replace concatenated (and truncated) raw provenance.
         // Keep the canonical source text intact; archive every removed original.
         for(copy in copies){
             val childKeys=duplicateMergesFor(copy.id).flatMap{it.receiptKeys()}.toSet()
             val ownReceipts=receiptsFor(copy.id).filter{it.sourceKey !in childKeys}
-            saveDuplicateMerge(DuplicateMerge.from(keepId,copy,ownReceipts,automatic,reason))
+            val rule=if(automatic)matchedRule else if(rememberPattern)
+                AutomaticDuplicates.learn(keeper,copy,ownKeeperChannels,ownReceipts.map{it.channel}) else null
+            val archive=DuplicateMerge.from(keepId,copy,ownReceipts,automatic,reason,rule)
+            saveDuplicateMerge(if(!automatic&&rule==null)archive.copy(learningJson="DISABLED") else archive)
             moveDuplicateMerges(copy.id,keepId)
         }
         if (keeper.status == "DUPLICATE_REVIEW") updateClassification(keepId, "REVIEW", keeper.kind, keeper.category)
@@ -845,6 +905,7 @@ interface TransactionDao {
                     if(AutomaticDuplicates.eligible(keeper)&&AutomaticDuplicates.eligible(candidate)&&
                         ImportReconciler.possible(keeper,candidate)&&!candidate.userConfirmed&&!hasPlanningDetails(candidate.id)&&
                         (candidate.status!="POSTED"||keeper.status=="POSTED")&&
+                        (keeper.accountId!=null||candidate.accountId==null)&&
                         (listOf(keeper)+copies).none{isDuplicateDismissed(minOf(it.id,candidate.id),maxOf(it.id,candidate.id))})copies.add(candidate)
                 }
                 if (copies.isNotEmpty()) {
@@ -860,90 +921,76 @@ interface TransactionDao {
     @Query("DELETE FROM capture_audit WHERE id IN (SELECT id FROM capture_audit ORDER BY lastAt DESC LIMIT -1 OFFSET 1500)")
     suspend fun pruneCaptureMergeAudit()
 
-    /** Repair existing high-confidence Wallet/bank duplicates. Each side must have
-     * precisely one opposite-source candidate, with no rejected pair, user details
-     * or competing same-source receipt. Ambiguous cases stay visible to the user. */
+    /** Use the same scoring and learning for existing ledger records and imports.
+     * Resolve only mutually best, non-conflicting cross-source pairs. Rebuild
+     * after each pass so a third import source can join an existing archive. */
     @androidx.room.Transaction
-    suspend fun reconcileWalletDuplicates():Int {
-        val all=allTransactions().filter(AutomaticDuplicates::eligible)
-        val receipts=allReceipts().filter{it.transactionId!=null}.groupBy{it.transactionId}
-        val source=all.associate{it.id to NotificationDuplicates.sources(it,receipts[it.id].orEmpty().map{r->r.channel})}
-        val dismissed=allDuplicateDismissals().toSet()
-        val buckets=all.groupBy{Triple(it.amountMinor,it.currency.uppercase(java.util.Locale.ROOT),it.direction)}
-        val removed=mutableSetOf<Long>()
+    suspend fun reconcileWalletDuplicates():Int = reconcileScoredDuplicates(true)
+
+    @androidx.room.Transaction
+    suspend fun reconcileAutomaticDuplicates():Int {
+        initializeDuplicateLearning()
         var count=0
-        for(bucket in buckets.values){
-            val banks=bucket.filter{NotificationDuplicates.isBank(source.getValue(it.id))&&!NotificationDuplicates.isWallet(source.getValue(it.id))}
-            val wallets=bucket.filter{NotificationDuplicates.isWallet(source.getValue(it.id))&&!NotificationDuplicates.isBank(source.getValue(it.id))}
-            if(banks.isEmpty()||wallets.isEmpty())continue
-            fun possible(a:Transaction,b:Transaction)=DuplicateDismissal.of(a.id,b.id) !in dismissed&&
-                NotificationDuplicates.possible(a,b,source.getValue(a.id),source.getValue(b.id))
-            for(bank in banks){
-                val wallet=wallets.filter{possible(bank,it)}.singleOrNull()?:continue
-                if(wallet.id in removed||banks.count{possible(it,wallet)}!=1)continue
-                if(!NotificationDuplicates.strong(bank,wallet,source.getValue(bank.id),source.getValue(wallet.id)))continue
-                // Preserve a posted Wallet row when the bank counterpart was
-                // held in duplicate review by an older release. Otherwise keep
-                // the authoritative mapped bank row. Never discard user edits.
-                val keepWallet=wallet.status=="POSTED"&&bank.status!="POSTED"&&wallet.accountId==bank.accountId
-                val keeper=if(keepWallet)wallet else bank
-                val copy=if(keepWallet)bank else wallet
-                if(copy.userConfirmed||hasPlanningDetails(copy.id))continue
-                if(wallet.status=="POSTED"&&!keepWallet&&bank.status!="POSTED")continue
-                mergeDuplicateRecords(keeper.id,"",listOf(copy.id),true,"Bank and Wallet receipts")
-                val receiptKey=(receipts[copy.id].orEmpty()+receipts[keeper.id].orEmpty()).firstOrNull()?.sourceKey
-                val label="Merged "+copy.merchant+" into "+keeper.merchant+" · "+keeper.sourceAccount
-                val trail=ca.personalbudget.local.capture.CaptureAuditTrail
-                val detail=trail.detail(label,listOfNotNull(receiptKey?.let{ca.personalbudget.local.capture.CaptureAuditTrail.Link(it,"Open retained transaction")}))
-                val now=System.currentTimeMillis()
-                insertCaptureMergeAudit(CaptureAudit("merge:"+java.util.UUID.randomUUID(),source.getValue(copy.id).firstOrNull()?:ca.personalbudget.local.capture.CaptureSources.WALLET,
-                    copy.occurredAt,now,"MATCHED",detail,copy.merchant.take(100),1))
-                pruneCaptureMergeAudit()
-                removed.add(wallet.id);count++
-            }
-        }
+        do {
+            val next=reconcileScoredDuplicates(false)
+            count+=next
+        }while(next>0)
         return count
     }
 
-    /** Match older duplicate-review records across distinct import sources.
-     * Require one mutually unique candidate, so repeated purchases in the same
-     * source or multiple competing candidates cannot be collapsed accidentally. */
     @androidx.room.Transaction
-    suspend fun reconcileAutomaticDuplicates():Int {
-        var count=reconcileWalletDuplicates()
+    suspend fun reconcileScoredDuplicates(walletOnly:Boolean):Int {
         val rows=allTransactions().filter(AutomaticDuplicates::eligible)
         val byId=rows.associateBy{it.id}
         val receiptMap=allReceipts().filter{it.transactionId!=null}.groupBy{it.transactionId}
         val channels=rows.associate{r->r.id to receiptMap[r.id].orEmpty().map{it.channel}.distinct()}
         val dismissed=allDuplicateDismissals().toSet()
-        val edges=mutableMapOf<Long,MutableList<Long>>()
+        val rules=learnedDuplicateRules()
+        val edges=mutableMapOf<Long,MutableList<Pair<Long,DuplicateEvidence>>>()
         val buckets=rows.groupBy{Triple(it.amountMinor,it.currency.uppercase(java.util.Locale.ROOT),it.direction)}
         for(bucket in buckets.values){
             val sorted=bucket.sortedBy{it.occurredAt}
             for(i in sorted.indices)for(j in i+1 until sorted.size){
                 val a=sorted[i];val b=sorted[j]
-                if(b.occurredAt-a.occurredAt>3L*86400000L)break
+                if(b.occurredAt-a.occurredAt>AutomaticDuplicates.SEARCH_WINDOW)break
                 if(DuplicateDismissal.of(a.id,b.id) in dismissed)continue
                 val ac=channels.getValue(a.id);val bc=channels.getValue(b.id)
-                val asrc=NotificationDuplicates.sources(a,ac);val bsrc=NotificationDuplicates.sources(b,bc)
-                if(!AutomaticDuplicates.distinctSources(ac,bc)&&!NotificationDuplicates.opposite(asrc,bsrc))continue
-                if(ImportReconciler.possible(a,b)||NotificationDuplicates.possible(a,b,asrc,bsrc)){
-                    edges.getOrPut(a.id){mutableListOf()}.add(b.id);edges.getOrPut(b.id){mutableListOf()}.add(a.id)
-                }
+                if(walletOnly&&!NotificationDuplicates.opposite(NotificationDuplicates.sources(a,ac),NotificationDuplicates.sources(b,bc)))continue
+                val evidence=AutomaticDuplicates.evidence(a,b,ac,bc,rules)?:continue
+                edges.getOrPut(a.id){mutableListOf()}.add(b.id to evidence)
+                edges.getOrPut(b.id){mutableListOf()}.add(a.id to evidence)
             }
         }
+        val best=edges.mapValues{(_,options)->AutomaticDuplicates.best(options){a,b->
+            // Different source copies of the same purchase may all be valid.
+            // Alternatives compete unless they also strongly match each other.
+            edges[a]?.none{it.first==b&&it.second.score>=AutomaticDuplicates.AUTO_SCORE}!=false
+        }}
         val used=mutableSetOf<Long>()
-        for((aId,neighbors) in edges){
-            val bId=neighbors.singleOrNull()?:continue
-            if(aId in used||bId in used||edges[bId]?.singleOrNull()!=aId)continue
+        var count=0
+        for((aId,match) in best){
+            val (bId,evidence)=match?:continue
+            if(aId in used||bId in used||best[bId]?.first!=aId)continue
             val a=byId.getValue(aId);val b=byId.getValue(bId)
-            if(!AutomaticDuplicates.strong(a,b,channels.getValue(aId),channels.getValue(bId)))continue
             val protectedIds=listOf(a,b).filter{it.userConfirmed||hasPlanningDetails(it.id)}.map{it.id}.toSet()
             val keeper=listOf(a,b).sortedWith(compareByDescending<Transaction>{it.id in protectedIds}
-                .thenByDescending{it.status=="POSTED"}.thenByDescending{it.accountId!=null}.thenBy{it.id}).first()
+                .thenByDescending{it.accountId!=null}.thenByDescending{it.status=="POSTED"}.thenBy{it.id}).first()
             val copy=if(keeper.id==a.id)b else a
-            if(copy.userConfirmed||hasPlanningDetails(copy.id)||copy.status=="POSTED"&&keeper.status!="POSTED")continue
-            mergeDuplicateRecords(keeper.id,"",listOf(copy.id),true,"Matching records from different sources")
+            if(copy.id in protectedIds||keeper.accountId==null&&copy.accountId!=null||
+                copy.status=="POSTED"&&keeper.status!="POSTED")continue
+            mergeDuplicateRecords(keeper.id,"",listOf(copy.id),true,evidence.reason,matchedRule=evidence.rule)
+            // Surface background reconciliation in capture audit as well as the archive.
+            val copySource=NotificationDuplicates.sources(copy,channels.getValue(copy.id)).firstOrNull()
+            val keeperSource=NotificationDuplicates.sources(keeper,channels.getValue(keeper.id)).firstOrNull()
+            if(copySource!=null||keeperSource!=null){
+                val receiptKey=(receiptMap[copy.id].orEmpty()+receiptMap[keeper.id].orEmpty()).firstOrNull()?.sourceKey
+                val trail=ca.personalbudget.local.capture.CaptureAuditTrail
+                val detail=trail.detail("Merged "+copy.merchant+" into "+keeper.merchant+" · "+evidence.reason,
+                    listOfNotNull(receiptKey?.let{ca.personalbudget.local.capture.CaptureAuditTrail.Link(it,"Open retained transaction")}))
+                insertCaptureMergeAudit(CaptureAudit("merge:"+java.util.UUID.randomUUID(),copySource?:requireNotNull(keeperSource),
+                    copy.occurredAt,System.currentTimeMillis(),"MATCHED",detail,copy.merchant.take(100),1))
+                pruneCaptureMergeAudit()
+            }
             used.add(aId);used.add(bId);count++
         }
         return count
@@ -1031,9 +1078,12 @@ interface TransactionDao {
         val pairs=if(selected.size>1)selected.flatMapIndexed{i,a->selected.drop(i+1).map{b->DuplicateDismissal.of(a.id,b.id)}}
             else if(selected.size==1){
                 val row=selected.single()
-                val src=NotificationDuplicates.sources(row,receiptChannels(row.id))
+                val channels=receiptChannels(row.id)
+                val src=NotificationDuplicates.sources(row,channels)
+                val rules=learnedDuplicateRules()
                 allTransactions().filter{it.id!=row.id&&(ImportReconciler.possible(row,it)||
-                    NotificationDuplicates.possible(row,it,src,NotificationDuplicates.sources(it,receiptChannels(it.id))))}.map{DuplicateDismissal.of(row.id,it.id)}
+                    NotificationDuplicates.possible(row,it,src,NotificationDuplicates.sources(it,receiptChannels(it.id)))||
+                    AutomaticDuplicates.evidence(row,it,channels,receiptChannels(it.id),rules)!=null)}.map{DuplicateDismissal.of(row.id,it.id)}
             }else emptyList()
         if(pairs.isNotEmpty())saveDuplicateDismissals(pairs.distinct())
         selected.map{it.id}.chunked(400).forEach{clearDuplicateReview(it)}
